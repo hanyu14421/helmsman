@@ -28,17 +28,19 @@ jobs:
       matrix:
         include:
           # glibc: Ubuntu and Arch
-          - { distro: ubuntu, image: "ubuntu:24.04",              arch: x86_64,  libc: glibc, runner: ubuntu-24.04 }
-          - { distro: ubuntu, image: "ubuntu:24.04",              arch: aarch64, libc: glibc, runner: ubuntu-24.04-arm }
-          - { distro: arch,   image: "archlinux:base-devel",      arch: x86_64,  libc: glibc, keyring: archlinux,    runner: ubuntu-24.04 }
-          - { distro: arch,   image: "menci/archlinuxarm:base-devel", arch: aarch64, libc: glibc, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
+          - { distro: ubuntu, image: "ubuntu:24.04",              arch: x86_64,  libc: glibc, static: false, runner: ubuntu-24.04 }
+          - { distro: ubuntu, image: "ubuntu:24.04",              arch: aarch64, libc: glibc, static: false, runner: ubuntu-24.04-arm }
+          - { distro: arch,   image: "archlinux:base-devel",      arch: x86_64,  libc: glibc, static: false, keyring: archlinux,    runner: ubuntu-24.04 }
+          - { distro: arch,   image: "menci/archlinuxarm:base-devel", arch: aarch64, libc: glibc, static: false, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
           # musl, GCC and Clang: Alpine is the mainstream musl target
-          - { distro: alpine, image: "alpine:edge",               arch: x86_64,  libc: musl, runner: ubuntu-24.04 }
-          - { distro: alpine, image: "alpine:edge",               arch: aarch64, libc: musl, runner: ubuntu-24.04-arm }
+          - { distro: alpine, image: "alpine:edge",               arch: x86_64,  libc: musl, static: true, runner: ubuntu-24.04 }
+          - { distro: alpine, image: "alpine:edge",               arch: aarch64, libc: musl, static: true, runner: ubuntu-24.04-arm }
           # musl, Clang only: Chimera has no GCC at all, so this grid entry is
           # the proof that the Clang-only path exists on musl.
-          - { distro: chimera, image: "chimeralinux/chimera:latest", arch: x86_64, libc: musl, runner: ubuntu-24.04 }
-          - { distro: chimera, image: "chimeralinux/chimera:latest", arch: aarch64, libc: musl, runner: ubuntu-24.04-arm }
+          # chimera ships no static libc archives, so it proves the Clang-only
+          # musl path dynamically; alpine carries the static-link proof.
+          - { distro: chimera, image: "chimeralinux/chimera:latest", arch: x86_64, libc: musl, static: false, runner: ubuntu-24.04 }
+          - { distro: chimera, image: "chimeralinux/chimera:latest", arch: aarch64, libc: musl, static: false, runner: ubuntu-24.04-arm }
 
     steps:
       - uses: actions/checkout@v7
@@ -96,7 +98,7 @@ jobs:
                   export DEBIAN_FRONTEND=noninteractive
                   apt-get update
                   apt-get install -y --no-install-recommends \
-                    gcc-13 clang lld llvm meson ninja-build \
+                    gcc g++ gcc-13 clang lld llvm meson ninja-build \
                     pkg-config python3 ca-certificates
                   ;;
                 alpine)
@@ -144,9 +146,11 @@ jobs:
           DISTRO: ${{ matrix.distro }}
           ARCH: ${{ matrix.arch }}
           LIBC: ${{ matrix.libc }}
+          STATIC: ${{ matrix.static }}
         run: |
           set -euo pipefail
           docker exec -e DISTRO="$DISTRO" -e EXPECTED_ARCH="$ARCH" -e LIBC="$LIBC" \
+            -e STATIC="$STATIC" \
             "$DISTRO_CONTAINER" sh -euc '
               actual="$(uname -m)"
               test "$actual" = "$EXPECTED_ARCH"
@@ -171,13 +175,9 @@ jobs:
                   fi
                 fi
 
-                # musl builds statically: the initramfs and container targets
-                # must not depend on a shared loader.
-                if [ "$LIBC" = musl ]; then
-                  extra="-Dstatic_link=true"
-                else
-                  extra="-Dstatic_link=false"
-                fi
+                # Alpine builds statically: the initramfs and container
+                # targets must not depend on a shared loader.
+                extra="-Dstatic_link=$STATIC"
 
                 if [ "$buildtype" = release ]; then
                   meson setup "$build_dir" --buildtype=release \
@@ -219,8 +219,8 @@ jobs:
               esac
             ' 2>&1 | tee "evidence/$DISTRO-$ARCH-build.log"
 
-      - name: Verify static binary on musl
-        if: matrix.libc == 'musl'
+      - name: Verify static binary
+        if: matrix.static
         shell: bash
         run: |
           set -euo pipefail
