@@ -3,6 +3,7 @@
  * half-written unit ends up with.
  */
 #include "helmsman/compat.h"
+#include "helmsman/env.h"
 #include "helmsman/unit.h"
 
 #include "framework/hs_test.h"
@@ -238,6 +239,50 @@ static void test_environment_needs_equals(void)
                    "[Service]\nType=internal\nEnvironment=HOME\n"),
               -EINVAL);
     HS_EQ_STR(diags.items[0].hint, "write it as KEY=value");
+    hs_service_config_free(&cfg);
+}
+
+static void test_environment_names_are_checked(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+    char many[4096];
+    size_t n = 0;
+    size_t i;
+
+    /* The same rules a control client's setenv gets: a name that would not
+     * survive execve() is refused here, not at start. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nEnvironment==x\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nEnvironment=A B=1\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nEnvironment=1ABC=1\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+
+    /* A value may be empty; an empty value is not an empty assignment. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nEnvironment=EMPTY=\n"),
+              0);
+    hs_service_config_free(&cfg);
+
+    /* One entry over the table limit. */
+    n = (size_t)snprintf(many, sizeof(many), "[Service]\nType=internal\n");
+    for (i = 0; i <= (size_t)HS_ENV_MAX; i++)
+        n += (size_t)snprintf(many + n, sizeof(many) - n, "Environment=K%zu=1\n", i);
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags, many), -EINVAL);
     hs_service_config_free(&cfg);
 }
 
@@ -483,6 +528,7 @@ int main(int argc, char **argv)
         { "duplicate-scalar", test_duplicate_scalar_warns_last_wins },
         { "required-exec", test_required_exec },
         { "environment", test_environment_needs_equals },
+        { "environment-names", test_environment_names_are_checked },
         { "empty-value", test_empty_value_resets },
         { "stdout-values", test_stdout_values },
         { "syntax-error-line", test_syntax_error_reports_line },

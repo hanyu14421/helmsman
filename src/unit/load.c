@@ -5,6 +5,7 @@
  * deliver, and starting the service anyway is the dangerous choice.
  */
 #include "helmsman/compat.h"
+#include "helmsman/env.h"
 #include "helmsman/graph.h"
 #include "helmsman/str.h"
 #include "helmsman/unit.h"
@@ -376,11 +377,23 @@ static int apply_strvec(struct hs_service_config *cfg,
                     "a name is non-empty, has no '/', and does not start with '.' or '@'");
         return -EINVAL;
     }
-    if (strcmp(field->name, "Environment") == 0 && !strchr(value, '=')) {
-        hs_diag_add(diags, lineno, HS_DIAG_ERROR,
-                    "environment entry has no '='",
-                    "write it as KEY=value");
-        return -EINVAL;
+    if (strcmp(field->name, "Environment") == 0) {
+        const char *why = NULL;
+
+        /* The same check a control client's setenv gets. Two doors into one
+         * environment must refuse the same things. */
+        if (!hs_env_assignment_ok(value, &why)) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR, why,
+                        "write it as KEY=value");
+            return -EINVAL;
+        }
+        if (vec->len >= HS_ENV_MAX) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "more Environment= entries than the limit",
+                        "the limit is 64; put the rest in EnvironmentFile= "
+                        "when that lands");
+            return -EINVAL;
+        }
     }
     return hs_strvec_push_dup(vec, value);
 }

@@ -371,6 +371,8 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 层叠里还有一层是给控制面留的：`helmsmanctl setenv` 设置的管理器环境插在**第 1 层与第 5 层之间**（实际顺序：继承环境 → 控制面设置 → `Environment=`），因为对客户端来说它是"管理器这一侧的环境"，而单元文件作者写的 `Environment=` 必须仍然能覆盖它。这是 M3 已落地的部分：`hs_supervisor_setenv()` 持有的表由 `hs_proc_spawn()` 在 fork 后的子进程里先于单元的 `Environment=` 应用，`tests/integration/control.sh` 用两个 oneshot 服务验证了"客户端设置能被继承"和"`Environment=` 能压过客户端"。
 
+**一条赋值只有一个判定**（`src/util/env.c`）：`Environment=` 和 `helmsmanctl setenv` 共用 `hs_env_assignment_ok()`——名必须是 POSIX 名（字母、数字、`_`，不以数字开头，< 64 字节），值 < 256 字节，单元里最多 64 条。从前单元文件这条门松得多（`Environment==x` 能过），等于让同一个变量在两个入口有两种合法性，现已统一。
+
 第 2 步必须早于第 4 步：``EnvironmentFile=` 里写 `SHELL=/bin/zsh` 就是要生效，不能被 passwd 派生的值盖掉。顺序反了会表现成"配了不生效"，且极难查。
 
 - `PATH` 不做任何处理。要改就在 `EnvironmentFile=` 或 `Environment=` 里改，显式写。

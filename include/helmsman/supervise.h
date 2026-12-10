@@ -17,6 +17,7 @@
 #define HELMSMAN_SUPERVISE_H
 
 #include "helmsman/compat.h"
+#include "helmsman/env.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
 #include "helmsman/unit.h"
@@ -26,9 +27,7 @@
 #define HS_SUPERVISOR_MAX_SERVICES 32
 #define HS_SERVICE_NAME_MAX 64
 #define HS_DEPS_MAX 16
-#define HS_ENV_NAME_MAX 64
-#define HS_ENV_VALUE_MAX 256
-#define HS_ENV_MAX 64
+/* HS_ENV_NAME_MAX / HS_ENV_VALUE_MAX / HS_ENV_MAX live in env.h */
 
 struct hs_supervisor;
 

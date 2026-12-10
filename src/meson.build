@@ -18,6 +18,7 @@ core_sources = files(
   'unit/graph.c',
   'unit/ini.c',
   'unit/load.c',
+  'util/env.c',
   'util/file.c',
   'util/str.c',
   'util/strerror.c',

@@ -12,6 +12,7 @@
  * values for one variable and the last writer wins, the way setenv(3) does.
  */
 #include "helmsman/compat.h"
+#include "helmsman/env.h"
 #include "helmsman/str.h"
 #include "helmsman/supervise.h"
 
@@ -21,26 +22,6 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
-
-static bool env_name_ok(const char *name, size_t len)
-{
-    size_t i;
-
-    if (!name || len == 0 || len >= HS_ENV_NAME_MAX)
-        return false;
-    /* POSIX: no leading digit, and no '=' -- the caller splits on '=' already,
-     * but a name checked on its own must reject one too. */
-    if (name[0] >= '0' && name[0] <= '9')
-        return false;
-    for (i = 0; i < len; i++) {
-        char c = name[i];
-
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '_'))
-            return false;
-    }
-    return true;
-}
 
 /* Index of the entry assigning `name`, or (size_t)-1. */
 static size_t find_entry(const struct hs_strvec *env, const char *name,
@@ -71,7 +52,7 @@ int hs_supervisor_setenv(struct hs_supervisor *sup, const char *assign)
     if (!eq)
         return -EINVAL;
     name_len = (size_t)(eq - assign);
-    if (!env_name_ok(assign, name_len))
+    if (!hs_env_name_ok(assign, name_len))
         return -EINVAL;
     value_len = strlen(eq + 1);
     if (value_len >= HS_ENV_VALUE_MAX)
@@ -101,7 +82,7 @@ int hs_supervisor_unsetenv(struct hs_supervisor *sup, const char *name)
 
     if (!sup || !name)
         return -EINVAL;
-    if (!env_name_ok(name, strlen(name)))
+    if (!hs_env_name_ok(name, strlen(name)))
         return -EINVAL;
     at = find_entry(&sup->env, name, strlen(name));
     if (at == (size_t)-1)

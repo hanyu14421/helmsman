@@ -56,6 +56,7 @@ helmsman 当前（M3 前三块完成）：
 | ExecStart 切分 | 只按空白、拒绝引号 | `test-cmdline`（11 例：分组、半个词引号、单引号字面、`\"` 与 `\\`、未知转义保留反斜杠、空参数、未闭合拒绝、参数上限） |
 | 依赖停止边 | `depends-on` 连带停 | `test-deps` 拆成三例：`BindsTo=` 连带停、`Requires=` 停依赖不停自己、`PartOf=` 只停不拉 |
 | 环境层叠 | 无独立用例 | `test-mgenv`（3 例）+ `integration/control.sh` 两个 oneshot 服务验证 `setenv` 生效与 `Environment=` 覆盖 |
+| 环境校验 | 无 | `test-load` 的 `environment-names`：空名、带空格的名、数字开头的名、空值合法、超出 64 条，与 `setenv` 同一套规则 |
 | 覆盖率门槛 | 无 | 85%，实测 89%（行数见每次 CI 报告） |
 
 结论：proctests 这一项已经追平（`supervise.sh` 跑真进程）；只剩控制协议
