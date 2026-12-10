@@ -6,6 +6,7 @@
 #ifndef HELMSMAN_SUPERVISOR_INTERNAL_H
 #define HELMSMAN_SUPERVISOR_INTERNAL_H
 
+#include "helmsman/str.h"
 #include "helmsman/supervise.h"
 
 /* Not an errno: "a requirement failed", distinct from a fork failure so the
@@ -15,6 +16,9 @@
 struct hs_supervisor {
     struct hs_loop *loop;
     struct hs_service *services[HS_SUPERVISOR_MAX_SERVICES];
+    /* NAME=VALUE entries set through the control socket: the outer layer of
+     * the environment every child inherits (DESIGN 9.4). */
+    struct hs_strvec env;
     size_t count;
     int signal_fd;
     bool shutting_down;

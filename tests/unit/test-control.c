@@ -61,6 +61,62 @@ static void test_commands(void)
     HS_EQ_I64(req.verb, HS_CTL_SHUTDOWN);
 }
 
+static void test_two_fields(void)
+{
+    struct hs_ctl_request req;
+
+    HS_EQ_ERR(parse("signal sleeper TERM", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_SIGNAL);
+    HS_EQ_STR(req.arg, "sleeper");
+    HS_EQ_STR(req.rest, "TERM");
+
+    /* The second field is the rest of the line, trimmed: a value with spaces
+     * needs no quoting scheme, which is the whole point. */
+    HS_EQ_ERR(parse("setenv HELMSMAN_X=two words  ", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_SETENV);
+    HS_EQ_STR(req.rest, "HELMSMAN_X=two words");
+
+    HS_EQ_ERR(parse("env", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_ENV);
+
+    HS_EQ_ERR(parse("unsetenv HELMSMAN_X", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_UNSETENV);
+    HS_EQ_STR(req.arg, "HELMSMAN_X");
+
+    /* Missing, empty and overlong second fields are refusals, not guesses. */
+    HS_EQ_ERR(parse("signal sleeper", &req), EINVAL);
+    HS_EQ_ERR(parse("signal sleeper   ", &req), EINVAL);
+    HS_EQ_ERR(parse("setenv", &req), EINVAL);
+    (void)memset(req.rest, 0, sizeof(req.rest));
+    {
+        char line[HS_CTL_ARG_MAX + 40];
+
+        (void)memset(line, 'v', sizeof(line) - 1);
+        line[sizeof(line) - 1] = '\0';
+        memmove(line, "setenv ", 7);
+        HS_EQ_ERR(parse(line, &req), ENOSPC);
+    }
+}
+
+static void test_signal_numbers(void)
+{
+    HS_EQ_I64(hs_ctl_signal_number("TERM"), 15);
+    HS_EQ_I64(hs_ctl_signal_number("SIGTERM"), 15);
+    HS_EQ_I64(hs_ctl_signal_number("term"), 15);
+    HS_EQ_I64(hs_ctl_signal_number("KILL"), 9);
+    HS_EQ_I64(hs_ctl_signal_number("9"), 9);
+    HS_EQ_I64(hs_ctl_signal_number("HUP"), 1);
+
+    /* Zero is "no signal": a typo must not be sent as signal 0 (which a
+     * running process would interpret as a liveness probe). */
+    HS_EQ_I64(hs_ctl_signal_number("NOSUCH"), 0);
+    HS_EQ_I64(hs_ctl_signal_number("0"), 0);
+    HS_EQ_I64(hs_ctl_signal_number("65"), 0);
+    HS_EQ_I64(hs_ctl_signal_number(""), 0);
+    HS_EQ_I64(hs_ctl_signal_number(NULL), 0);
+    HS_EQ_I64(hs_ctl_signal_number("SEGV"), 0); /* an accident, not a request */
+}
+
 static void test_rejects(void)
 {
     struct hs_ctl_request req;
@@ -140,6 +196,8 @@ int main(int argc, char **argv)
     static const struct hs_test_case cases[] = {
         { "hello", test_hello },
         { "commands", test_commands },
+        { "two-fields", test_two_fields },
+        { "signal-numbers", test_signal_numbers },
         { "rejects", test_rejects },
         { "name-too-long", test_name_too_long },
         { "explicit-length", test_explicit_length },

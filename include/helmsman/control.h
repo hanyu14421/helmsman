@@ -8,7 +8,11 @@
  * Requests look like:
  *
  *     HELMSMAN 1            handshake, first line of every connection
- *     <id> <verb> [arg]     a command; <id> is optional and echoed back
+ *     <id> <verb> [arg [rest]]   a command; <id> is optional and echoed back
+ *
+ * `rest` is the remainder of the line, trimmed: that is how `signal <unit>
+ * <sig>` and `setenv <NAME=VALUE>` carry a second field, and it lets a value
+ * that contains spaces travel without any quoting scheme.
  *
  * Replies:
  *
@@ -34,6 +38,10 @@ enum hs_ctl_verb {
     HS_CTL_START,
     HS_CTL_STOP,
     HS_CTL_RESTART,
+    HS_CTL_SIGNAL,
+    HS_CTL_SETENV,
+    HS_CTL_UNSETENV,
+    HS_CTL_ENV,
     HS_CTL_SHUTDOWN,
     HS_CTL_VERSION,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */
@@ -44,6 +52,7 @@ struct hs_ctl_request {
     unsigned long id;
     enum hs_ctl_verb verb;
     char arg[HS_CTL_ARG_MAX];
+    char rest[HS_CTL_ARG_MAX]; /* empty when the verb takes one field */
 };
 
 /*
@@ -57,6 +66,14 @@ int hs_ctl_parse(const char *line, size_t len, struct hs_ctl_request *req,
 
 const char *hs_ctl_verb_name(enum hs_ctl_verb verb);
 bool hs_ctl_verb_needs_arg(enum hs_ctl_verb verb);
+bool hs_ctl_verb_needs_rest(enum hs_ctl_verb verb);
+
+/*
+ * Map a signal name to its number: "TERM", "SIGTERM", "term" and a bare
+ * decimal in 1..64 all work. Returns 0 when the name is not a signal we are
+ * willing to send, so a typo becomes a refusal instead of signal 0.
+ */
+int hs_ctl_signal_number(const char *name);
 
 /* Each returns the number of bytes written, or -ENOSPC. Never truncates
  * mid-line silently: a reply that does not fit is reported as too long. */

@@ -18,10 +18,13 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+/* A verb plus at most two fields: the widest command the protocol defines. */
+#define HS_CTL_CMD_ARGS 2
+
 static void usage(FILE *out)
 {
     (void)fprintf(out,
-        "usage: helmsmanctl [--socket=PATH] <command> [unit]\n"
+        "usage: helmsmanctl [--socket=PATH] <command> [args...]\n"
         "\n"
         "commands:\n"
         "  list                 one line per unit\n"
@@ -29,6 +32,10 @@ static void usage(FILE *out)
         "  start <unit>         start it and what it requires\n"
         "  stop <unit>          stop it and what requires it\n"
         "  restart <unit>       stop, then start\n"
+        "  signal <unit> <sig>  send a signal, e.g. TERM, SIGKILL or 15\n"
+        "  setenv NAME=VALUE    set a variable for services started later\n"
+        "  unsetenv <name>      remove one\n"
+        "  env                  list them\n"
         "  shutdown             stop everything and exit\n"
         "  version              protocol and version\n");
 }
@@ -109,7 +116,8 @@ int main(int argc, char **argv)
     char line[HS_CTL_LINE_MAX];
     char reply[HS_CTL_LINE_MAX];
     const char *verb = NULL;
-    const char *unit = NULL;
+    const char *args[HS_CTL_CMD_ARGS];
+    size_t nargs = 0;
     int fd;
     int i;
     int rc;
@@ -129,8 +137,8 @@ int main(int argc, char **argv)
         }
         if (!verb)
             verb = argv[i];
-        else if (!unit)
-            unit = argv[i];
+        else if (nargs < HS_CTL_CMD_ARGS)
+            args[nargs++] = argv[i];
         else {
             (void)fprintf(stderr, "helmsmanctl: too many arguments\n");
             return 2;
@@ -155,10 +163,29 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (unit)
-        (void)snprintf(line, sizeof(line), "%s %s\n", verb, unit);
-    else
-        (void)snprintf(line, sizeof(line), "%s\n", verb);
+    {
+        size_t used;
+        size_t k;
+        int n = snprintf(line, sizeof(line), "%s", verb);
+
+        if (n < 0 || (size_t)n >= sizeof(line)) {
+            (void)fprintf(stderr, "helmsmanctl: command too long\n");
+            (void)close(fd);
+            return 2;
+        }
+        used = (size_t)n;
+        for (k = 0; k < nargs; k++) {
+            n = snprintf(line + used, sizeof(line) - used, " %s", args[k]);
+            if (n < 0 || (size_t)(used + (size_t)n) + 1 >= sizeof(line)) {
+                (void)fprintf(stderr, "helmsmanctl: command too long\n");
+                (void)close(fd);
+                return 2;
+            }
+            used += (size_t)n;
+        }
+        line[used++] = '\n';
+        line[used] = '\0';
+    }
     if (send_line(fd, line) != 0) {
         (void)fprintf(stderr, "helmsmanctl: write failed\n");
         (void)close(fd);

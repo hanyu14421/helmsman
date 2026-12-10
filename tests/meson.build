@@ -24,6 +24,7 @@ test_sources = files(
   'unit/test-graph.c',
   'unit/test-deps.c',
   'unit/test-control.c',
+  'unit/test-mgenv.c',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
   'fuzz/fuzz-ini.c',

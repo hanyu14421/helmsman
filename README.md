@@ -8,7 +8,8 @@ unit loader with its checker, four-state state machine, process supervision
 (fork/exec, reaping, TERM→KILL escalation, restart policy), and the dependency
 graph with its scheduler (Requires= / Wants= / Depends-ms= / After= / Before=,
 cycle detection, stop propagation), and the control socket with its client
-(`helmsmanctl`: list, status, start, stop, restart, shutdown).
+(`helmsmanctl`: list, status, start, stop, restart, signal, setenv, unsetenv,
+env, shutdown).
 
 ## Build
 
@@ -80,10 +81,14 @@ exit status is nonzero when any unit ended failed.
 ./build/src/helmsmanctl --socket=/run/helmsman/control list
 ./build/src/helmsmanctl --socket=/run/helmsman/control status base
 ./build/src/helmsmanctl --socket=/run/helmsman/control stop base
+./build/src/helmsmanctl --socket=/run/helmsman/control signal base HUP
+./build/src/helmsmanctl --socket=/run/helmsman/control setenv HELMSMAN_LOG=debug
 ./build/src/helmsmanctl --socket=/run/helmsman/control shutdown
 ```
 
-The socket is created 0600: commanding the manager is a root operation. With a
+The socket is created 0600: commanding the manager is a root operation.
+`setenv`/`unsetenv` change the manager's environment for services started from
+then on; a unit's own `Environment=` still wins over it. With a
 control socket the manager no longer exits when the last service stops — that
 is a state a client can start again from.
 

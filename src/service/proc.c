@@ -128,12 +128,17 @@ static void child_redirect(const struct hs_service_config *cfg)
     }
 }
 
-static void child_env(const struct hs_service_config *cfg, int err_fd)
+/* Applies one NAME=VALUE layer. Both layers were validated when they were
+ * stored, so a malformed entry here is a corrupted in-memory state: fail the
+ * exec rather than start the service with a half-applied environment. */
+static void child_env_layer(const struct hs_strvec *vec, int err_fd)
 {
     size_t i;
 
-    for (i = 0; i < cfg->environment.len; i++) {
-        const char *entry = cfg->environment.items[i];
+    if (!vec)
+        return;
+    for (i = 0; i < vec->len; i++) {
+        const char *entry = vec->items[i];
         const char *eq = strchr(entry, '=');
         char key[128];
         size_t key_len;
@@ -154,9 +159,16 @@ static void child_env(const struct hs_service_config *cfg, int err_fd)
     }
 }
 
+static void child_env(const struct hs_service_config *cfg,
+                      const struct hs_strvec *manager_env, int err_fd)
+{
+    child_env_layer(manager_env, err_fd);
+    child_env_layer(&cfg->environment, err_fd);
+}
+
 /* GCOVR_EXCL_STOP */
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
-                  pid_t *pid_out)
+                  const struct hs_strvec *manager_env, pid_t *pid_out)
 {
     int err[2];
     pid_t pid;
@@ -197,7 +209,7 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
         if (cfg->working_directory && cfg->working_directory[0] != '\0' &&
             chdir(cfg->working_directory) != 0)
             child_fail(err[1], errno);
-        child_env(cfg, err[1]);
+        child_env(cfg, manager_env, err[1]);
 
         if (hs_proc_split(cfg->exec_start, cmd_buf, sizeof(cmd_buf), argv,
                           HS_EXEC_MAX_ARGS) <= 0)

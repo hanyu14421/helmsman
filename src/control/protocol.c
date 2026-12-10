@@ -9,22 +9,44 @@
 #include "helmsman/control.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+
+/* sig is the short name a client may type; the long spelling with SIG is
+ * accepted too. Kept a table rather than a map so the accepted set is a
+ * written-down decision: sending SIGKILL to a service is useful, sending
+ * SIGSEGV is an accident. */
+static const struct {
+    const char *name;
+    int sig;
+} signals[] = {
+    { "HUP", SIGHUP },     { "INT", SIGINT },   { "QUIT", SIGQUIT },
+    { "KILL", SIGKILL },   { "TERM", SIGTERM }, { "USR1", SIGUSR1 },
+    { "USR2", SIGUSR2 },   { "CONT", SIGCONT }, { "STOP", SIGSTOP },
+    { "ALRM", SIGALRM },   { "PIPE", SIGPIPE },
+};
 
 static const struct {
     const char *name;
     enum hs_ctl_verb verb;
     bool needs_arg;
+    bool needs_rest;
 } verbs[] = {
-    { "list", HS_CTL_LIST, false },
-    { "status", HS_CTL_STATUS, true },
-    { "start", HS_CTL_START, true },
-    { "stop", HS_CTL_STOP, true },
-    { "restart", HS_CTL_RESTART, true },
-    { "shutdown", HS_CTL_SHUTDOWN, false },
-    { "version", HS_CTL_VERSION, false },
+    { "list", HS_CTL_LIST, false, false },
+    { "status", HS_CTL_STATUS, true, false },
+    { "start", HS_CTL_START, true, false },
+    { "stop", HS_CTL_STOP, true, false },
+    { "restart", HS_CTL_RESTART, true, false },
+    { "signal", HS_CTL_SIGNAL, true, true },
+    { "setenv", HS_CTL_SETENV, false, true },
+    { "unsetenv", HS_CTL_UNSETENV, true, false },
+    { "env", HS_CTL_ENV, false, false },
+    { "shutdown", HS_CTL_SHUTDOWN, false, false },
+    { "version", HS_CTL_VERSION, false, false },
 };
+
+static bool parse_ulong(const char *s, size_t len, unsigned long *out);
 
 static bool is_space(char c)
 {
@@ -62,6 +84,59 @@ bool hs_ctl_verb_needs_arg(enum hs_ctl_verb verb)
     return false;
 }
 
+bool hs_ctl_verb_needs_rest(enum hs_ctl_verb verb)
+{
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(verbs); i++) {
+        if (verbs[i].verb == verb)
+            return verbs[i].needs_rest;
+    }
+    return false;
+}
+
+static bool ascii_upper_eq(const char *a, size_t alen, const char *b)
+{
+    size_t i;
+
+    if (alen != strlen(b))
+        return false;
+    for (i = 0; i < alen; i++) {
+        char c = a[i];
+
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        if (c != b[i])
+            return false;
+    }
+    return true;
+}
+
+int hs_ctl_signal_number(const char *name)
+{
+    size_t i;
+    size_t len;
+
+    if (!name || name[0] == '\0')
+        return 0;
+    len = strlen(name);
+    if (len > 3 && ascii_upper_eq(name, 3, "SIG")) {
+        name += 3;
+        len -= 3;
+    }
+    for (i = 0; i < HS_ARRAY_LEN(signals); i++) {
+        if (ascii_upper_eq(name, len, signals[i].name))
+            return signals[i].sig;
+    }
+    {
+        unsigned long v = 0;
+
+        if (parse_ulong(name, len, &v) && v >= 1 && v <= 64)
+            return (int)v;
+    }
+    return 0;
+}
+
 /* Splits off one whitespace-delimited token, advancing *p. */
 static bool next_token(const char **p, const char *end, const char **start,
                        size_t *len)
@@ -80,6 +155,29 @@ static bool next_token(const char **p, const char *end, const char **start,
     *len = (size_t)(s - *start);
     *p = s;
     return true;
+}
+
+/* Takes everything left on the line, trimmed. 0, -EINVAL when empty,
+ * -ENOSPC when it does not fit -- the caller turns those into words. */
+static int take_rest(const char **p, const char *end, char *out, size_t cap)
+{
+    const char *s = *p;
+    const char *e = end;
+    size_t len;
+
+    while (s < e && is_space(*s))
+        s++;
+    while (e > s && is_space(e[-1]))
+        e--;
+    *p = end;
+    len = (size_t)(e - s);
+    if (len == 0)
+        return -EINVAL;
+    if (len >= cap)
+        return -ENOSPC;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return 0;
 }
 
 static bool parse_ulong(const char *s, size_t len, unsigned long *out)
@@ -160,15 +258,28 @@ int hs_ctl_parse(const char *line, size_t len, struct hs_ctl_request *req,
             set_err(err, errcap, "unknown command");
             return -EPROTO;
         }
-        if (!next_token(&p, end, &tok, &tok_len)) {
-            if (verbs[i].needs_arg) {
-                set_err(err, errcap, "command needs a unit name");
+        if (!verbs[i].needs_arg) {
+            if (verbs[i].needs_rest) {
+                int rrc = take_rest(&p, end, req->rest, sizeof(req->rest));
+
+                if (rrc == -EINVAL) {
+                    set_err(err, errcap, "command needs a value");
+                    return -EINVAL;
+                }
+                if (rrc < 0) {
+                    set_err(err, errcap, "value too long");
+                    return -ENOSPC;
+                }
+                return 0;
+            }
+            if (next_token(&p, end, &tok, &tok_len)) {
+                set_err(err, errcap, "unexpected extra arguments");
                 return -EINVAL;
             }
             return 0;
         }
-        if (!verbs[i].needs_arg) {
-            set_err(err, errcap, "unexpected extra arguments");
+        if (!next_token(&p, end, &tok, &tok_len)) {
+            set_err(err, errcap, "command needs a unit name");
             return -EINVAL;
         }
         if (tok_len >= sizeof(req->arg)) {
@@ -177,14 +288,25 @@ int hs_ctl_parse(const char *line, size_t len, struct hs_ctl_request *req,
         }
         memcpy(req->arg, tok, tok_len);
         req->arg[tok_len] = '\0';
+        if (verbs[i].needs_rest) {
+            int rrc = take_rest(&p, end, req->rest, sizeof(req->rest));
+
+            if (rrc == -EINVAL) {
+                set_err(err, errcap, "command needs a second field");
+                return -EINVAL;
+            }
+            if (rrc < 0) {
+                set_err(err, errcap, "second field too long");
+                return -ENOSPC;
+            }
+            return 0;
+        }
         /* Trailing junk after the single argument is a client bug we would
          * rather report than ignore. */
         if (next_token(&p, end, &tok, &tok_len)) {
             set_err(err, errcap, "unexpected extra arguments");
             return -EINVAL;
         }
-        if (verbs[i].needs_arg && req->arg[0] == '\0')
-            return -EINVAL;
     }
     return 0;
 }

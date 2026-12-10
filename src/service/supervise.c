@@ -4,6 +4,7 @@
 #include "helmsman/loop.h"
 #include "helmsman/proc.h"
 #include "helmsman/service.h"
+#include "helmsman/str.h"
 #include "helmsman/supervise.h"
 #include "helmsman/unit.h"
 
@@ -92,6 +93,7 @@ void hs_supervisor_free(struct hs_supervisor *sup)
         hs_service_destroy(sup->services[i]);
     if (sup->signal_fd >= 0)
         (void)close(sup->signal_fd);
+    hs_strvec_clear(&sup->env);
     free(sup);
 }
 
@@ -389,7 +391,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     {
         pid_t pid = -1;
 
-        rc = hs_proc_spawn(&svc->cfg, svc->name, &pid);
+        rc = hs_proc_spawn(&svc->cfg, svc->name, &sup->env, &pid);
         if (rc != 0) {
             (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
             after_stop(svc);

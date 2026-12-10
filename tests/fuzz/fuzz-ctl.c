@@ -40,6 +40,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         abort();
     if (hs_ctl_verb_needs_arg(req.verb) && req.arg[0] == '\0')
         abort();
+    if (hs_ctl_verb_needs_rest(req.verb) && req.rest[0] == '\0')
+        abort();
 
     /* Replies must fit, and a reply that does not fit must be reported as
      * such rather than truncated. */

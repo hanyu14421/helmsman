@@ -26,6 +26,9 @@
 #define HS_SUPERVISOR_MAX_SERVICES 32
 #define HS_SERVICE_NAME_MAX 64
 #define HS_DEPS_MAX 16
+#define HS_ENV_NAME_MAX 64
+#define HS_ENV_VALUE_MAX 256
+#define HS_ENV_MAX 64
 
 struct hs_supervisor;
 
@@ -91,6 +94,28 @@ struct hs_service *hs_supervisor_find(struct hs_supervisor *sup,
 size_t hs_supervisor_service_count(const struct hs_supervisor *sup);
 struct hs_service *hs_supervisor_service_at(const struct hs_supervisor *sup,
                                             size_t index);
+
+/*
+ * The manager's own environment: the outermost layer a service inherits, on
+ * top of what the manager itself was started with and below the unit's
+ * Environment=. Setting one affects services started from now on; it never
+ * touches a running child.
+ *
+ * hs_supervisor_setenv() takes "NAME=VALUE"; an existing NAME is replaced.
+ * hs_supervisor_unsetenv() returns -ENOENT when the name was not set.
+ * Invalid names and oversized values are refused with -EINVAL / -ENOSPC.
+ */
+int hs_supervisor_setenv(struct hs_supervisor *sup, const char *assign);
+int hs_supervisor_unsetenv(struct hs_supervisor *sup, const char *name);
+size_t hs_supervisor_env_count(const struct hs_supervisor *sup);
+const char *hs_supervisor_env_at(const struct hs_supervisor *sup, size_t index);
+
+/*
+ * Send `sig` to a running service. -ESRCH when nothing is running: a control
+ * client gets an honest answer instead of a signal to a recycled pid.
+ */
+int hs_supervisor_signal(struct hs_supervisor *sup, struct hs_service *svc,
+                         int sig);
 
 /* Stop everything and never restart. */
 void hs_supervisor_shutdown(struct hs_supervisor *sup);

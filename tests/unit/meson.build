@@ -18,6 +18,7 @@ unit_tests = {
   'graph': {'src': files('test-graph.c'), 'fault': true},
   'deps': {'src': files('test-deps.c')},
   'control': {'src': files('test-control.c')},
+  'mgenv': {'src': files('test-mgenv.c')},
 }
 
 foreach name, spec : unit_tests

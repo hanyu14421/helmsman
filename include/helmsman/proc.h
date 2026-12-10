@@ -23,10 +23,12 @@
  * has exec'd (or is about to; the error pipe has already told us). On failure
  * returns a negative errno and reaps the child if one was created.
  *
- * `name` is only used for diagnostics.
+ * `name` is only used for diagnostics. `manager_env` is the outermost
+ * NAME=VALUE layer (may be NULL); the unit's own Environment= is applied on
+ * top of it, so a unit file always wins over a control client.
  */
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
-                  pid_t *pid_out);
+                  const struct hs_strvec *manager_env, pid_t *pid_out);
 
 /*
  * Split an ExecStart value into argv. Arguments are separated by whitespace;

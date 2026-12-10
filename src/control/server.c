@@ -103,6 +103,31 @@ static void format_list(struct hs_control *ctl, char *out, size_t cap)
         (void)snprintf(out, cap, "none");
 }
 
+static void format_env(struct hs_control *ctl, char *out, size_t cap)
+{
+    size_t used = 0;
+    size_t i;
+    size_t written = 0;
+
+    out[0] = '\0';
+    for (i = 0; i < hs_supervisor_env_count(ctl->sup); i++) {
+        const char *entry = hs_supervisor_env_at(ctl->sup, i);
+        char item[HS_ENV_NAME_MAX + HS_ENV_VALUE_MAX + 4];
+        int n;
+
+        if (!entry)
+            continue;
+        n = snprintf(item, sizeof(item), "%s%s", written ? ";" : "", entry);
+        if (n < 0)
+            break;
+        if (!append(out, cap, &used, item))
+            break;
+        written++;
+    }
+    if (written == 0)
+        (void)snprintf(out, cap, "none");
+}
+
 static bool do_start(struct hs_control *ctl, const char *name, char *why,
                      size_t whycap)
 {
@@ -201,6 +226,61 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
         break;
     }
+    case HS_CTL_SIGNAL: {
+        struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+        int sig = hs_ctl_signal_number(req.rest);
+        int src;
+
+        if (!svc) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "no such unit");
+            break;
+        }
+        if (sig == 0) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "unknown signal");
+            break;
+        }
+        src = hs_supervisor_signal(ctl->sup, svc, sig);
+        if (src == -ESRCH) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "not running");
+            break;
+        }
+        if (src < 0) {
+            (void)hs_strerror(-src, payload, sizeof(payload));
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+            break;
+        }
+        (void)snprintf(payload, sizeof(payload), "%s signal %d", svc->name, sig);
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
+        break;
+    }
+    case HS_CTL_SETENV: {
+        int src = hs_supervisor_setenv(ctl->sup, req.rest);
+
+        if (src < 0) {
+            (void)hs_strerror(-src, payload, sizeof(payload));
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+            break;
+        }
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
+        break;
+    }
+    case HS_CTL_UNSETENV: {
+        int src = hs_supervisor_unsetenv(ctl->sup, req.arg);
+
+        if (src < 0) {
+            (void)hs_strerror(-src, payload, sizeof(payload));
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+            break;
+        }
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
+        break;
+    }
+    case HS_CTL_ENV:
+        format_env(ctl, payload, sizeof(payload));
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
+        break;
     case HS_CTL_VERSION:
         (void)snprintf(payload, sizeof(payload), "helmsman %s protocol %u",
                        HS_VERSION, HS_CTL_PROTOCOL);

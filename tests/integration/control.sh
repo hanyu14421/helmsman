@@ -25,8 +25,33 @@ Requires=base
 Type=internal
 UNIT
 
+# Units for the environment and signal cases are written before the manager
+# starts: there is no dynamic load verb yet, so the unit list is fixed at boot.
+cat > "$wrk/envwrite.sh" <<'SH'
+#!/bin/sh
+printf '%s' "${HELMSMAN_TEST_VAR-unset}" > "$1"
+SH
+chmod +x "$wrk/envwrite.sh"
+cat > "$wrk/envcheck.service" <<UNIT
+[Service]
+Type=oneshot
+ExecStart=/bin/sh $wrk/envwrite.sh $wrk/env.out
+UNIT
+cat > "$wrk/envwin.service" <<UNIT
+[Service]
+Type=oneshot
+Environment=HELMSMAN_TEST_VAR=from-unit
+ExecStart=/bin/sh $wrk/envwrite.sh $wrk/env2.out
+UNIT
+cat > "$wrk/sleeper.service" <<UNIT
+[Service]
+ExecStart=/bin/sleep 30
+UNIT
+
 "$bin" --allow-non-pid1 --control="$sock" \
-    --unit="$wrk/base.service" --unit="$wrk/second.service" >"$wrk/mgr.log" 2>&1 &
+    --unit="$wrk/base.service" --unit="$wrk/second.service" \
+    --unit="$wrk/envcheck.service" --unit="$wrk/envwin.service" \
+    --unit="$wrk/sleeper.service" >"$wrk/mgr.log" 2>&1 &
 mgr=$!
 
 i=0
@@ -77,6 +102,78 @@ case $out in
 *"base.service started"*) ;;
 *) fail "starting the dependent did not start the requirement: $out" ;;
 esac
+
+# --- setenv reaches the next child, and only the next child ----------------
+
+# One argv element, two words inside it: the rest of the line is the value.
+"$ctl" --socket="$sock" setenv "HELMSMAN_TEST_VAR=two words" >/dev/null ||
+    fail "setenv failed"
+out=$("$ctl" --socket="$sock" env) || fail "env failed"
+case $out in
+*"HELMSMAN_TEST_VAR=two words"*) ;;
+*) fail "env did not show the variable: $out" ;;
+esac
+
+"$ctl" --socket="$sock" start envcheck >/dev/null ||
+    fail "starting the env check failed"
+i=0
+while [ ! -s "$wrk/env.out" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || fail "the env check never wrote its result"
+    sleep 0.05
+done
+[ "$(cat "$wrk/env.out")" = "two words" ] ||
+    fail "the child did not inherit the control-set variable: $(cat "$wrk/env.out")"
+
+"$ctl" --socket="$sock" start envwin >/dev/null || fail "starting envwin failed"
+i=0
+while [ ! -s "$wrk/env2.out" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || fail "envwin never wrote its result"
+    sleep 0.05
+done
+[ "$(cat "$wrk/env2.out")" = "from-unit" ] ||
+    fail "Environment= did not override the control environment"
+
+"$ctl" --socket="$sock" unsetenv HELMSMAN_TEST_VAR >/dev/null ||
+    fail "unsetenv failed"
+out=$("$ctl" --socket="$sock" env)
+[ "$out" = "none" ] || fail "the variable survived unsetenv: $out"
+if "$ctl" --socket="$sock" unsetenv HELMSMAN_TEST_VAR >/dev/null 2>&1; then
+    fail "unsetenv of a missing variable reported success"
+fi
+if "$ctl" --socket="$sock" setenv "1BAD=x" >/dev/null 2>&1; then
+    fail "setenv accepted an invalid name"
+fi
+
+# --- signal reaches the child, and a dead one is refused -------------------
+"$ctl" --socket="$sock" start sleeper >/dev/null || fail "starting sleeper failed"
+out=$("$ctl" --socket="$sock" status sleeper)
+case $out in
+*"pid=-1"*) fail "the sleeper has no pid, signal would go nowhere: $out" ;;
+*) ;;
+esac
+"$ctl" --socket="$sock" signal sleeper TERM >/dev/null || fail "signal failed"
+i=0
+while :; do
+    out=$("$ctl" --socket="$sock" status sleeper)
+    case $out in
+    *pid=-1*) break ;;
+    esac
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || fail "the sleeper ignored SIGTERM: $out"
+    sleep 0.05
+done
+case $out in
+*terminated-by-signal*) ;;
+*) fail "the stop reason did not name the signal: $out" ;;
+esac
+if "$ctl" --socket="$sock" signal sleeper TERM >/dev/null 2>&1; then
+    fail "signalling a stopped service reported success"
+fi
+if "$ctl" --socket="$sock" signal sleeper NOSUCHSIG >/dev/null 2>&1; then
+    fail "an unknown signal reported success"
+fi
 
 # --- errors are errors ------------------------------------------------------
 if "$ctl" --socket="$sock" status ghost >/dev/null 2>&1; then

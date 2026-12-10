@@ -7,6 +7,7 @@ core_sources = files(
   'core/alloc.c',
   'log/log.c',
   'service/deps.c',
+  'service/mgenv.c',
   'service/proc.c',
   'service/state.c',
   'service/supervise.c',
