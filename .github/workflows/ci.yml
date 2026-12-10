@@ -294,7 +294,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          meson setup build --buildtype=debug -Dtests=true -Dc23=false \
+          # Production code only. The analyzer follows function-pointer
+          # callbacks badly and invents descriptor leaks inside test callbacks;
+          # the test suite is covered by the three sanitizer jobs instead.
+          meson setup build --buildtype=debug -Dtests=false -Dc23=false \
             2>&1 | tee evidence/configure.log
           meson compile -C build -j"$(nproc)" 2>&1 | tee evidence/build.log
           # -fanalyzer findings are warnings; treat any as failure.
