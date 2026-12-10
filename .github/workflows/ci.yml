@@ -73,18 +73,7 @@ jobs:
 
       - name: Enable unprivileged user namespaces for integration tests
         shell: bash
-        run: |
-          set -euo pipefail
-          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
-          # tests/integration runs every early-boot stage inside `unshare -Urm`.
-          if [ -w /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns >/dev/null
-          fi
-          if [ -w /proc/sys/kernel/unprivileged_userns_clone ]; then
-            echo 1 | sudo tee /proc/sys/kernel/unprivileged_userns_clone >/dev/null
-          fi
-          unshare -Urm true
-          echo "unshare -Urm: ok"
+        run: "bash .github/scripts/enable-userns.sh"
 
       - name: Configure
         shell: bash
@@ -235,12 +224,7 @@ jobs:
             clang llvm lld meson ninja-build pkg-config python3
 
       - name: Enable unprivileged user namespaces
-        run: |
-          set -euo pipefail
-          if [ -w /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns >/dev/null
-          fi
-          unshare -Urm true
+        run: bash .github/scripts/enable-userns.sh
 
       - name: Configure sanitizer build
         shell: bash
