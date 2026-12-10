@@ -87,28 +87,41 @@ static void child_signals(void)
         (void)sigaction(reset[i], &sa, NULL);
 }
 
+/*
+ * Point stdout and stderr at `path`.
+ *
+ * The descriptor is moved out of the 0..2 range before it is closed, so the
+ * close at the end is unconditional: there is no path where a freshly opened
+ * descriptor is left open, which is both what we want and what the analyzer
+ * wants to see.
+ */
+static void child_redirect_to(const char *path, int flags)
+{
+    int fd = open(path, flags, 0644);
+
+    if (fd < 0)
+        return; /* nothing sane to do; keep the inherited descriptors */
+    if (fd <= STDERR_FILENO) {
+        int high = fcntl(fd, F_DUPFD, STDERR_FILENO + 1);
+
+        if (high >= 0) {
+            (void)close(fd);
+            fd = high;
+        }
+    }
+    (void)dup2(fd, STDOUT_FILENO);
+    (void)dup2(fd, STDERR_FILENO);
+    (void)close(fd);
+}
+
 static void child_redirect(const struct hs_service_config *cfg)
 {
-    int fd;
-
     switch (cfg->log_type) {
     case HS_LOG_NONE:
-        fd = open("/dev/null", O_WRONLY);
-        if (fd < 0)
-            return;
-        (void)dup2(fd, STDOUT_FILENO);
-        (void)dup2(fd, STDERR_FILENO);
-        if (fd > STDERR_FILENO)
-            (void)close(fd);
+        child_redirect_to("/dev/null", O_WRONLY);
         return;
     case HS_LOG_FILE:
-        fd = open(cfg->log_file, O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if (fd < 0)
-            return; /* nothing sane to do; keep the inherited fds */
-        (void)dup2(fd, STDOUT_FILENO);
-        (void)dup2(fd, STDERR_FILENO);
-        if (fd > STDERR_FILENO)
-            (void)close(fd);
+        child_redirect_to(cfg->log_file, O_WRONLY | O_CREAT | O_APPEND);
         return;
     case HS_LOG_CONSOLE:
         return;
