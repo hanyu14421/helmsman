@@ -476,7 +476,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 ### 11.1 四步式阶段机
 
-每个阶段四步：**precheck → execute → verify → record**。结果是 `COMPLETE` / `SKIP` / `FATAL`。
+每个阶段四步：**precheck → execute → verify → record**。结果是 `COMPLETE` / `SKIP` / `FATAL` / `DEFER`（还不能跑，等后面的阶段）。
 
 进度写 `/run/helmsman/boot-stage`（每行一个已完成的阶段 id），re-exec 时据此续跑。
 
@@ -492,8 +492,13 @@ static const boot_stage_t stages[] = {
 ### 11.1.1 落地结论（M4 第一刀：S0–S4）
 
 - `src/boot/virt.c`：容器与 PID 1 判定，按 §12.1 的顺序，六个探测点各自读一个路径。全部接受 `root` 前缀，所以单测能用临时目录造出每一种组合，不需要真的进容器。`chroot` 用 `/proc/1/root` 与 `/` 的 inode 比较；`initrd` 看 `/etc/initrd-release`。
-- `src/boot/stage.c`：阶段机。`pre` 返回 1 = 跳过，`<0` = FATAL，`exec`/`verify` 同理。进度写 `/run/helmsman/boot-stage`（每行一个 id，**整行比较**，`S5` 不会让 `S5.1` 看起来已完成），重跑时按它续跑。失败写 `/run/helmsman/boot-failure.log`，一行 `阶段: 原因, errno N`。
+- `src/boot/stage.c`：阶段机。`pre` 返回 1 = 已经是目标状态（记 SKIP），2 = 现在还做不到（`DEFER`，不落盘，整个表跑完后重试一次），`<0` = FATAL，`exec`/`verify` 同理。进度写 `/run/helmsman/boot-stage`（每行一个 id，**整行比较**，`S5` 不会让 `S5.1` 看起来已完成），重跑时按它续跑。失败写 `/run/helmsman/boot-failure.log`，一行 `阶段: 原因, errno N`。
 - `src/boot/sys.c`：S0 console、S1 proc、S2 sys、S3 dev、S3b devpts、S3c shm、S4 run。每个阶段先问内核"是不是已经这样了"（`statfs` 的 `f_type`），所以容器里自然变成 skip，不需要一个"我在容器里"的开关。挂载一律 `mount(2)`。
+- **`DEFER` 与 `S0` 的永久跳过**：早先 `S0` 在 `/dev/console` 打不开时返回"跳过"，而跳过也被记进进度文件——于是"`/dev` 还没挂（S3 才挂 devtmpfs）"被永久固化成"console 已处理"。现在缺 console 返回 `DEFER`：不记录、整表跑完后重试一次，仍然做不到就只打一条警告、依旧不记录，下次启动再试。`S0` 的跳过条件同时收紧为"**标准输出已经是这个 console**"（`st_dev`/`st_ino` 比对，不是 `isatty`），`verify` 也按身份比对——console 是串口还是测试树里的普通文件都成立。
+- **进度文件必须活过 `S4`**：进度写 `/run/helmsman/boot-stage`，而 `S4` 会在 `/run` 上挂 tmpfs，把 `S0`–`S3` 的记录连同目录一起盖住。阶段表因此多了一个 `replaces_progress_fs` 标记（只有 `S4` 置位）：挂载前把文件内容读进内存，挂载成功后写回并**读回比对**，不一致就报警；`S4` 自己的记录在写回之后追加。挂载失败则不写回——那次挂载没发生，旧文件仍然是事实。
+- **`S4` 只在 `/run` 还不是 tmpfs 时挂载**：旧逻辑是"`/run/lock` 不在就挂"，于是在 `/run` 已经是 tmpfs、只缺一个目录的情况下会再挂一层，把已有内容（包括进度文件）盖住。现在先判 `f_type`，是 tmpfs 就只补 `/run/lock`(01777) 与 `/run/helmsman` 两个目录。
+- **PID 1 检查在一切之先**：`main.c` 里 PID 1 判定已提到容器检测与 `--early-boot` 之前。非 PID 1 且没给 `--allow-non-pid1` 的进程现在在任何 `mount(2)` 之前就退出，`helmsman --early-boot` 不再"先挂载再拒绝"。
+- **`--early-boot` 的挂载边界**：即使有 `--allow-non-pid1`，只要不是 PID 1、不在容器里、mount namespace 与 PID 1 相同、又没有给 `--root=`，就直接拒绝——普通进程在宿主上跑阶段机会把 `/proc`、`/dev`、`/run` 挂到它运行的那台机器上。判定集中在 `hs_virt_may_mount_root()`（纯函数，真值表有单测），命名空间比较用 `/proc/self/ns/mnt` 与 `/proc/1/ns/mnt` 的 inode。
 - `main.c`：`--early-boot` 走一遍阶段机再继续；`--root=PATH` 把整棵树挪到临时目录，是测试入口。**阶段失败不退出**：记录、打一行、继续启动服务——没有 `/proc` 的系统是坏的，但一个什么都不启动的系统更坏。
 - 尚未做：S5 之后的阶段（root 重挂载、fsck、fstab、machine-id、hostname）、recovery 入口、console 菜单。
 
@@ -501,13 +506,13 @@ static const boot_stage_t stages[] = {
 
 | 阶段 | precheck | execute | verify |
 |---|---|---|---|
-| S0 console | `/dev/console` 可开 | 打开并 dup2 到 0/1/2 | `isatty(1)` |
+| S0 console | 标准输出不是 `/dev/console`（缺失则 DEFER） | 打开并 dup2 到 0/1/2 | fd 1 与 `/dev/console` 同一 inode |
 | S1 proc | `/proc` 不是 procfs | `mount proc` | 读 `/proc/self/stat` 成功 |
 | S2 sys | `/sys` 不是 sysfs | `mount sysfs` | `/sys/kernel` 存在 |
 | S3 dev | `/dev/null` 不可开 | `mount devtmpfs` | `open("/dev/null")` 成功 |
 | S3b devpts | `/dev/pts/ptmx` 不存在 | `mount devpts mode=0620,gid=5` | `ptmx` 存在 |
 | S3c shm | `/dev/shm` 不是 tmpfs | `mount tmpfs mode=1777` | `stat` 为目录 |
-| S4 run | `/run` 不是 tmpfs | `mount tmpfs mode=0755`；建 `/run/lock`(01777) | 两目录存在 |
+| S4 run | `/run` 不是 tmpfs，或是 tmpfs 但缺目录 | 只在非 tmpfs 时 `mount tmpfs mode=0755`；补建 `/run/lock`(01777) 与 `/run/helmsman` | 两目录存在；进度文件跨挂载保留 |
 | S5 root-ro | root 非只读 | remount ro | `statvfs` 报只读 |
 | S5.1 fsck | root 是块设备且 fstab passno≠0 且 `fsck.<type>` 存在 | fork+exec fsck | 退出码 0 或 1 |
 | S5.2 root-rw | root 非可写 | remount rw | `statvfs` 报可写 |
