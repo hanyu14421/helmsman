@@ -32,24 +32,27 @@ static const struct {
     enum hs_ctl_verb verb;
     bool needs_arg;
     bool needs_rest;
+    bool rest_optional; /* the rest may be absent: `catlog` with no count */
 } verbs[] = {
-    { "list", HS_CTL_LIST, false, false },
-    { "status", HS_CTL_STATUS, true, false },
-    { "start", HS_CTL_START, true, false },
-    { "stop", HS_CTL_STOP, true, false },
-    { "restart", HS_CTL_RESTART, true, false },
-    { "signal", HS_CTL_SIGNAL, true, true },
-    { "setenv", HS_CTL_SETENV, false, true },
-    { "unsetenv", HS_CTL_UNSETENV, true, false },
-    { "env", HS_CTL_ENV, false, false },
-    { "load", HS_CTL_LOAD, true, false },
-    { "unload", HS_CTL_UNLOAD, true, false },
-    { "enable", HS_CTL_ENABLE, true, false },
-    { "disable", HS_CTL_DISABLE, true, false },
-    { "mask", HS_CTL_MASK, true, false },
-    { "unmask", HS_CTL_UNMASK, true, false },
-    { "shutdown", HS_CTL_SHUTDOWN, false, false },
-    { "version", HS_CTL_VERSION, false, false },
+    { "list", HS_CTL_LIST, false, false, false },
+    { "status", HS_CTL_STATUS, true, false, false },
+    { "start", HS_CTL_START, true, false, false },
+    { "stop", HS_CTL_STOP, true, false, false },
+    { "restart", HS_CTL_RESTART, true, false, false },
+    { "signal", HS_CTL_SIGNAL, true, true, false },
+    { "setenv", HS_CTL_SETENV, false, true, false },
+    { "unsetenv", HS_CTL_UNSETENV, true, false, false },
+    { "env", HS_CTL_ENV, false, false, false },
+    { "load", HS_CTL_LOAD, true, false, false },
+    { "unload", HS_CTL_UNLOAD, true, false, false },
+    { "enable", HS_CTL_ENABLE, true, false, false },
+    { "disable", HS_CTL_DISABLE, true, false, false },
+    { "mask", HS_CTL_MASK, true, false, false },
+    { "unmask", HS_CTL_UNMASK, true, false, false },
+    { "reload", HS_CTL_RELOAD, false, false, false },
+    { "catlog", HS_CTL_CATLOG, true, true, true },
+    { "shutdown", HS_CTL_SHUTDOWN, false, false, false },
+    { "version", HS_CTL_VERSION, false, false, false },
 };
 
 static bool parse_ulong(const char *s, size_t len, unsigned long *out);
@@ -297,6 +300,10 @@ int hs_ctl_parse(const char *line, size_t len, struct hs_ctl_request *req,
         if (verbs[i].needs_rest) {
             int rrc = take_rest(&p, end, req->rest, sizeof(req->rest));
 
+            if (rrc == -EINVAL && verbs[i].rest_optional) {
+                req->rest[0] = '\0';
+                return 0;
+            }
             if (rrc == -EINVAL) {
                 set_err(err, errcap, "command needs a second field");
                 return -EINVAL;
@@ -349,4 +356,109 @@ int hs_ctl_reply_done(char *buf, size_t cap, unsigned long id, const char *paylo
 int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *reason)
 {
     return format_reply(buf, cap, "FAILED", id, reason ? reason : "failed");
+}
+
+int hs_ctl_reply_data(char *buf, size_t cap, unsigned long id, const char *chunk)
+{
+    return format_reply(buf, cap, "DATA", id, chunk ? chunk : "");
+}
+
+size_t hs_ctl_escape(char *out, size_t cap, const char *in, size_t n)
+{
+    static const char hex[] = "0123456789abcdef";
+    size_t o = 0;
+    size_t i;
+
+    if (!out || !in || cap == 0)
+        return 0;
+    out[0] = '\0';
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        char piece[5];
+        size_t plen;
+
+        if (c == '\\') {
+            piece[0] = '\\';
+            piece[1] = '\\';
+            plen = 2;
+        } else if (c == '\n') {
+            piece[0] = '\\';
+            piece[1] = 'n';
+            plen = 2;
+        } else if (c == '\r') {
+            piece[0] = '\\';
+            piece[1] = 'r';
+            plen = 2;
+        } else if (c >= 0x20 && c < 0x7f) {
+            piece[0] = (char)c;
+            plen = 1;
+        } else {
+            piece[0] = '\\';
+            piece[1] = 'x';
+            piece[2] = hex[c >> 4];
+            piece[3] = hex[c & 0xf];
+            plen = 4;
+        }
+        if (o + plen + 1 > cap) {
+            out[o] = '\0';
+            return 0; /* does not fit: the caller sends a smaller chunk */
+        }
+        memcpy(out + o, piece, plen);
+        o += plen;
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+size_t hs_ctl_unescape(char *out, size_t cap, const char *in, size_t n)
+{
+    size_t o = 0;
+    size_t i = 0;
+
+    if (!out || !in || cap == 0)
+        return 0;
+    while (i < n) {
+        char c = in[i];
+
+        if (c == '\\' && i + 1 < n) {
+            char esc = in[i + 1];
+
+            if (esc == '\\' || esc == 'n' || esc == 'r') {
+                if (o + 1 >= cap)
+                    return o;
+                out[o++] = esc == 'n' ? '\n' : (esc == 'r' ? '\r' : '\\');
+                i += 2;
+                continue;
+            }
+            if (esc == 'x' && i + 3 < n) {
+                int hi = hex_digit(in[i + 2]);
+                int lo = hex_digit(in[i + 3]);
+
+                if (hi >= 0 && lo >= 0) {
+                    if (o + 1 >= cap)
+                        return o;
+                    out[o++] = (char)((hi << 4) | lo);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        if (o + 1 >= cap)
+            return o;
+        out[o++] = c;
+        i++;
+    }
+    out[o] = '\0';
+    return o;
 }

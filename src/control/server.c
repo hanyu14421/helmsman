@@ -60,6 +60,13 @@ static void on_client(struct hs_loop *loop, int fd, uint32_t events, void *user)
 static void on_accept(struct hs_loop *loop, int fd, uint32_t events, void *user);
 static void drop_conn(struct hs_control *ctl, struct conn *c);
 
+/* One decoded chunk per DATA line; 96 raw bytes is at most 384 escaped ones,
+ * which leaves room for "DATA <id> " and the newline inside the line buffer. */
+#define HS_CATLOG_CHUNK 96
+/* What a client gets when it does not ask for a size: enough to see a crash,
+ * not enough to fill a terminal. */
+#define HS_CATLOG_DEFAULT 4096
+
 static const char *state_word(const struct hs_service *svc)
 {
     if (svc->rt.state == HS_SVC_STOPPED && hs_state_is_failed(&svc->rt))
@@ -366,6 +373,71 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
             src = hs_unit_unmask(&ctl->dirs, req.arg, payload, sizeof(payload));
         n = src == 0 ? hs_ctl_reply_done(reply, sizeof(reply), req.id, payload)
                      : hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+        break;
+    }
+    case HS_CTL_RELOAD: {
+        char summary[192] = "";
+
+        (void)hs_supervisor_reload_dirs(ctl->sup, &ctl->dirs, summary,
+                                        sizeof(summary));
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, summary);
+        break;
+    }
+    case HS_CTL_CATLOG: {
+        struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+        char raw[4096];
+        char esc[HS_CTL_LINE_MAX];
+        char dline[HS_CTL_LINE_MAX];
+        char summary[128];
+        uint64_t dropped = 0;
+        size_t limit;
+        unsigned long want = HS_CATLOG_DEFAULT;
+        size_t got;
+        size_t off;
+
+        if (!svc) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "no such unit");
+            break;
+        }
+        if (req.rest[0] != '\0') {
+            char *endp = NULL;
+            unsigned long asked = strtoul(req.rest, &endp, 10);
+
+            if (!endp || *endp != '\0' || asked == 0) {
+                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                        "byte count must be a positive number");
+                break;
+            }
+            if (asked < want)
+                want = asked;
+        }
+        /* One spare byte: the tail is always terminated, so asking for N bytes
+         * has to give the ring N + 1 to write one of them as the terminator. */
+        limit = want + 1 <= sizeof(raw) ? want + 1 : sizeof(raw);
+        got = hs_supervisor_catlog(ctl->sup, svc->name, raw, limit, &dropped);
+        /* Always at least one DATA line, even an empty one: it is how the
+         * client knows this answer is a stream and that its tail summary is
+         * not the log itself. */
+        if (got == 0) {
+            int rc2 = hs_ctl_reply_data(dline, sizeof(dline), req.id, "");
+
+            if (rc2 > 0)
+                send_all(c->fd, dline, (size_t)rc2);
+        }
+        for (off = 0; off < got; off += HS_CATLOG_CHUNK) {
+            size_t take = got - off < HS_CATLOG_CHUNK ? got - off : HS_CATLOG_CHUNK;
+            int rc2;
+
+            if (hs_ctl_escape(esc, sizeof(esc), raw + off, take) == 0)
+                break;
+            rc2 = hs_ctl_reply_data(dline, sizeof(dline), req.id, esc);
+            if (rc2 <= 0)
+                break;
+            send_all(c->fd, dline, (size_t)rc2);
+        }
+        (void)snprintf(summary, sizeof(summary), "%zu bytes, %llu dropped", got,
+                       (unsigned long long)dropped);
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, summary);
         break;
     }
     case HS_CTL_VERSION:

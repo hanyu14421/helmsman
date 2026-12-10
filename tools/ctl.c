@@ -42,6 +42,8 @@ static void usage(FILE *out)
         "  disable <unit>       remove those links\n"
         "  mask <unit>          switch a unit off with a link to /dev/null\n"
         "  unmask <unit>        undo mask\n"
+        "  reload               re-read the unit directories\n"
+        "  catlog <unit> [n]    the last n bytes it wrote (default 4096)\n"
         "  shutdown             stop everything and exit\n"
         "  version              protocol and version\n");
 }
@@ -114,6 +116,64 @@ static int send_line(int fd, const char *line)
         off += (size_t)n;
     }
     return 0;
+}
+
+/*
+ * Reads replies until DONE or FAILED. A DATA line is part of a longer answer
+ * (`catlog`): it is decoded and written straight to stdout, so the log a
+ * service wrote comes out byte for byte. The DONE summary of such an answer
+ * goes to stderr -- it describes the transfer, not the log.
+ */
+static int emit_reply(int fd, char *reply, size_t cap)
+{
+    char text[HS_CTL_LINE_MAX];
+    bool streamed = false;
+    int rc;
+
+    for (;;) {
+        const char *payload;
+
+        rc = read_line(fd, reply, cap);
+        if (rc != 0) {
+            (void)fprintf(stderr, "helmsmanctl: no reply\n");
+            return 1;
+        }
+        if (strncmp(reply, "DATA ", 5) == 0) {
+            /* "DATA <id> <chunk>": the id is skipped here, the chunk is what
+             * carries the bytes the service wrote. */
+            const char *chunk = strchr(reply + 5, ' ');
+
+            if (chunk) {
+                size_t n = hs_ctl_unescape(text, sizeof(text), chunk + 1,
+                                           strlen(chunk + 1));
+
+                if (n > 0)
+                    (void)fwrite(text, 1, n, stdout);
+            }
+            streamed = true;
+            continue;
+        }
+        if (strncmp(reply, "DONE ", 5) == 0) {
+            payload = strchr(reply + 5, ' ');
+
+            if (streamed) {
+                (void)fflush(stdout);
+                (void)fprintf(stderr, "%s\n", payload ? payload + 1 : "ok");
+            } else {
+                (void)printf("%s\n", payload ? payload + 1 : "ok");
+            }
+            return 0;
+        }
+        if (strncmp(reply, "FAILED ", 7) == 0) {
+            const char *reason = strchr(reply + 7, ' ');
+
+            (void)fprintf(stderr, "helmsmanctl: %s\n",
+                          reason ? reason + 1 : reply);
+            return 1;
+        }
+        (void)fprintf(stderr, "helmsmanctl: unexpected reply: %s\n", reply);
+        return 1;
+    }
 }
 
 int main(int argc, char **argv)
@@ -198,25 +258,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    rc = read_line(fd, reply, sizeof(reply));
+    rc = emit_reply(fd, reply, sizeof(reply));
     (void)close(fd);
-    if (rc != 0) {
-        (void)fprintf(stderr, "helmsmanctl: no reply\n");
-        return 1;
-    }
-    if (strncmp(reply, "DONE ", 5) == 0) {
-        /* "DONE <id> <payload>" -- the id is ours and already known. */
-        const char *payload = strchr(reply + 5, ' ');
-
-        (void)printf("%s\n", payload ? payload + 1 : "ok");
-        return 0;
-    }
-    if (strncmp(reply, "FAILED ", 7) == 0) {
-        const char *reason = strchr(reply + 7, ' ');
-
-        (void)fprintf(stderr, "helmsmanctl: %s\n", reason ? reason + 1 : reply);
-        return 1;
-    }
-    (void)fprintf(stderr, "helmsmanctl: unexpected reply: %s\n", reply);
-    return 1;
+    return rc;
 }

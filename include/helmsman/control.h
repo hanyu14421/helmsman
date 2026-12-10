@@ -48,6 +48,8 @@ enum hs_ctl_verb {
     HS_CTL_DISABLE,
     HS_CTL_MASK,
     HS_CTL_UNMASK,
+    HS_CTL_RELOAD,
+    HS_CTL_CATLOG,
     HS_CTL_SHUTDOWN,
     HS_CTL_VERSION,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */
@@ -86,6 +88,24 @@ int hs_ctl_signal_number(const char *name);
 int hs_ctl_reply_hello(char *buf, size_t cap);
 int hs_ctl_reply_done(char *buf, size_t cap, unsigned long id, const char *payload);
 int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *reason);
+
+/*
+ * `DATA <id> <chunk>`: one piece of a reply that does not fit on one line.
+ * `catlog` sends as many as it needs and then a DONE line carrying the total.
+ * The chunk is escaped (see hs_ctl_escape) so a newline inside a service's
+ * output never breaks the line framing.
+ */
+int hs_ctl_reply_data(char *buf, size_t cap, unsigned long id, const char *chunk);
+
+/*
+ * Escaping for DATA chunks: a backslash, a newline and a carriage return are
+ * the only bytes that need it, and any byte outside printable ASCII is written
+ * as \xNN so a service that emits binary cannot forge a line ending.
+ * hs_ctl_escape() returns the length written (0 when it does not fit),
+ * hs_ctl_unescape() the length decoded.
+ */
+size_t hs_ctl_escape(char *out, size_t cap, const char *in, size_t n);
+size_t hs_ctl_unescape(char *out, size_t cap, const char *in, size_t n);
 
 /* ---- server ------------------------------------------------------------ */
 
