@@ -50,4 +50,13 @@ Any source file over 700 lines fails the build.
 
 Send `SIGTERM` to exit cleanly.
 
-Design document: `docs/DESIGN.md`.
+Design document: `docs/DESIGN.md`. Testing rules and the dinit comparison:
+`docs/TESTING.md`.
+
+## CI
+
+| Workflow | Trigger | What |
+|---|---|---|
+| `ci` | every push | 8 build/test cells, sanitizers, static analysers, coverage floor, fuzz targets compile |
+| `distro-ci` | PR / manual | glibc (ubuntu, arch) and musl (alpine static, chimera clang-only) |
+| `fuzz` | manual only | libFuzzer with ASan, 60–3600 s per target |
