@@ -1,0 +1,6 @@
+#ifndef HELMSMAN_VERSION_H_IN
+#define HELMSMAN_VERSION_H_IN
+
+#define HS_VERSION @HS_VERSION@
+
+#endif

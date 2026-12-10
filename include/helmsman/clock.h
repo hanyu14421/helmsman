@@ -1,0 +1,24 @@
+/* Monotonic and wall-clock time. */
+#ifndef HELMSMAN_CLOCK_H
+#define HELMSMAN_CLOCK_H
+
+#include "helmsman/compat.h"
+
+/* Milliseconds since boot, CLOCK_MONOTONIC. Never affected by time changes. */
+uint64_t hs_clock_monotonic_msec(void);
+
+/* Microseconds since the epoch, CLOCK_REALTIME. */
+uint64_t hs_clock_realtime_usec(void);
+
+/*
+ * Format a realtime stamp as 2026-12-10T17:43:02.123456+08:00.
+ * Needs at least HS_CLOCK_STAMP_SIZE bytes. Returns the number of characters
+ * written (excluding the terminator), or 0 if the buffer is too small.
+ */
+#define HS_CLOCK_STAMP_SIZE 40
+size_t hs_clock_format_realtime(uint64_t usec, char *buf, size_t cap);
+
+/* Convert a struct tm to days since 1970-01-01, proleptic Gregorian. */
+long long hs_clock_days_from_civil(int year, unsigned month, unsigned day);
+
+#endif /* HELMSMAN_CLOCK_H */

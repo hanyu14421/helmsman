@@ -1,0 +1,20 @@
+option('tests',
+  type: 'boolean',
+  value: true,
+  description: 'Build the test suite')
+
+option('c23',
+  type: 'boolean',
+  value: true,
+  description: 'Use the newest supported C standard; false pins C18 for compatibility checking')
+
+option('capabilities',
+  type: 'combo',
+  choices: ['auto', 'enabled', 'disabled'],
+  value: 'auto',
+  description: 'POSIX file capabilities support (libcap)')
+
+option('static_link',
+  type: 'boolean',
+  value: false,
+  description: 'Link statically; required for musl targets')

@@ -1,0 +1,6 @@
+build*/
+bdir/
+evidence/
+*.o
+*.a
+compile_commands.json
