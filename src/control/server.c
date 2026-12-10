@@ -304,6 +304,32 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
         format_env(ctl, payload, sizeof(payload));
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;
+    case HS_CTL_LOAD: {
+        struct hs_diag_list diags;
+        char name[HS_SERVICE_NAME_MAX];
+
+        hs_diag_init(&diags);
+        if (hs_supervisor_load_file(ctl->sup, req.arg, &diags, payload,
+                                    sizeof(payload)) != 0) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+            break;
+        }
+        hs_unit_name_from_path(req.arg, name, sizeof(name));
+        (void)snprintf(payload, sizeof(payload), "loaded %s", name);
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
+        break;
+    }
+    case HS_CTL_UNLOAD: {
+        int src = hs_supervisor_unload(ctl->sup, req.arg, payload,
+                                       sizeof(payload));
+
+        if (src < 0) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+            break;
+        }
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
+        break;
+    }
     case HS_CTL_VERSION:
         (void)snprintf(payload, sizeof(payload), "helmsman %s protocol %u",
                        HS_VERSION, HS_CTL_PROTOCOL);

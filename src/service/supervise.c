@@ -97,6 +97,23 @@ void hs_supervisor_free(struct hs_supervisor *sup)
     free(sup);
 }
 
+void hs_supervisor_forget(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    size_t i;
+
+    if (!sup || !svc)
+        return;
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i] != svc)
+            continue;
+        for (; i + 1 < sup->count; i++)
+            sup->services[i] = sup->services[i + 1];
+        sup->count--;
+        break;
+    }
+    hs_service_destroy(svc);
+}
+
 struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name)
 {
     struct hs_service *svc;

@@ -42,6 +42,8 @@ enum hs_ctl_verb {
     HS_CTL_SETENV,
     HS_CTL_UNSETENV,
     HS_CTL_ENV,
+    HS_CTL_LOAD,
+    HS_CTL_UNLOAD,
     HS_CTL_SHUTDOWN,
     HS_CTL_VERSION,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */

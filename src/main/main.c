@@ -213,23 +213,17 @@ static int install_signal_source(struct runtime *rt)
  */
 static int load_unit(struct runtime *rt, const char *path)
 {
-    struct hs_service_config cfg;
     struct hs_diag_list diags;
-    struct hs_service *svc;
-    char name[HS_SERVICE_NAME_MAX];
-    char *text;
-    size_t len = 0;
+    char err[192];
     size_t i;
     int rc;
 
-    text = hs_file_read(path, 1024 * 1024, &len);
-    if (!text) {
-        hs_log_errno(HS_LOG_ERR, errno, "cannot read unit %s", path);
+    if (!rt->sup && hs_supervisor_new(rt->loop, &rt->sup) != 0) {
+        hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
         return 1;
     }
-    hs_service_config_init(&cfg);
-    rc = hs_unit_load(text, len, &cfg, &diags);
-    free(text);
+    hs_diag_init(&diags);
+    rc = hs_supervisor_load_file(rt->sup, path, &diags, err, sizeof(err));
     for (i = 0; i < diags.count; i++) {
         (void)fprintf(stderr, "%s:%u: %s: %s\n", path, diags.items[i].lineno,
                       diags.items[i].severity == HS_DIAG_ERROR ? "error"
@@ -237,24 +231,10 @@ static int load_unit(struct runtime *rt, const char *path)
                       diags.items[i].message);
     }
     if (rc != 0) {
-        hs_log(HS_LOG_ERR, "unit %s rejected", path);
-        hs_service_config_free(&cfg);
-        return 2;
+        /* No diagnostics means the file never got as far as parsing. */
+        hs_log(HS_LOG_ERR, "unit %s rejected: %s", path, err);
+        return diags.count == 0 ? 1 : 2;
     }
-    if (!rt->sup && hs_supervisor_new(rt->loop, &rt->sup) != 0) {
-        hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
-        hs_service_config_free(&cfg);
-        return 1;
-    }
-    hs_unit_name_from_path(path, name, sizeof(name));
-    svc = hs_service_create(rt->sup, name);
-    if (!svc) {
-        hs_log_errno(HS_LOG_ERR, errno, "cannot create service %s", name);
-        hs_service_config_free(&cfg);
-        return 1;
-    }
-    /* Ownership of the config moves into the service. */
-    svc->cfg = cfg;
     return 0;
 }
 
@@ -358,6 +338,10 @@ int main(int argc, char **argv)
     }
 
     if (opts.control_path) {
+        /* Loaded units are optional here: a manager with nothing loaded yet is
+         * exactly the one a client wants to `load` into. */
+        if (!rt.sup && hs_supervisor_new(rt.loop, &rt.sup) != 0)
+            hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
         rc = rt.sup ? hs_control_open(rt.loop, rt.sup, opts.control_path, &rt.ctl)
                     : -EINVAL;
         if (rc < 0)

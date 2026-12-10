@@ -122,6 +122,10 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
         int r;
 
         svc->nreq = svc->nmil = svc->nwant = svc->nrdep = 0;
+        /* Edges are being recomputed from scratch: an old "missing" verdict
+         * and the failure it caused are conclusions, not facts. */
+        svc->dep_missing = false;
+        hs_svc_clear_derived_failure(&svc->rt);
         r = link_list(sup, svc, &svc->cfg.requires, svc->req, &svc->nreq, true);
         if (rc == 0 && r < 0)
             rc = r;

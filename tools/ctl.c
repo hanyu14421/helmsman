@@ -36,6 +36,8 @@ static void usage(FILE *out)
         "  setenv NAME=VALUE    set a variable for services started later\n"
         "  unsetenv <name>      remove one\n"
         "  env                  list them\n"
+        "  load <path>          add a unit from a file, do not start it\n"
+        "  unload <unit>        remove a stopped unit nothing depends on\n"
         "  shutdown             stop everything and exit\n"
         "  version              protocol and version\n");
 }

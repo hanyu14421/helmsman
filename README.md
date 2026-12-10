@@ -9,7 +9,7 @@ unit loader with its checker, four-state state machine, process supervision
 graph with its scheduler (Requires= / Wants= / Depends-ms= / After= / Before=,
 cycle detection, stop propagation), and the control socket with its client
 (`helmsmanctl`: list, status, start, stop, restart, signal, setenv, unsetenv,
-env, shutdown).
+env, load, unload, shutdown).
 
 ## Build
 
@@ -83,6 +83,9 @@ exit status is nonzero when any unit ended failed.
 ./build/src/helmsmanctl --socket=/run/helmsman/control stop base
 ./build/src/helmsmanctl --socket=/run/helmsman/control signal base HUP
 ./build/src/helmsmanctl --socket=/run/helmsman/control setenv HELMSMAN_LOG=debug
+./build/src/helmsmanctl --socket=/run/helmsman/control load /etc/helmsman/sshd.service
+./build/src/helmsmanctl --socket=/run/helmsman/control start sshd
+./build/src/helmsmanctl --socket=/run/helmsman/control unload sshd
 ./build/src/helmsmanctl --socket=/run/helmsman/control shutdown
 ```
 

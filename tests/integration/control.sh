@@ -192,6 +192,65 @@ if "$ctl" --socket="$sock" signal sleeper NOSUCHSIG >/dev/null 2>&1; then
     fail "an unknown signal reported success"
 fi
 
+# Unloading follows the same rules as stopping: only a quiescent unit that
+# nothing else names goes away.
+"$ctl" --socket="$sock" start sleeper >/dev/null || fail "restarting sleeper failed"
+if "$ctl" --socket="$sock" unload sleeper >/dev/null 2>&1; then
+    fail "unloading a running unit reported success"
+fi
+"$ctl" --socket="$sock" signal sleeper TERM >/dev/null || fail "second signal failed"
+i=0
+while :; do
+    out=$("$ctl" --socket="$sock" status sleeper)
+    case $out in
+    *pid=-1*) break ;;
+    esac
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || fail "the sleeper ignored the second SIGTERM: $out"
+    sleep 0.05
+done
+"$ctl" --socket="$sock" unload sleeper >/dev/null || fail "unloading a stopped unit failed"
+out=$("$ctl" --socket="$sock" list)
+case $out in
+*sleeper.service*) fail "the unloaded unit is still listed: $out" ;;
+*) ;;
+esac
+
+# --- load and unload at run time -------------------------------------------
+cat > "$wrk/late.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=false
+ExecStart=/bin/sh $wrk/envwrite.sh $wrk/late.out
+UNIT
+out=$("$ctl" --socket="$sock" load "$wrk/late.service") || fail "load failed"
+case $out in
+*"loaded late.service"*) ;;
+*) fail "load did not confirm the unit: $out" ;;
+esac
+out=$("$ctl" --socket="$sock" list)
+case $out in
+*late.service=stopped*) ;;
+*) fail "the loaded unit is not listed: $out" ;;
+esac
+[ ! -e "$wrk/late.out" ] || fail "load started the unit"
+
+# The name is taken now: a second load is a refusal, not a duplicate.
+if "$ctl" --socket="$sock" load "$wrk/late.service" >/dev/null 2>&1; then
+    fail "loading the same unit twice reported success"
+fi
+if "$ctl" --socket="$sock" load "$wrk/nope.service" >/dev/null 2>&1; then
+    fail "loading a missing file reported success"
+fi
+
+"$ctl" --socket="$sock" start late >/dev/null || fail "starting the loaded unit failed"
+i=0
+while [ ! -s "$wrk/late.out" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || fail "the loaded unit never ran"
+    sleep 0.05
+done
+
 # --- errors are errors ------------------------------------------------------
 if "$ctl" --socket="$sock" status ghost >/dev/null 2>&1; then
     fail "status of a missing unit reported success"

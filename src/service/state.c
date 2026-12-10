@@ -190,6 +190,12 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
     return -EPERM;
 }
 
+void hs_svc_clear_derived_failure(struct hs_svc_runtime *rt)
+{
+    if (rt && rt->state == HS_SVC_STOPPED && rt->reason == HS_STOP_DEPFAILED)
+        rt->reason = HS_STOP_NORMAL;
+}
+
 bool hs_state_is_failed(const struct hs_svc_runtime *rt)
 {
     if (rt->state != HS_SVC_STOPPED)

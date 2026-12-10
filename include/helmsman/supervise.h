@@ -90,6 +90,30 @@ void hs_supervisor_stop_dependents(struct hs_supervisor *sup,
 struct hs_service *hs_supervisor_find(struct hs_supervisor *sup,
                                       const char *name);
 
+/*
+ * Add a unit loaded at run time. `text` is the unit file's contents; nothing
+ * is started. Diagnostics go to `diags`; `err` gets a one-line reason for a
+ * refusal (already loaded, parse error, out of slots).
+ * Dependency edges are re-resolved for every service afterwards.
+ */
+int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
+                            const char *text, size_t len,
+                            struct hs_diag_list *diags, char *err, size_t cap);
+int hs_supervisor_load_file(struct hs_supervisor *sup, const char *path,
+                            struct hs_diag_list *diags, char *err, size_t cap);
+
+/*
+ * Remove a unit. Refused with -EBUSY when it is not quiescent or when another
+ * unit still names it; -ENOENT when there is no such unit. On success the
+ * service is freed and must not be touched again.
+ */
+int hs_supervisor_unload(struct hs_supervisor *sup, const char *name,
+                         char *err, size_t cap);
+
+/* Drop one service from the supervisor's list and free it. Internal to
+ * unloading; exposed because the array is private otherwise. */
+void hs_supervisor_forget(struct hs_supervisor *sup, struct hs_service *svc);
+
 /* Read-only iteration over the services, in creation order. */
 size_t hs_supervisor_service_count(const struct hs_supervisor *sup);
 struct hs_service *hs_supervisor_service_at(const struct hs_supervisor *sup,

@@ -73,6 +73,15 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
 
 bool hs_state_is_failed(const struct hs_svc_runtime *rt);
 
+/*
+ * Clear a failure that was only ever a conclusion about the dependency graph
+ * ("a requirement failed"), back to a plain stop. Called when the graph is
+ * re-resolved: loading the missing requirement must be able to revive the
+ * dependent, and a stale verdict would keep it failed forever.
+ * Real failures (exec failed, signalled, timed out) are left alone.
+ */
+void hs_svc_clear_derived_failure(struct hs_svc_runtime *rt);
+
 enum hs_restart_action {
     HS_RESTART_NONE = 0,
     HS_RESTART_NOW,

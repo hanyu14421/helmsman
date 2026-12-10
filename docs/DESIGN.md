@@ -312,12 +312,13 @@ static inline bool is_failure(stopped_reason_t r) {
 - **线路格式**：`HELMSMAN <版本>` 握手 → `OK <版本>`；命令 `<id> <verb> [arg]`（id 可省，省时为 0）；应答 `DONE <id> <payload>` / `FAILED <id> <reason>`。一行一条，payload 里没有换行，客户端按行读即可。
 - **本期全部同步**：命令回 `DONE` 时结果已确定。`ACCEPTED` 留给将来真正异步的命令（`catlog`、`subscribe`），现在不做，是因为没有异步工作却先发 `ACCEPTED` 是空头承诺。
 - **`<id>` 现在就存在**：客户端不必解析自己的 id 回来，格式已经定型，加异步时不用改协议。
-- **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `shutdown` / `version`。单元名可带可不带 `.service`。
 - **第二字段是"行的余下部分"**：`signal` 与 `setenv` 需要两个字段，第二个字段从第一个字段之后一直取到行尾并去空白。这样 `setenv A=two words` 不需要任何引号方案，而 `signal` 校验该字段不含空白。缺字段、空字段、超长字段都是拒绝，不是猜测。
 - **信号只认表内的名字**：短名（`TERM`）、长名（`SIGTERM`）、小写与 1..64 的十进制都接受；`SEGV`/`BUS`/`FPE` 这类"事故型"信号不在表内，`0` 与 `64` 之外的值也不接受，所以打错一个字母得到的是拒绝，而不是把 0 号信号（存活探测）发给进程。
 - **对未运行的服务发信号回 `not running`**：pid 已回收后发信号等于赌 pid 没被重用，宁可不做。
 - **`setenv` 只影响之后启动的子进程**：管理器环境是最外层（DESIGN 9.4 的第一层），单元的 `Environment=` 在它之上，所以单元文件作者的决定不会被控制客户端覆盖。值可以含空格，空值是合法值；同名覆盖、表满（`HS_ENV_MAX`）报错、非法名（数字开头、含 `-`）报错。
 - **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
+- **运行时加载与卸载（`load` / `unload`）**：`load` 只登记定义，绝不启动——启动是另一个动词，`load` + `start` 必须可以分别重试。`load` 走的是与启动期完全相同的 `hs_unit_load()`，所以控制面不会接受文件加载器拒绝的东西。每次加载/卸载后整张依赖图重算：迟到的单元可以补上别人缺的 `Requires=`。重算会把"由于依赖缺失判定的失败"复位——那是对图的一个结论，不是事实；文件补上之后依赖方必须能复活（`test-loading` 的 `missing-requirement-revives` 就是钉这个）。`unload` 只接受静止的服务（`stopped`、无 pid、无待重启/待启动/等待依赖/定时器），且没有任何别的单元还在 `Requires=`/`Depends-ms=`/`Wants=` 里命名它，否则回 `still active` / `still required by another unit`，不做"顺手停掉"的惊喜。
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
 - **连接 fd 必须 close-on-exec，且断开时显式 `hs_loop_del_fd()`。** 只有 `close()` 是不够的：服务的子进程会继承控制连接的 fd，引用计数不归零，epoll 里的注册不会消失，于是每个已断开的连接都留下一个水平触发的 `EPOLLHUP`，事件循环空转、后续命令全部超时。这个故障只在"控制面 + 真子进程"同时出现时才会暴露，集成测试里 `start` 之后的连续 `list` 是它的回归用例。
 - **连接上限 8，行上限 512 字节**。超长行回 `FAILED 0 line too long` 并断开，不无限缓冲。
@@ -695,7 +696,7 @@ CI 里出现的选项就是全部选项，不多不少：
 | M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
 | | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
 | M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 dinit 别名、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
-| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 前两块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、7 个协议用例 + `fuzz-ctl` + `integration/control.sh`；待办：`catlog` / `subscribe` / `reload` / `enable` / `mask` 与异步应答 |
+| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 前三块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层；`load`/`unload` 与运行时依赖图重算）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、7 个协议用例 + `fuzz-ctl` + `integration/control.sh`；待办：`catlog` / `subscribe` / `reload` / `enable` / `mask` 与异步应答 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |
 | M5 | socket / timer / mount 单元 | 三类激活用例 |
 | M6 | 容器模式 + cgroup + capabilities | 容器判定链、`cgroup.kill` |

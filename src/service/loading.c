@@ -1,0 +1,176 @@
+/*
+ * Loading and unloading units at run time.
+ *
+ * dinit's control protocol can add and remove services without restarting the
+ * manager; that is the difference between a manager you can operate and one
+ * you can only reboot. The same rules the boot-time loader follows apply here,
+ * because both paths call hs_unit_load(): there is no "control socket accepts
+ * what the file loader would reject" hole.
+ *
+ * Loading never starts anything. A unit that arrives over the socket is a
+ * definition, not a request; the client sends `start` when it means start. This
+ * matches dinit and keeps the two verbs independent, which is what makes
+ * `load` + `start` retryable.
+ *
+ * Unloading refuses rather than surprises. A running service, a service with
+ * a hard dependent, or a name another unit still references is a "no" with a
+ * reason: dropping it would either orphan a child or leave dangling edges.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/file.h"
+#include "helmsman/log.h"
+#include "helmsman/service.h"
+#include "helmsman/str.h"
+#include "helmsman/supervise.h"
+#include "helmsman/unit.h"
+
+#include "supervisor-internal.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* One diagnostic list's first error, for a caller that speaks in one line. */
+static void first_error(const struct hs_diag_list *diags, char *err, size_t cap)
+{
+    size_t i;
+
+    if (!err || cap == 0)
+        return;
+    for (i = 0; i < diags->count; i++) {
+        if (diags->items[i].severity == HS_DIAG_ERROR) {
+            (void)snprintf(err, cap, "line %u: %s", diags->items[i].lineno,
+                           diags->items[i].message);
+            return;
+        }
+    }
+    (void)snprintf(err, cap, "rejected");
+}
+
+int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
+                            const char *text, size_t len,
+                            struct hs_diag_list *diags, char *err, size_t cap)
+{
+    struct hs_service_config cfg;
+    struct hs_service *svc;
+    int rc;
+
+    if (!sup || !name || !text)
+        return -EINVAL;
+    if (hs_supervisor_find(sup, name)) {
+        if (err)
+            (void)snprintf(err, cap, "already loaded");
+        return -EEXIST;
+    }
+
+    hs_service_config_init(&cfg);
+    rc = hs_unit_load(text, len, &cfg, diags);
+    if (rc != 0) {
+        first_error(diags, err, cap);
+        hs_service_config_free(&cfg);
+        return rc < 0 ? rc : -EINVAL;
+    }
+
+    svc = hs_service_create(sup, name);
+    if (!svc) {
+        if (err)
+            (void)snprintf(err, cap, "too many units");
+        hs_service_config_free(&cfg);
+        return -ENOSPC;
+    }
+    svc->cfg = cfg; /* ownership moves into the service */
+    /* Names may now resolve differently for everyone: a late unit can be the
+     * missing requirement of one loaded earlier. */
+    (void)hs_supervisor_link_deps(sup);
+    /* A start that was parked behind this very unit may now be able to go. */
+    hs_deps_notify(sup);
+    return 0;
+}
+
+int hs_supervisor_load_file(struct hs_supervisor *sup, const char *path,
+                            struct hs_diag_list *diags, char *err, size_t cap)
+{
+    char name[HS_SERVICE_NAME_MAX];
+    char *text;
+    size_t len = 0;
+    int rc;
+
+    if (!sup || !path)
+        return -EINVAL;
+    text = hs_file_read(path, 1024 * 1024, &len);
+    if (!text) {
+        if (err)
+            (void)snprintf(err, cap, "cannot read %s", path);
+        return -errno;
+    }
+    hs_unit_name_from_path(path, name, sizeof(name));
+    rc = hs_supervisor_load_text(sup, name, text, len, diags, err, cap);
+    free(text);
+    return rc;
+}
+
+/* True when any other service still names `svc` in a dependency field. */
+static bool referenced_by_other(const struct hs_supervisor *sup,
+                                const struct hs_service *svc)
+{
+    size_t i;
+    size_t j;
+
+    for (i = 0; i < sup->count; i++) {
+        const struct hs_service *other = sup->services[i];
+
+        if (other == svc)
+            continue;
+        for (j = 0; j < other->nreq; j++)
+            if (other->req[j] == svc)
+                return true;
+        for (j = 0; j < other->nmil; j++)
+            if (other->mil[j] == svc)
+                return true;
+        for (j = 0; j < other->nwant; j++)
+            if (other->want[j] == svc)
+                return true;
+    }
+    return false;
+}
+
+static bool is_quiescent(const struct hs_service *svc)
+{
+    return svc->rt.state == HS_SVC_STOPPED && svc->pid <= 0 &&
+           !svc->start_pending && !svc->waiting_deps && !svc->restart_timer &&
+           !svc->deadline;
+}
+
+int hs_supervisor_unload(struct hs_supervisor *sup, const char *name,
+                         char *err, size_t cap)
+{
+    struct hs_service *svc;
+
+    if (!sup || !name)
+        return -EINVAL;
+    svc = hs_supervisor_find(sup, name);
+    if (!svc) {
+        if (err)
+            (void)snprintf(err, cap, "no such unit");
+        return -ENOENT;
+    }
+    if (!is_quiescent(svc)) {
+        if (err)
+            (void)snprintf(err, cap, "still active");
+        return -EBUSY;
+    }
+    if (svc->nrdep > 0 || referenced_by_other(sup, svc)) {
+        if (err)
+            (void)snprintf(err, cap, "still required by another unit");
+        return -EBUSY;
+    }
+
+    hs_log(HS_LOG_NOTICE, "service %s: unloaded", svc->name);
+    hs_supervisor_forget(sup, svc);
+    /* The name may come back with a different shape; nothing may keep a
+     * pointer to the old edges. */
+    (void)hs_supervisor_link_deps(sup);
+    hs_deps_notify(sup);
+    return 0;
+}

@@ -41,19 +41,20 @@ dinit 的测试约 8000 行（`src/tests/`：`loadtests` / `proctests` / `cptest
 `test-dinit`、10 组测试服务目录、一个 fuzz 骨架），按模块逐个用例覆盖，
 并用真实 fork 的子进程测监督行为。
 
-helmsman 当前（M3 前两块完成）：
+helmsman 当前（M3 前三块完成）：
 
 | 维度 | dinit | helmsman |
 |---|---|---|
-| 测试代码量 | ~8000 行 | ~4700 行（测试:产品 ≈ 1:1） |
+| 测试代码量 | ~8000 行 | ~5100 行（测试:产品 ≈ 1.05:1） |
 | 真实子进程 | `proctests` 直接 fork | `supervise.sh`：真 fork、真信号、真收尸 |
 | 控制协议 | `cptests` 起真 dinit 走 socket | `test-control`（9 例）+ `integration/control.sh`（真 socket、真进程：list/status/start/stop/signal/setenv/env/shutdown）|
 | 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（8 例）+ `test-graph`（7 例）+ `boot.sh`（真多单元） |
 | 模糊测试 | 单文件骨架 | 独立工作流 + 种子语料 + 已抓到真 bug |
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |
+| 运行时加载 | 无（dinit 只有启动期加载） | `test-loading`（4 例：加载不启动、重名拒绝、解析拒绝带行号、卸载的三类拒绝） |
 | 环境层叠 | 无独立用例 | `test-mgenv`（3 例）+ `integration/control.sh` 两个 oneshot 服务验证 `setenv` 生效与 `Environment=` 覆盖 |
-| 覆盖率门槛 | 无 | 85%，实测 88.8%（4068/4583 行） |
+| 覆盖率门槛 | 无 | 85%，实测 88.7%（4247/4787 行） |
 
 结论：proctests 这一项已经追平（`supervise.sh` 跑真进程）；只剩控制协议
 （cptests）落后，它随 M3 的控制面一起落地。
