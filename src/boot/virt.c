@@ -228,3 +228,27 @@ bool hs_virt_is_bare_metal_manager(const struct hs_virt_info *info)
 {
     return info && info->am_pid1 && info->kind == HS_VIRT_NONE;
 }
+
+bool hs_virt_mount_ns_private(void)
+{
+    struct stat mine;
+    struct stat pid1;
+
+    if (stat("/proc/self/ns/mnt", &mine) != 0)
+        return false;
+    if (stat("/proc/1/ns/mnt", &pid1) != 0)
+        return false;
+    return mine.st_ino != pid1.st_ino;
+}
+
+bool hs_virt_may_mount_root(bool am_pid1, bool in_container, bool ns_private,
+                            bool have_root_prefix)
+{
+    if (have_root_prefix)
+        return true; /* the mounts land in a test tree, not on a machine */
+    if (am_pid1)
+        return true;
+    if (in_container)
+        return true; /* the container's root is ours to fill */
+    return ns_private;
+}

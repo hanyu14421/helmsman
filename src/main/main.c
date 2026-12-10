@@ -337,6 +337,18 @@ int main(int argc, char **argv)
 
     hs_log_set_level(opts.level);
 
+    /* PID 1 first, before anything this process could do to the machine. The
+     * check used to sit after the early-boot run, so `helmsman --early-boot`
+     * started mounting and only then refused -- a non-PID-1 process has no
+     * business reaching mount(2) on the host's tree at all. */
+    if (getpid() != 1 && !opts.allow_non_pid1) {
+        (void)fprintf(stderr,
+                      "helmsman: refusing to run as pid %ld; PID 1 only "
+                      "(use --allow-non-pid1 for development)\n",
+                      (long)getpid());
+        return 1;
+    }
+
     {
         struct hs_virt_probe probe = {
             .root = opts.root ? opts.root : "",
@@ -350,6 +362,17 @@ int main(int argc, char **argv)
                virt.in_chroot ? ", in a chroot" : "",
                virt.in_initrd ? ", in an initrd" : "");
 
+        if (opts.early_boot &&
+            !hs_virt_may_mount_root(getpid() == 1, virt.kind != HS_VIRT_NONE,
+                                    hs_virt_mount_ns_private(),
+                                    opts.root != NULL)) {
+            /* A plain process on the host would mount into the host's own
+             * tree: /proc, /run, /dev. That is not a test, it is damage. */
+            hs_log(HS_LOG_ERR, "refusing --early-boot without PID 1 or a "
+                               "private mount namespace; use --root=TREE to "
+                               "run the stages against a directory");
+            return 1;
+        }
         if (opts.early_boot) {
             struct hs_boot boot = {
                 .root = opts.root ? opts.root : "",
@@ -365,14 +388,6 @@ int main(int argc, char **argv)
                 (void)hs_boot_record_failure(&boot);
             }
         }
-    }
-
-    if (getpid() != 1 && !opts.allow_non_pid1) {
-        (void)fprintf(stderr,
-                      "helmsman: refusing to run as pid %ld; PID 1 only "
-                      "(use --allow-non-pid1 for development)\n",
-                      (long)getpid());
-        return 1;
     }
 
     memset(&rt, 0, sizeof(rt));
