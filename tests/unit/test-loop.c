@@ -137,6 +137,18 @@ static void test_timer_repeat(void)
     hs_loop_destroy(loop);
 }
 
+/* Closing a pair that may be half-open: -1 entries are skipped. Keeps the
+ * -fanalyzer fd-leak check quiet and the failure paths honest. */
+static void close_pair(int pair[2])
+{
+    if (pair[0] >= 0)
+        (void)close(pair[0]);
+    if (pair[1] >= 0)
+        (void)close(pair[1]);
+    pair[0] = -1;
+    pair[1] = -1;
+}
+
 /* ---- descriptor sources, deferred work, self deletion ------------------- */
 
 struct pipe_state {
@@ -186,6 +198,7 @@ static void test_fd_and_defer(void)
         return;
     if (pipe(fds) != 0) {
         CHECK_MSG(false, "pipe() failed");
+        close_pair(fds);
         hs_loop_destroy(loop);
         return;
     }
@@ -208,8 +221,7 @@ static void test_fd_and_defer(void)
     CHECK(st.iterations_at_defer >= 0);
     CHECK(hs_loop_source_count(loop) == 0);
 
-    (void)close(fds[0]);
-    (void)close(fds[1]);
+    close_pair(fds);
     hs_loop_destroy(loop);
 }
 
@@ -258,6 +270,8 @@ static void test_delete_other_source(void)
         return;
     if (pipe(a) != 0 || pipe(b) != 0) {
         CHECK_MSG(false, "pipe() failed");
+        close_pair(a);
+        close_pair(b);
         hs_loop_destroy(loop);
         return;
     }
@@ -271,10 +285,8 @@ static void test_delete_other_source(void)
     CHECK(tp.other == NULL);
     CHECK(hs_loop_source_count(loop) == 1);
 
-    (void)close(a[0]);
-    (void)close(a[1]);
-    (void)close(b[0]);
-    (void)close(b[1]);
+    close_pair(a);
+    close_pair(b);
     hs_loop_destroy(loop);
 }
 
