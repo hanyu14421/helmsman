@@ -69,18 +69,32 @@ struct hs_strvec {
     size_t len;
 };
 
+/* Most arguments a single ExecStart= may carry. */
+#define HS_EXEC_MAX_ARGS 32
+
+/* A command line split into argv. One allocation holds every argument; argv
+ * is NULL-terminated, so it can go straight to execv(). */
+struct hs_cmdline {
+    char *buf;
+    char *argv[HS_EXEC_MAX_ARGS + 1];
+    size_t argc;
+};
+
 struct hs_service_config {
     /* [Unit] */
     char *description;
     struct hs_strvec after;
     struct hs_strvec before;
     struct hs_strvec requires;
+    struct hs_strvec binds_to;
+    struct hs_strvec part_of;
     struct hs_strvec wants;
     struct hs_strvec depends_ms;
 
     /* [Service] */
     enum hs_service_type type;
-    char *exec_start;
+    char *exec_start;      /* the line as written, for status */
+    struct hs_cmdline cmd; /* exec_start split, built at load time */
     char *working_directory;
     char *log_file;
     struct hs_strvec environment;
@@ -95,6 +109,13 @@ struct hs_service_config {
     /* [Install] */
     struct hs_strvec wanted_by;
 };
+
+/* Split a command line into arguments the way systemd mostly does: double
+ * quotes group, single quotes group literally, and a backslash escapes the
+ * next character. Returns 0, -EINVAL with a message for an unterminated
+ * quote or a missing program. */
+int hs_cmdline_split(const char *command, struct hs_cmdline *out,
+                     char *err, size_t cap);
 
 void hs_service_config_init(struct hs_service_config *cfg);
 void hs_service_config_free(struct hs_service_config *cfg);

@@ -16,8 +16,6 @@
 
 #include <sys/types.h>
 
-#define HS_EXEC_MAX_ARGS 32
-
 /*
  * Spawn the program described by cfg. On success *pid_out is the child and it
  * has exec'd (or is about to; the error pipe has already told us). On failure
@@ -29,14 +27,4 @@
  */
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
                   const struct hs_strvec *manager_env, pid_t *pid_out);
-
-/*
- * Split an ExecStart value into argv. Arguments are separated by whitespace;
- * quoting is not supported yet and the loader warns when it sees a quote.
- * Returns the argument count, or -EINVAL for an empty or oversized command.
- * `buf` is modified in place and must stay alive as long as argv is used.
- */
-int hs_proc_split(const char *command, char *buf, size_t cap,
-                  const char *argv[], size_t max_args);
-
 #endif /* HELMSMAN_PROC_H */

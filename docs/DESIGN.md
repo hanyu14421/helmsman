@@ -197,14 +197,21 @@ struct hs_field {
 
 - 节只有 `[Unit]` / `[Service]` / `[Install]`，**大小写敏感**。写成 `[service]` 不会失败，但整节的键都被忽略；诊断会补一句 `did you mean [Service]?`
 - 键名大小写敏感，所以 `type=` 与 `Type=` 是两件事：前者是未知键，报错并提示最近的键名（编辑距离 ≤ 2）
-- 值是 `=` 之后的整行，去掉首尾空白。**不解析引号、不展开变量、没有续行**：行尾的 `\` 是字面反斜杠，不是"下一行接着来"
+- 值是 `=` 之后的整行，去掉首尾空白。**不展开变量、没有续行**：行尾的 `\` 是字面反斜杠，不是"下一行接着来"
 - 注释只认行首的 `#` 和 `;`；`ExecStart=/bin/foo # x` 里 `#` 是参数
 - 列表键重复出现 = 追加；单值键重复 = 后者生效，并给一条 `key repeated, the last value wins` 警告
 - **空值就是清空**：`Key=` 把单值键变回未设置、把列表键清空。这是唯一能让单元"取消"自己前面几行的写法
 - 值里出现 NUL 字节直接拒绝；行长度没有硬上限
-- `ExecStart` 按空白切分，**不接受引号**：含 `"` 的值一律报错。理由是把引号原样交给程序等于给了它一个字面引号参数，"启动成错的样子"比"拒绝启动"更难查
+- `ExecStart` 的切分规则（`src/unit/cmdline.c`）：
+  - `"..."` 分组，内部只认 `\"` 与 `\\` 两个转义
+  - `'...'` 分组，内部**没有任何转义**（`\` 就是反斜杠）
+  - 引号可以从半个词中间开始：`ab"cd ef"gh` 是一个参数 `abcd efgh`
+  - 引号外 `\` 只对 `"` `'` `\` 和空白生效；其余如 `\n` 保留反斜杠，**不猜 C 转义**
+  - 空引号 `""` 是一个长度为 0 的参数，`argv[0]` 为空则拒绝
+  - 引号未闭合 = 加载期错误，报"the command line ends inside \"...\""，不是等到第一次启动
+  - 切分结果放在 `cfg->cmd`（一块内存 + NULL 结尾的 `argv`），子进程直接 `execv`，不在 fork 之后重新解析
 
-**明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值。`Type=` 目前只认 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 是路线图，不是现状。
+**明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值、引号内的变量展开与管道。`Type=` 目前只认 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 是路线图，不是现状。
 
 ### 5.3 未知键
 
@@ -256,7 +263,9 @@ static inline bool is_failure(stopped_reason_t r) {
 
 | 关系 | 语义 |
 |---|---|
-| `Requires=` | 硬依赖：B 起不来则 A 起不来；B 停了则 A 停 |
+| `Requires=` | 硬依赖：B 起不来则 A 起不来。**停 B 不停 A**（与 systemd 一致） |
+| `BindsTo=` | `Requires=` 的全部，外加：B 停了 A 也停 |
+| `PartOf=` | 只有反向停止：B 停 A 也停，但 A 不会因为 B 被启动；不建启动闸门 |
 | `Depends-ms=` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A。自有键，systemd 无对应 |
 | `Wants=` | 软依赖：A 等 B 尝试过（成功或失败），不因 B 失败而失败 |
 | `After=` / `Before=` | 纯顺序，不建立依赖 |
@@ -275,7 +284,7 @@ static inline bool is_failure(stopped_reason_t r) {
 - **oneshot 完成即满足依赖**：oneshot 正常退出后落在 STOPPED，`reason == normal` 视作"已就绪"，不会被依赖方再拉起来一次。没有第五个状态，也没有 `ever_started` 标志。
 - **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 对象、没有转换队列。
 - **缺 `Requires=` 目标**不是加载错误（文件可能只是没装），但服务被标 `dep_missing`，`start` 返回 `-HS_EDEPFAILED` 并记 `dependency-failed`。缺 `Wants=` 只警告。
-- **停止传播只走硬边**：停 B 会先停所有 `Requires=B` 的服务；`Depends-ms` 一次性满足不留边，`Wants` 不传播。
+- **停止传播只走 `BindsTo=` / `PartOf=`**：停 B 会先停所有声明了这两个键的服务。`Requires=` 只是启动闸门，停 B 不牵连 A——这是 systemd 的语义，也是写 `Requires=` 的人预期的语义；从前"停 B 连带停 A"的行为搬到了 `BindsTo=`，因为它本来就该有个说得出口的名字。`Depends-ms` 一次性满足不留边，`Wants` 不传播。
 - **`--once`**：启动全部 `AutoStart` 后，等所有服务进入 started/stopped 且无等待即退出，用于开发与集成测试。它与 `quit_when_idle` 的区别是"启动完成"而不是"全部停止"。
 
 ---
@@ -392,10 +401,11 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - `oneshot` 停在 `starting` 直到自己退出；`simple` 在 fork 之后立即 `started`
   （没有就绪协议，也不假装有）。
 - 显式停止会**清零重启计数**，否则"手动停下再启动"的服务会因为旧计数立刻放弃。
-- `ExecStart` 以空白切分，**不支持引号**；`helmsman-check` 直接报错而不是把引号当
-  参数传给程序——错着启动比拒绝启动更难查。
+- `ExecStart` 在**加载期**切成 argv（`hs_cmdline_split`），引号规则见 §5.2。
+  好处有两个：引号写错在 `helmsman-check` 就报，不用等第一次启动；子进程拿到的是
+  现成的 argv，fork 之后不再做任何解析。
 - fork 与 exec 之间的代码无法被 gcov 统计（exec 会丢掉子进程的计数器），
-  该区段在覆盖率报告里显式排除，另有 `hs_proc_split` 单测与集成测试覆盖逻辑。
+  该区段在覆盖率报告里显式排除；切分逻辑本身在 `test-cmdline` 里单独覆盖。
 
 ---
 

@@ -12,6 +12,7 @@ core_sources = files(
   'service/proc.c',
   'service/state.c',
   'service/supervise.c',
+  'unit/cmdline.c',
   'unit/config.c',
   'unit/field.c',
   'unit/graph.c',

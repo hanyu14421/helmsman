@@ -18,7 +18,7 @@ test_sources = files(
   'unit/test-load.c',
   'unit/test-str.c',
   'unit/test-state.c',
-  'unit/test-proc.c',
+
   'unit/test-file.c',
   'unit/test-supervise.c',
   'unit/test-graph.c',

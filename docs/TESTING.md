@@ -48,20 +48,22 @@ helmsman 当前（M3 前三块完成）：
 | 测试代码量 | ~8000 行 | ~5100 行（测试:产品 ≈ 1.05:1） |
 | 真实子进程 | `proctests` 直接 fork | `supervise.sh`：真 fork、真信号、真收尸 |
 | 控制协议 | `cptests` 起真 dinit 走 socket | `test-control`（9 例）+ `integration/control.sh`（真 socket、真进程：list/status/start/stop/signal/setenv/env/shutdown）|
-| 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（8 例）+ `test-graph`（7 例）+ `boot.sh`（真多单元） |
+| 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（10 例）+ `test-graph`（7 例）+ `boot.sh`（真多单元） |
 | 模糊测试 | 单文件骨架 | 独立工作流 + 种子语料 + 已抓到真 bug |
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |
 | 运行时加载 | 无（dinit 只有启动期加载） | `test-loading`（4 例：加载不启动、重名拒绝、解析拒绝带行号、卸载的三类拒绝） |
+| ExecStart 切分 | 只按空白、拒绝引号 | `test-cmdline`（11 例：分组、半个词引号、单引号字面、`\"` 与 `\\`、未知转义保留反斜杠、空参数、未闭合拒绝、参数上限） |
+| 依赖停止边 | `depends-on` 连带停 | `test-deps` 拆成三例：`BindsTo=` 连带停、`Requires=` 停依赖不停自己、`PartOf=` 只停不拉 |
 | 环境层叠 | 无独立用例 | `test-mgenv`（3 例）+ `integration/control.sh` 两个 oneshot 服务验证 `setenv` 生效与 `Environment=` 覆盖 |
-| 覆盖率门槛 | 无 | 85%，实测 88.9%（4350/4892 行） |
+| 覆盖率门槛 | 无 | 85%，实测 89%（行数见每次 CI 报告） |
 
 结论：proctests 这一项已经追平（`supervise.sh` 跑真进程）；只剩控制协议
 （cptests）落后，它随 M3 的控制面一起落地。
 
 覆盖率下降是**真实的**，不是换了算法：新代码里 fork 与 exec 之间的一段无法被
 gcov 统计（execve 丢掉子进程的计数器），因此在报告里显式排除并注明；其余部分
-靠状态机 36 格矩阵、`hs_proc_split`、`hs_file_read`、supervisor 记账单测和五个
+靠状态机 36 格矩阵、`hs_cmdline_split`、`hs_file_read`、supervisor 记账单测和五个
 真进程集成用例撑起来。
 
 行数比下降不代表测试变薄：新增的 `src/unit/field.c` 是字段表，一行一个字段、

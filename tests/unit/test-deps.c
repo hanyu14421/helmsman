@@ -90,6 +90,16 @@ static void needs(struct hs_service *svc, const char *name, bool hard)
     HS_REQUIRE(hs_strvec_push_dup(vec, name) == 0);
 }
 
+static void binds(struct hs_service *svc, const char *name)
+{
+    HS_REQUIRE(hs_strvec_push_dup(&svc->cfg.binds_to, name) == 0);
+}
+
+static void part_of(struct hs_service *svc, const char *name)
+{
+    HS_REQUIRE(hs_strvec_push_dup(&svc->cfg.part_of, name) == 0);
+}
+
 static void test_hard_chain_starts_in_order(void)
 {
     struct fixture f;
@@ -103,8 +113,8 @@ static void test_hard_chain_starts_in_order(void)
     HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
     HS_EQ_U64(a->nreq, 1);
     HS_EQ_PTR(a->req[0], b);
-    HS_EQ_U64(b->nrdep, 1);
-    HS_EQ_PTR(b->rdep[0], a);
+    /* Requires= is a start gate, not a stop edge. */
+    HS_EQ_U64(b->nrdep, 0);
 
     /* Starting the top of the chain pulls in what it requires, without the
      * caller naming it. */
@@ -223,7 +233,33 @@ static void test_wants_failure_is_ignored(void)
     fixture_close(&f);
 }
 
-static void test_stop_takes_dependents(void)
+static void test_binds_to_takes_dependents(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+    struct hs_service *b;
+
+    HS_REQUIRE(fixture_open(&f));
+    b = add(&f, "base.service", HS_SVC_TYPE_INTERNAL);
+    a = add(&f, "top.service", HS_SVC_TYPE_INTERNAL);
+    binds(a, "base");
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    HS_EQ_U64(a->nreq, 1);
+    HS_EQ_PTR(a->req[0], b);
+    HS_EQ_U64(b->nrdep, 1);
+    HS_EQ_PTR(b->rdep[0], a);
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
+    HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
+
+    /* BindsTo= is the one that drags you down. */
+    HS_EQ_ERR(hs_supervisor_stop(f.sup, b), 0);
+    HS_EQ_I64(b->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(a->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(a->rt.reason, HS_STOP_TERMREQUEST);
+    fixture_close(&f);
+}
+
+static void test_requires_survives_dependency_stop(void)
 {
     struct fixture f;
     struct hs_service *a;
@@ -237,11 +273,31 @@ static void test_stop_takes_dependents(void)
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
 
-    /* Stopping the base stops what cannot live without it. */
+    /* What systemd does with Requires=, and what the name promises: the
+     * dependency going away is not a reason to stop the dependent. Anyone who
+     * wants the older behaviour writes BindsTo=. */
     HS_EQ_ERR(hs_supervisor_stop(f.sup, b), 0);
     HS_EQ_I64(b->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
+    fixture_close(&f);
+}
+
+static void test_part_of_only_stops(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+    struct hs_service *b;
+
+    HS_REQUIRE(fixture_open(&f));
+    b = add(&f, "base.service", HS_SVC_TYPE_INTERNAL);
+    a = add(&f, "top.service", HS_SVC_TYPE_INTERNAL);
+    part_of(a, "base");
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    /* No gate: PartOf= does not pull anything in. */
+    HS_EQ_U64(a->nreq, 0);
+    HS_EQ_U64(b->nrdep, 1);
+    HS_EQ_ERR(hs_supervisor_stop(f.sup, b), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STOPPED);
-    HS_EQ_I64(a->rt.reason, HS_STOP_TERMREQUEST);
     fixture_close(&f);
 }
 
@@ -269,7 +325,9 @@ int main(int argc, char **argv)
         { "oneshot_requirement_runs_once", test_oneshot_requirement_runs_once },
         { "failed_oneshot_dependency", test_failed_oneshot_dependency },
         { "wants_failure_is_ignored", test_wants_failure_is_ignored },
-        { "stop_takes_dependents", test_stop_takes_dependents },
+        { "binds_to_takes_dependents", test_binds_to_takes_dependents },
+        { "requires_survives_stop", test_requires_survives_dependency_stop },
+        { "part_of_only_stops", test_part_of_only_stops },
         { "link_twice_is_idempotent", test_link_twice_is_idempotent },
     };
 

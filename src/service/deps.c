@@ -109,10 +109,40 @@ static bool has_service(struct hs_service **list, size_t n,
     return false;
 }
 
+/* Record "when that unit stops, this one stops too". PartOf= names are not
+ * gates, so a missing target is a warning, not a start blocker. */
+static int add_reverse(struct hs_supervisor *sup, struct hs_service *svc,
+                       const struct hs_strvec *names)
+{
+    size_t i;
+    int rc = 0;
+
+    for (i = 0; i < names->len; i++) {
+        struct hs_service *dep = find_service(sup, names->items[i]);
+
+        if (!dep || dep == svc) {
+            hs_log(HS_LOG_WARN, "service %s: %s names %s, which %s", svc->name,
+                   names == &svc->cfg.binds_to ? "BindsTo" : "PartOf",
+                   names->items[i], dep ? "is itself" : "is not defined");
+            continue;
+        }
+        if (has_service(dep->rdep, dep->nrdep, svc))
+            continue;
+        if (dep->nrdep >= HS_DEPS_MAX) {
+            hs_log(HS_LOG_ERR,
+                   "service %s: more than %d dependents, ignoring %s",
+                   dep->name, HS_DEPS_MAX, svc->name);
+            rc = -ENOSPC;
+            continue;
+        }
+        dep->rdep[dep->nrdep++] = svc;
+    }
+    return rc;
+}
+
 int hs_supervisor_link_deps(struct hs_supervisor *sup)
 {
     size_t i;
-    size_t j;
     int rc = 0;
 
     if (!sup)
@@ -129,29 +159,28 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
         r = link_list(sup, svc, &svc->cfg.requires, svc->req, &svc->nreq, true);
         if (rc == 0 && r < 0)
             rc = r;
+        /* BindsTo= is a Requires= that also drags you down: same gate, and an
+         * edge in the stop table below. Appending to req is deliberate -- the
+         * gate cares that it is started, not which key asked for it. */
+        r = link_list(sup, svc, &svc->cfg.binds_to, svc->req, &svc->nreq, true);
+        if (rc == 0 && r < 0)
+            rc = r;
         r = link_list(sup, svc, &svc->cfg.depends_ms, svc->mil, &svc->nmil, true);
         if (rc == 0 && r < 0)
             rc = r;
         r = link_list(sup, svc, &svc->cfg.wants, svc->want, &svc->nwant, false);
     }
-    /* Reverse hard edges. Only Requires= propagates a stop: a milestone is
-     * satisfied once and a Wants= is by definition not binding. */
+    /* Reverse stop edges come from BindsTo= and PartOf= only. Requires= is a
+     * start gate: the dependent keeps running if the dependency is stopped,
+     * which is what systemd does and what a reader of Requires= expects. A
+     * Depends-ms= is satisfied once, and a Wants= is not binding at all. */
     for (i = 0; i < sup->count; i++) {
         struct hs_service *svc = sup->services[i];
 
-        for (j = 0; j < svc->nreq; j++) {
-            struct hs_service *dep = svc->req[j];
-
-            if (has_service(dep->rdep, dep->nrdep, svc))
-                continue;
-            if (dep->nrdep >= HS_DEPS_MAX) {
-                hs_log(HS_LOG_ERR,
-                       "service %s: more than %d hard dependents, ignoring %s",
-                       dep->name, HS_DEPS_MAX, svc->name);
-                continue;
-            }
-            dep->rdep[dep->nrdep++] = svc;
-        }
+        if (add_reverse(sup, svc, &svc->cfg.binds_to) < 0)
+            rc = rc == 0 ? -ENOSPC : rc;
+        if (add_reverse(sup, svc, &svc->cfg.part_of) < 0)
+            rc = rc == 0 ? -ENOSPC : rc;
     }
     sup->deps_linked = true;
     return rc;

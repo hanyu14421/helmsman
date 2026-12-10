@@ -338,7 +338,8 @@ static int apply_scalar(struct hs_service_config *cfg,
 static bool is_name_field(const struct hs_field *field)
 {
     static const char *const names[] = {
-        "Requires", "Wants", "Depends-ms", "After", "Before", "WantedBy",
+        "Requires", "BindsTo", "PartOf", "Wants", "Depends-ms", "After",
+        "Before", "WantedBy",
     };
     size_t i;
 
@@ -439,7 +440,7 @@ static bool already_seen(const struct hs_field *const *seen, size_t n,
     return false;
 }
 
-static void check_required(const struct hs_service_config *cfg,
+static void check_required(struct hs_service_config *cfg,
                            struct hs_diag_list *diags)
 {
     bool needs_exec = cfg->type != HS_SVC_TYPE_INTERNAL;
@@ -456,13 +457,12 @@ static void check_required(const struct hs_service_config *cfg,
                     "ExecStart must be an absolute path",
                     "there is no shell and no PATH search");
     }
-    if (cfg->exec_start && strchr(cfg->exec_start, '"') != NULL) {
-        /* Splitting is on whitespace and does not understand quotes. Accepting
-         * this would hand the program literal quote characters as arguments --
-         * a wrong start is worse than a refused one. */
-        hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                    "quotes in ExecStart are not supported",
-                    "arguments are split on whitespace; there is no shell");
+    if (cfg->exec_start) {
+        char why[96];
+
+        if (hs_cmdline_split(cfg->exec_start, &cfg->cmd, why, sizeof(why)) != 0)
+            hs_diag_add(diags, 0, HS_DIAG_ERROR, why,
+                        "quote an argument to keep its spaces: ExecStart=/bin/echo \"a b\"");
     }
     if ((cfg->log_type == HS_LOG_FILE || cfg->log_type == HS_LOG_FILE_TRUNC) &&
         !cfg->log_file) {

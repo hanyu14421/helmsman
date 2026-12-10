@@ -95,6 +95,37 @@ then on; a unit's own `Environment=` still wins over it. With a
 control socket the manager no longer exits when the last service stops — that
 is a state a client can start again from.
 
+## A unit file
+
+systemd's INI dialect and key names, without the sandbox: one spelling per
+thing, and nothing that silently does nothing.
+
+```ini
+[Unit]
+Description=OpenSSH server
+After=local-fs
+Requires=local-fs
+BindsTo=network
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/sshd -D -e "LogLevel VERBOSE"
+Environment=PATH=/usr/sbin:/bin
+Restart=on-failure
+RestartSec=1s
+TimeoutStopSec=10s
+StandardOutput=append:/var/log/sshd.log
+
+[Install]
+WantedBy=multi-user
+```
+
+`Requires=` is a start gate: if the dependency stops, this service keeps
+running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.
+`ExecStart` quotes group arguments the way systemd's do (`"..."`, `'...'`,
+`\` before a quote, a backslash or a space); an unclosed quote is a load-time
+error.
+
 ## Checking unit files
 
 ```sh

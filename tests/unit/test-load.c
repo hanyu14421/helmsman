@@ -317,14 +317,28 @@ static void test_stdout_values(void)
     hs_service_config_free(&cfg);
 }
 
-static void test_quotes_are_refused(void)
+static void test_exec_quoting(void)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
+    /* Quotes group, and the loader keeps the split so the child does not have
+     * to re-derive it from a string. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=\"/bin/echo hi\"\n"),
+                   "[Service]\nType=simple\n"
+                   "ExecStart=/bin/echo \"two words\" plain\n"),
+              0);
+    HS_EQ_U64(cfg.cmd.argc, 3);
+    HS_EQ_STR(cfg.cmd.argv[1], "two words");
+    HS_EQ_STR(cfg.cmd.argv[2], "plain");
+    hs_service_config_free(&cfg);
+
+    /* An unterminated quote is a typo with a visible symptom, not something to
+     * guess at: say so at load time, not at the first start. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=simple\nExecStart=/bin/echo \"open\n"),
               -EINVAL);
     HS_CHECK(diags.errors >= 1);
     hs_service_config_free(&cfg);
@@ -473,7 +487,7 @@ int main(int argc, char **argv)
         { "stdout-values", test_stdout_values },
         { "syntax-error-line", test_syntax_error_reports_line },
         { "diag-cap", test_diag_cap_does_not_change_verdict },
-        { "quotes-refused", test_quotes_are_refused },
+        { "exec-quoting", test_exec_quoting },
         { "hints", test_hints_point_at_the_fix },
         { "dependency-keys", test_dependency_keys },
         { "dependency-names", test_dependency_names_are_checked },

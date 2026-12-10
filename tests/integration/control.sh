@@ -20,7 +20,7 @@ Type=internal
 UNIT
 cat > "$wrk/second.service" <<UNIT
 [Unit]
-Requires=base
+BindsTo=base
 [Service]
 Type=internal
 UNIT
@@ -92,6 +92,8 @@ case $out in
 esac
 
 # --- stop takes the dependent, start brings it back -------------------------
+# second.service says BindsTo=base, so the stop reaches it. Requires= alone
+# would not: that is a start gate, and systemd behaves the same way.
 "$ctl" --socket="$sock" stop base >/dev/null || fail "stop failed"
 out=$("$ctl" --socket="$sock" status second)
 case $out in

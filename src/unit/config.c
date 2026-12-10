@@ -34,11 +34,16 @@ void hs_service_config_free(struct hs_service_config *cfg)
         return;
     free(cfg->description);
     free(cfg->exec_start);
+    free(cfg->cmd.buf);
+    cfg->cmd.buf = NULL;
+    cfg->cmd.argc = 0;
     free(cfg->working_directory);
     free(cfg->log_file);
     hs_strvec_clear(&cfg->after);
     hs_strvec_clear(&cfg->before);
     hs_strvec_clear(&cfg->requires);
+    hs_strvec_clear(&cfg->binds_to);
+    hs_strvec_clear(&cfg->part_of);
     hs_strvec_clear(&cfg->wants);
     hs_strvec_clear(&cfg->depends_ms);
     hs_strvec_clear(&cfg->environment);

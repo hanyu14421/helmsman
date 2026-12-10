@@ -14,38 +14,6 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 
-int hs_proc_split(const char *command, char *buf, size_t cap,
-                  const char *argv[], size_t max_args)
-{
-    size_t len;
-    size_t i;
-    size_t n = 0;
-
-    if (!command || !buf || !argv || max_args == 0)
-        return -EINVAL;
-    len = strlen(command);
-    if (len == 0 || len >= cap)
-        return -EINVAL;
-    memcpy(buf, command, len + 1);
-
-    i = 0;
-    while (i < len) {
-        while (i < len && (buf[i] == ' ' || buf[i] == '\t'))
-            buf[i++] = '\0';
-        if (i == len)
-            break;
-        if (n + 1 >= max_args)
-            return -EINVAL; /* leave room for the terminating NULL */
-        argv[n++] = buf + i;
-        while (i < len && buf[i] != ' ' && buf[i] != '\t')
-            i++;
-    }
-    if (n == 0)
-        return -EINVAL; /* whitespace only: not a command */
-    argv[n] = NULL;
-    return (int)n;
-}
-
 /*
  * Everything from here to hs_proc_spawn() runs only in the child, between
  * fork and exec, where gcov counters are discarded by execve. It is excluded
@@ -173,6 +141,8 @@ static void child_env(const struct hs_service_config *cfg,
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
                   const struct hs_strvec *manager_env, pid_t *pid_out)
 {
+    struct hs_cmdline local;
+    const struct hs_cmdline *cmd;
     int err[2];
     pid_t pid;
     ssize_t got;
@@ -180,10 +150,24 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
 
     if (!cfg || !cfg->exec_start || !pid_out)
         return -EINVAL;
+
+    /* The loader splits the command line while it still has line numbers to
+     * report against. A config built in code (tests, and any future caller)
+     * has not been through the loader, so split here rather than exec with an
+     * empty argv and blame the program. */
+    cmd = &cfg->cmd;
+    if (!cfg->cmd.buf) {
+        if (hs_cmdline_split(cfg->exec_start, &local, NULL, 0) != 0)
+            return -EINVAL;
+        cmd = &local;
+    }
     /* pipe2() is Linux-only and would need _GNU_SOURCE, which we do not take;
      * two fcntl calls are the portable spelling. */
-    if (pipe(err) != 0)
+    if (pipe(err) != 0) {
+        if (cmd == &local)
+            free(local.buf);
         return -errno;
+    }
     (void)fcntl(err[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(err[1], F_SETFD, FD_CLOEXEC);
 
@@ -193,6 +177,8 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
 
         (void)close(err[0]);
         (void)close(err[1]);
+        if (cmd == &local)
+            free(local.buf);
         return -err_save;
     }
 
@@ -201,11 +187,8 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
          * Nothing between fork and exec can be measured: the child's counters
          * are a private copy of the parent's, and exec (or _exit from the
          * error path) discards them. The logic that can be tested lives in
-         * hs_proc_split() and the integration tests; this block is glue.
+         * hs_cmdline_split() and the integration tests; this block is glue.
          */
-        char cmd_buf[1024];
-        const char *argv[HS_EXEC_MAX_ARGS];
-
         (void)close(err[0]);
         child_signals();
         child_redirect(cfg);
@@ -214,16 +197,14 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
             child_fail(err[1], errno);
         child_env(cfg, manager_env, err[1]);
 
-        if (hs_proc_split(cfg->exec_start, cmd_buf, sizeof(cmd_buf), argv,
-                          HS_EXEC_MAX_ARGS) <= 0)
-            child_fail(err[1], EINVAL);
-
-        execv(argv[0], (char *const *)(void *)argv);
+        execv(cmd->argv[0], cmd->argv);
         child_fail(err[1], errno);
         _exit(127); /* not reached */
     }
 
     (void)close(err[1]);
+    if (cmd == &local)
+        free(local.buf);
     do {
         got = read(err[0], &child_errno, sizeof(child_errno));
     } while (got < 0 && errno == EINTR);
