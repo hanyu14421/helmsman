@@ -84,9 +84,22 @@ static int mount_at(const struct hs_boot *b, const char *src, const char *target
 
 /* ---- S0: console --------------------------------------------------------- */
 
+/* 1 = our stdout already is the console, 0 = run the dup2, 2 = there is no
+ * console yet. Returning "skip" for a missing console is what used to make S0
+ * permanently done on a system where S3 brings the console in later. */
 static int s0_pre(struct hs_boot *b)
 {
-    return opens(b, "/dev/console", O_RDWR) ? 0 : 1;
+    char full[BOOT_PATH_MAX];
+    struct stat cons;
+    struct stat out;
+
+    if (!opens(b, "/dev/console", O_RDWR))
+        return 2;
+    if (pjoin(full, sizeof(full), b, "/dev/console") != 0)
+        return 0;
+    if (stat(full, &cons) != 0 || fstat(STDOUT_FILENO, &out) != 0)
+        return 0;
+    return (cons.st_dev == out.st_dev && cons.st_ino == out.st_ino) ? 1 : 0;
 }
 
 static int s0_exec(struct hs_boot *b)
@@ -133,10 +146,22 @@ static int s0_exec(struct hs_boot *b)
     return 0;
 }
 
+/* Same file as /dev/console, by identity rather than by isatty(): a serial
+ * console is a tty, a test tree's console is a plain file, and both are the
+ * console as far as "where does our output go" is concerned. */
 static int s0_verify(struct hs_boot *b)
 {
-    (void)b;
-    return isatty(STDOUT_FILENO) ? 0 : -ENOTTY;
+    char full[BOOT_PATH_MAX];
+    struct stat cons;
+    struct stat out;
+
+    if (pjoin(full, sizeof(full), b, "/dev/console") != 0)
+        return -ENAMETOOLONG;
+    if (stat(full, &cons) != 0)
+        return -ENOENT;
+    if (fstat(STDOUT_FILENO, &out) != 0)
+        return -EBADF;
+    return (cons.st_dev == out.st_dev && cons.st_ino == out.st_ino) ? 0 : -ENOTTY;
 }
 
 /* ---- S1: /proc ----------------------------------------------------------- */
@@ -242,16 +267,25 @@ static int s3c_verify(struct hs_boot *b)
 
 /* ---- S4: /run ------------------------------------------------------------ */
 
-static int s4_pre(struct hs_boot *b)
+static bool is_dir(const struct hs_boot *b, const char *path)
 {
     char full[BOOT_PATH_MAX];
     struct stat st;
 
-    if (pjoin(full, sizeof(full), b, "/run/lock") != 0)
-        return -ENAMETOOLONG;
-    if (stat(full, &st) != 0)
-        return 0; /* not there yet, even if /run is a tmpfs already */
-    return mounted_as(b, "/run", TMPFS_MAGIC) ? 1 : 0;
+    if (pjoin(full, sizeof(full), b, path) != 0)
+        return false;
+    return stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* Skip only when the mount is already ours AND the directories are there: a
+ * tmpfs /run missing /run/lock needs the directories filled in, not the mount
+ * repeated -- repeating it would hide whatever /run already holds, which on a
+ * re-exec includes the progress file itself. */
+static int s4_pre(struct hs_boot *b)
+{
+    if (!mounted_as(b, "/run", TMPFS_MAGIC))
+        return 0;
+    return (is_dir(b, "/run/lock") && is_dir(b, "/run/helmsman")) ? 1 : 0;
 }
 
 static int s4_exec(struct hs_boot *b)
@@ -263,7 +297,12 @@ static int s4_exec(struct hs_boot *b)
         return -ENAMETOOLONG;
     if (mkdir(dir, 0755) != 0 && errno != EEXIST)
         return -errno;
-    rc = mount_at(b, "tmpfs", "/run", "tmpfs", 0, "mode=0755");
+    /* Mount only when /run is not a tmpfs yet. The old code mounted whenever
+     * /run/lock was missing, which turned "fill in a directory" into "cover
+     * the whole tree" -- and the first thing covered was our own record. */
+    rc = mounted_as(b, "/run", TMPFS_MAGIC)
+             ? 0
+             : mount_at(b, "tmpfs", "/run", "tmpfs", 0, "mode=0755");
     if (rc < 0)
         return rc;
     if (pjoin(dir, sizeof(dir), b, "/run/lock") != 0)
@@ -300,13 +339,14 @@ static int s4_verify(struct hs_boot *b)
  * the prechecks below notice that without being told.
  */
 static const struct hs_stage stages[] = {
-    { "S0", "console", false, s0_pre, s0_exec, s0_verify },
-    { "S1", "proc", false, s1_pre, s1_exec, s1_verify },
-    { "S2", "sys", false, s2_pre, s2_exec, s2_verify },
-    { "S3", "dev", false, s3_pre, s3_exec, s3_verify },
-    { "S3b", "devpts", false, s3b_pre, s3b_exec, s3b_verify },
-    { "S3c", "shm", false, s3c_pre, s3c_exec, s3c_verify },
-    { "S4", "run", false, s4_pre, s4_exec, s4_verify },
+    { "S0", "console", false, false, s0_pre, s0_exec, s0_verify },
+    { "S1", "proc", false, false, s1_pre, s1_exec, s1_verify },
+    { "S2", "sys", false, false, s2_pre, s2_exec, s2_verify },
+    { "S3", "dev", false, false, s3_pre, s3_exec, s3_verify },
+    { "S3b", "devpts", false, false, s3b_pre, s3b_exec, s3b_verify },
+    { "S3c", "shm", false, false, s3c_pre, s3c_exec, s3c_verify },
+    /* S4 replaces the filesystem the progress file lives on. */
+    { "S4", "run", false, true, s4_pre, s4_exec, s4_verify },
 };
 
 const struct hs_stage *hs_boot_stages(size_t *n)

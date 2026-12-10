@@ -116,6 +116,8 @@ static int run_stage(struct hs_boot *b, const struct hs_stage *st)
             hs_log(HS_LOG_INFO, "boot %s %s: nothing to do", st->id, st->name);
             return HS_STAGE_SKIP;
         }
+        if (rc == 2)
+            return HS_STAGE_DEFER;
     }
     if (st->exec) {
         rc = st->exec(b);
@@ -138,10 +140,93 @@ static int run_stage(struct hs_boot *b, const struct hs_stage *st)
     return HS_STAGE_COMPLETE;
 }
 
+/* The progress file, read now rather than reused from the caller's buffer: the
+ * stages that ran since that read have appended to it. NULL when it is not
+ * there, which a first boot is. */
+static char *progress_read(const struct hs_boot *b)
+{
+    char path[256];
+    size_t len = 0;
+
+    if (root_path(path, sizeof(path), b, PROGRESS_FILE) != 0)
+        return NULL;
+    return hs_file_read(path, PROGRESS_MAX, &len);
+}
+
+/* Writes the text back after the filesystem under it was replaced, then reads
+ * it back: a record that did not survive the mount is worse than none, because
+ * the next boot would redo S0..S3 believing it had them. */
+static void progress_restore(struct hs_boot *b, const char *text)
+{
+    char path[256];
+    size_t want = strlen(text);
+    size_t got = 0;
+    char *back;
+    int fd;
+
+    if (root_path(path, sizeof(path), b, PROGRESS_FILE) != 0)
+        return;
+    mkdir_root(b, "/run/helmsman");
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        hs_log(HS_LOG_WARN, "boot: cannot rewrite %s after the mount: %s",
+               PROGRESS_FILE, strerror(errno));
+        return;
+    }
+    {
+        size_t off = 0;
+
+        while (off < want) {
+            ssize_t wrote = write(fd, text + off, want - off);
+
+            if (wrote < 0 && errno == EINTR)
+                continue;
+            if (wrote <= 0)
+                break;
+            off += (size_t)wrote;
+        }
+    }
+    (void)close(fd);
+
+    back = progress_read(b);
+    if (!back) {
+        hs_log(HS_LOG_WARN, "boot: %s is gone after the mount", PROGRESS_FILE);
+        return;
+    }
+    got = strlen(back);
+    if (got != want || memcmp(back, text, want) != 0)
+        hs_log(HS_LOG_WARN, "boot: %s did not survive the mount (%zu of %zu "
+                            "bytes)", PROGRESS_FILE, got, want);
+    free(back);
+}
+
+/* Runs one stage and records it unless it deferred or failed. */
+static int run_and_record(struct hs_boot *b, const struct hs_stage *st)
+{
+    char *stash = NULL;
+    int result;
+
+    if (st->replaces_progress_fs)
+        stash = progress_read(b);
+    result = run_stage(b, st);
+    if (result == HS_STAGE_COMPLETE || result == HS_STAGE_SKIP) {
+        if (stash)
+            progress_restore(b, stash);
+        if (progress_append(b, st->id) != 0)
+            hs_log(HS_LOG_WARN, "boot: cannot record %s in %s: %s", st->id,
+                   PROGRESS_FILE, strerror(errno));
+        hs_log(HS_LOG_INFO, "boot %s %s: done", st->id, st->name);
+    }
+    free(stash);
+    return result;
+}
+
 int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
 {
     char path[256];
     char *progress = NULL;
+    size_t deferred[8];
+    size_t ndeferred = 0;
     size_t len = 0;
     size_t i;
 
@@ -171,17 +256,32 @@ int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
             hs_log(HS_LOG_INFO, "boot %s %s: already done", st->id, st->name);
             continue;
         }
-        result = run_stage(b, st);
+        result = run_and_record(b, st);
         if (result == HS_STAGE_FATAL) {
             free(progress);
             return -1;
         }
-        if (progress_append(b, st->id) != 0)
-            hs_log(HS_LOG_WARN, "boot: cannot record %s in %s: %s", st->id,
-                   PROGRESS_FILE, strerror(errno));
-        hs_log(HS_LOG_INFO, "boot %s %s: done", st->id, st->name);
+        if (result == HS_STAGE_DEFER && ndeferred < HS_ARRAY_LEN(deferred)) {
+            hs_log(HS_LOG_INFO, "boot %s %s: cannot run yet, will retry",
+                   st->id, st->name);
+            deferred[ndeferred++] = i;
+        }
     }
     free(progress);
+
+    /* The second pass exists for one real case: S0 wants the console and S3
+     * provides it. A stage still impossible now stays unrecorded, so a later
+     * boot tries it again instead of inheriting a "done" it never did. */
+    for (i = 0; i < ndeferred; i++) {
+        const struct hs_stage *st = &stages[deferred[i]];
+        int result = run_and_record(b, st);
+
+        if (result == HS_STAGE_FATAL)
+            return -1;
+        if (result == HS_STAGE_DEFER)
+            hs_log(HS_LOG_WARN, "boot %s %s: still cannot run; not recorded",
+                   st->id, st->name);
+    }
     return 0;
 }
 

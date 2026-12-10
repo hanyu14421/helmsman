@@ -40,6 +40,18 @@ void hs_virt_detect(const struct hs_virt_probe *probe, struct hs_virt_info *out)
 
 const char *hs_virt_name(enum hs_virt kind);
 
+/* Whether this process may mount on the real root. pid 1 may; a container's
+ * own namespace may; a private mount namespace may; a test tree (--root) may.
+ * A plain process on the host may not: its mounts would land on the machine
+ * it runs on, which is the difference between testing and damage. */
+bool hs_virt_may_mount_root(bool am_pid1, bool in_container, bool ns_private,
+                            bool have_root_prefix);
+
+/* Reads /proc/self/ns/mnt and /proc/1/ns/mnt and compares their inodes: same
+ * inode means this process would mount on the host's tree. False when either
+ * cannot be read -- no evidence is not permission. */
+bool hs_virt_mount_ns_private(void);
+
 /* True when this process is a system manager for the machine it is in:
  * pid 1 and not a container. The reaction is deliberately not baked in --
  * a container with pid 1 still manages services, it just must not reboot. */
@@ -51,18 +63,30 @@ enum hs_stage_result {
     HS_STAGE_COMPLETE = 0,
     HS_STAGE_SKIP,
     HS_STAGE_FATAL,
+    /* The stage could not run yet, but something later in the table may make
+     * it possible (S0 needs the console that S3's devtmpfs provides). A
+     * deferred stage is not recorded and is retried once, after the last
+     * stage; if it is still impossible then, it stays unrecorded so the next
+     * boot tries again. Recording it would be a lie the next boot cannot
+     * undo -- that is the bug this exists to prevent. */
+    HS_STAGE_DEFER,
 };
 
 struct hs_boot;
 
 /* One stage: check, act, confirm. Any of the three may be NULL when the stage
  * is purely sequential. Returning <0 from pre or exec is FATAL; pre returning
- * 1 means "nothing to do here" and the stage is SKIPped. */
+ * 1 means "already true, nothing to do" and the stage is SKIPped; pre
+ * returning 2 means "not possible yet, try again after the rest". */
 struct hs_stage {
     const char *id;   /* "S0", "S3b", ... written to the progress file */
     const char *name; /* "console", "devpts", ... */
     bool skip_in_container;
-    int (*pre)(struct hs_boot *b);  /* 0 run, 1 skip, <0 fatal */
+    /* The stage mounts over the filesystem the progress file lives on (/run).
+     * The text is read before it runs and written back after, so the record of
+     * S0..S3 is not swallowed by the new tmpfs. */
+    bool replaces_progress_fs;
+    int (*pre)(struct hs_boot *b);  /* 0 run, 1 skip, 2 later, <0 fatal */
     int (*exec)(struct hs_boot *b);
     int (*verify)(struct hs_boot *b);
 };
@@ -81,7 +105,7 @@ struct hs_boot {
 
 /* Writes "id\n" per completed stage to <root>/run/helmsman/boot-stage. Before
  * running, the file is read back so a re-exec continues instead of redoing
- * mounts that are already done. */
+ * mounts that are already done. Deferred stages are retried once at the end. */
 int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n);
 
 /* The real stage table (S0..S9), for --early-boot and PID 1 boot. */
