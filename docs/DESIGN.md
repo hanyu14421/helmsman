@@ -1,0 +1,520 @@
+# helmsman 设计文档
+
+状态：v0.1 草案（2026-12-10）
+适用范围：整个项目。改动本文件需在提交信息里写明理由。
+
+---
+
+## 0. 一句话
+
+一个 PID 1 服务管理器：**单线程、纯 C、Linux only、运行时依赖只有 libc。**
+
+掌舵的人管船，它管服务：谁先开、谁出事谁接管、出事之后怎么收场。
+
+---
+
+## 1. 总原则
+
+1. **能力学 systemd，语义学 dinit，兼容性一个都不承诺。**
+   要它的 socket/timer 激活模型，要它的 unit 分类型；不要它的 target 体系、不要它的 job 对象、不要"能直接吃 systemd 的单元文件"这种承诺。
+2. **不做限制与隔离，只做授权与归档。**
+   capabilities 是给权限，cgroup 是给归位，都不是沙箱。
+3. **PID 1 必须小，且唯一不可重启。**
+   能重启的东西绝不塞进 PID 1。logind、总线、都会话管理全部外部化。
+4. **单线程，无锁。**
+   并发来自事件循环，不来自线程。这条同时删掉了整类 bug（死锁、锁序、唤醒丢失），也是差分测试可行的前提。
+5. **每个文件一个职责，依赖单向。**
+   上层可以调下层，下层不反向，不出现环。
+6. **错误方向要安全。**
+   配置解析出错一律拒绝加载；策略值写错一律降级到最严格的那一档，绝不悄悄放松。
+
+---
+
+## 2. 明确不做的事
+
+写在最前面，因为这类东西最容易被后来的人"顺手加上"。
+
+| 不做 | 理由 |
+|---|---|
+| `ProtectSystem` / `ProtectHome` / `PrivateTmp` / `ReadWritePaths` | 沙箱。服务看到的必须是真实环境，否则会出现"系统里能跑、被管着跑不了" |
+| `seccomp` 系统调用过滤 | 同上，且要维护一份系统调用白名单，长期必然腐化 |
+| 各类 namespace 隔离 | 同上 |
+| capability 白名单剥夺、`RestrictAddressFamilies` | 这是"减权限"，我们只做"加权限" |
+| cgroup 资源限制（CPU/内存/IO 配额） | 我们只用 cgroup 做归位和收尸 |
+| `.automount` / autofs | 要监听内核消息、维护超时卸载、处理挂载点占用竞态，复杂度远超收益 |
+| systemd target 体系、`isolate` | 用 internal 服务（无进程的状态节点）代替 |
+| job 对象、`list-jobs`、`--no-block` | 用"请求 id + 事件 + 目标状态"代替，见 §9 |
+| `LoadCredential=` / `$CREDENTIALS_DIRECTORY` | 沙箱家族 |
+| journal 二进制日志格式 | 我们走文本日志，不假装兼容 |
+| D-Bus 协议实现 | 归 logind 仓库，本仓库只留一个极薄的激活客户端 |
+| 图形/plymouth/udev/tmpfiles 集成 | 与"小"矛盾 |
+| 非 Linux 平台抽象层 | 只跑 Linux，就写 Linux |
+
+**兼容但不承诺的部分**：环境变量级的 systemd 协议（`$NOTIFY_SOCKET`、`$LISTEN_FDS` 等）我们**精确兼容**，因为它们只是"变量 + socket 路径"，零依赖、收益极大。这与"不做沙箱"不冲突。
+
+---
+
+## 3. 语言与构建
+
+### 3.1 语言
+
+- 以 **C23** 书写，兼容层保证 **C18** 可编译。
+- 兼容层 `core/compat.h` 强制 include，提供 `nullptr` / `static_assert` / `alignas` / `alignof` / `thread_local` / `constexpr` 的降级定义。
+- 代码中不得直接依赖 C23 独占语法；新特性只能出现在兼容层已覆盖的清单内。
+
+### 3.2 双 libc，单套代码
+
+**一个代码库、一套 Meson 配置，没有任何 glibc/musl 分支。**
+
+- 禁用 `_GNU_SOURCE`。一旦打开，glibc 扩展会悄悄渗入，musl 下必然编译失败。
+- 禁用清单：`error.h` / `argp` / `%m` / `secure_getenv` / `execvpe` / `program_invocation_name` / `qsort_r` / `pthread_*_np` / `strdupa` / `asprintf`（用自有封装）。
+- `strerror_r` 在 GNU 与 POSIX 下返回值语义不同，一律不直接用，走 `util/strerror.c` 里的薄包装。
+- 验证矩阵：`glibc+gcc` 与 `musl+clang` **每次提交都编**，任何一边失败即视为 bug，不许用 `#ifdef` 逃。
+
+### 3.3 零警告
+
+`-Werror` 是硬要求，不是目标。
+
+```
+-Wall -Wextra -Werror
+-Wmissing-prototypes -Wstrict-prototypes -Wold-style-definition
+-Wshadow -Wpointer-arith -Wcast-qual -Wwrite-strings
+-Wformat=2 -Wformat-security -Wundef -Wvla -Wswitch-enum
+```
+
+不开 `-Wconversion`：`uid_t`/`gid_t`/`size_t` 混用处噪声会逼出大量强转，反而藏住真正的截断。
+
+`-Wmissing-prototypes` 与"头文件即契约"是一体的：没有原型就是错。
+
+### 3.4 文件行数
+
+**任何源文件不得超过 700 行**，软上限 500。
+
+Meson 里挂一个行数检查，超限即构建失败。纯数据表（如字段表、信号名表）单独成文件，不受"一个文件一个职责"的苛刻解释约束，但需在文件头写明理由。
+
+### 3.5 构建变体
+
+| 变体 | 用途 |
+|---|---|
+| `glibc` 动态 | 默认开发与发行版 |
+| `musl` 静态 | 容器、initramfs、嵌入式 |
+| `glibc + libcap` | capabilities 支持 |
+
+可选子系统一律用构建选项（`-Dcapabilities=enabled`），不用配置头，保证不同构建目录之间不会串用陈旧对象。
+
+---
+
+## 4. 目录结构
+
+```
+helmsman/
+├── meson.build                 顶层：选项、全局参数、子目录
+├── include/helmsman/           对外头文件（模块契约）
+├── src/
+│   ├── main/                   入口、参数、PID 1 引导、主循环
+│   ├── core/                   基础设施：事件循环、容器、字符串、日志底层
+│   ├── env/                    环境变量块与替换
+│   ├── graph/                  依赖图、拓扑排序、环检测
+│   ├── service/                服务记录、状态机、监督、重启决策
+│   ├── unit/                   单元加载器（INI 解析、字段表、语义检查）
+│   ├── mount/                  fstab 导入、挂载单元、挂载探测
+│   ├── boot/                   早期启动阶段机
+│   ├── ipc/                    控制协议、通知协议
+│   ├── log/                    日志路由、console 状态行
+│   └── sys/                    内核接口：/proc、signalfd、cgroup、caps
+├── tools/                      helmsmanctl / -check / -monitor / -notify
+├── tests/
+│   ├── unit/                   纯函数与模块级
+│   ├── integration/            unshare -Urm 下的真 syscall 测试
+│   ├── qemu/                   真内核、真 PID 1
+│   └── longrun/                起停 churn、fd/RSS 趋势
+├── docs/                       本文档、协议、偏差清单
+└── man/
+```
+
+### 依赖方向（单向，允许调用下层）
+
+```
+tools ──► ipc(client) ──┐
+                        ├──► service ──► graph ──► unit ──► core
+main/daemon ─► ipc(srv) ┘        │                        ▲
+        │                        ├──► mount ──────────────┤
+        └──► boot ───────────────┴──► sys ────────────────┘
+                        env ◄── 所有层可用
+```
+
+`core` 不认识"服务"；`service` 不认识"协议"；`boot` 不依赖 `service`（早期启动时服务模型尚未初始化）。
+
+---
+
+## 5. unit 模型
+
+### 5.1 四种 kind
+
+| kind | 有进程 | 状态 | 说明 |
+|---|---|---|---|
+| `service` | 是 | stopped/starting/running/stopping | 实际的服务 |
+| `socket` | 否 | closed/listening/failed | 监听套接字，触发对应 service |
+| `timer` | 否 | disarmed/armed/triggered/failed | 时间触发对应 service |
+| `mount` | 否（走 syscall） | unmounted/mounting/mounted/failed | 含 `is_swap` 标记 |
+
+另有 **internal 服务**（`service` 的一个类型，无进程、只有状态），用来当屏障节点，例如 `local-fs`：所有本地挂载完成后它变为 started，其它服务 `waits-for` 它即可。
+
+### 5.2 字段表驱动
+
+所有字段定义在**一张表**里，解析、默认值、语义检查、`explain` 帮助四件事都读这张表。加字段只改一处。
+
+```c
+typedef struct {
+    const char *name;        /* "exec" */
+    unit_kind_t kinds;       /* 允许出现在哪些 kind */
+    field_type_t type;       /* string / list / bool / int / signal / path */
+    bool appendable;         /* 重复出现时追加还是覆盖 */
+    bool plus_assignable;    /* 是否允许 "key += value" */
+    const char *def;         /* 默认值 */
+    const char *summary;     /* 一行帮助 */
+} field_desc_t;
+```
+
+**语法对齐 systemd 的 INI 方言**，但要精确实现它的黏性细节：
+
+- 段可重复出现，出现即合并
+- 列表型键重复 = 追加；单值型 = 后者覆盖
+- `Key=` 空值 = 将该键重置为空（对列表型尤其重要）
+- 续行用行尾 `\`，续行前导空白丢弃
+- **注释只认行首的 `#` 和 `;`**，没有行尾注释（`exec=/bin/foo # x` 里 `# x` 是参数）
+- 引号是自成一派的：`"..."` 与 `'...'` 都可包裹带空格参数，但不做变量展开、不做管道
+- 支持最小集 `%` 说明符：`%n`（单元名）、`%i`（实例名）、`%%`
+- 行长度上限 4096，超限明确报"第 N 行过长"，不静默截断
+
+### 5.3 未知键
+
+**默认报错**，并给出"你是不是想写 `xxx`"（编辑距离）。`--lenient` 才降级为警告。
+
+---
+
+## 6. 状态机
+
+### 6.1 service 四态
+
+```
+SS_STOPPED ⇄ SS_STARTING → SS_STARTED ⇄ SS_STOPPING → SS_STOPPED
+```
+
+对外报五种状态：`failed` 不是第五个态，是"`stopped` 且停止原因属于失败类"的**派生结果**。
+
+```c
+typedef enum {
+    SRD_NORMAL, SRD_DEPRESTART,          /* 正常 */
+    SRD_DEPFAILED, SRD_FAILED,           /* 失败 */
+    SRD_EXECFAILED, SRD_TIMEDOUT,
+    SRD_TERMINATED, SRD_TERMINATED_FAILED
+} stopped_reason_t;
+
+static inline bool is_failure(stopped_reason_t r) {
+    return r == SRD_DEPFAILED || r == SRD_FAILED || r == SRD_EXECFAILED
+        || r == SRD_TIMEDOUT  || r == SRD_TERMINATED_FAILED;
+}
+```
+
+好处：转换矩阵只有 4×4，可穷举测试；`failed` 永远不需要"往哪儿转"。
+
+### 6.2 状态不能就地修改
+
+每一次状态变化都**入队**，每个循环迭代只处理一步。
+
+两个队列：`transition`（本服务的状态推进）与 `propagation`（依赖/被依赖的连锁反应）。
+
+理由：服务停止 → 依赖方启动 → 依赖方失败 → 又回到第一个服务，这条链必须按序走，否则会出现三个以上服务才暴露的重入 bug。
+
+### 6.3 其他 kind 的状态
+
+按 kind 各自定义，不塞进同一个枚举。对外报告时统一格式。
+
+---
+
+## 7. 依赖与调度
+
+| 关系 | 语义 |
+|---|---|
+| `depends-on` | 硬依赖：B 起不来则 A 起不来；B 停了则 A 停 |
+| `depends-ms` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A |
+| `waits-for` | 软依赖：A 等 B 尝试过（成功或失败），不因 B 失败而失败 |
+| `after` / `before` | 纯顺序，不建立依赖 |
+| `depends-on.d/` | 目录形式，把目录下所有单元声明为依赖 |
+
+- 拓扑排序**只认依赖边**，不认"激活边"（socket → service）。
+- 环检测在加载期做，含 `before`/`after` 边；报错要指出经过哪条边成环。
+- 依赖名非法（空、以 `.` 或 `@` 开头）直接拒绝。
+- 环用"正在加载的单元栈"检测，不做无限递归。
+
+---
+
+## 8. 激活
+
+四条路，一个出口。全部汇入 `trigger → 检查依赖 → 启动 → 等就绪 → 广播状态`。
+
+1. **Socket 激活**（被动）：监听 fd 可读 → 启动对应 service，fd 以 `$LISTEN_FDS` 形式传下去
+2. **Timer 激活**（被动）：单调时钟（不受系统时间修改影响）与真实时间两种
+3. **显式请求**（主动）：控制面 `activate <unit>`，可等待就绪也可立即返回
+4. **RT 信号**（最后手段）：`SIGRTMIN+1` → 启动 recovery；`+3` → poweroff；`+4` → reboot
+
+第 4 条是控制面不可用时的唯一入口，实现成本几乎为零（signalfd 已在）。
+
+**死锁防护**：显式请求激活带调用链标识，同一链条上出现环即拒绝，不挂起等超时。
+
+**D-Bus 预留**（不实现）：`trigger` 抽象里留第三种来源；字段表登记 `BusName=` / `Type=dbus` 标为未实现，解析器认、检查器明确报"当前版本未支持"，避免静默忽略。
+
+---
+
+## 9. 控制协议
+
+### 9.1 控制面（客户端 → 管理器）
+
+- 一条 Unix domain socket，一行一条文本命令，请求-应答
+- 首行版本握手，然后按双方都支持的最低版本对话
+- 命令：`start` / `stop` / `restart` / `status` / `list` / `load` / `unload` / `reload` / `enable` / `disable` / `mask` / `unmask` / `catlog` / `setenv` / `signal` / `shutdown` / `subscribe`
+- **异步**：每条命令带请求 id，立即回 `ACCEPTED <id>`，完成时回 `DONE <id> <result>` 或 `FAILED <id> <reason>`。加 `--wait` 时客户端等自己的 id，用户感受仍是同步
+- 可取消：`cancel <id>`；每个请求带超时，超时由管理器清理，不依赖客户端存活
+- 权限：socket 文件权限 + 可选 `group=`，不引 polkit
+
+**没有 job 对象。** 每个服务只有一个目标状态；重复请求只是再次设置同一个目标。已在运行时回"已在运行"，正在启动时回"正在启动"。
+
+### 9.2 通知面（服务 → 管理器）
+
+精确兼容 systemd 的环境变量约定，零库依赖：
+
+- `$NOTIFY_SOCKET` + `READY=1` / `STATUS=` / `RELOADING=1` / `STOPPING=1` / `MAINPID=` / `WATCHDOG=1` / `ERRNO=`
+- `$WATCHDOG_USEC` / `$WATCHDOG_PID`
+- `$LISTEN_FDS` / `$LISTEN_PID` / `$LISTEN_FDNAMES`
+- `$INVOCATION_ID` / `$JOURNAL_STREAM`
+- `RuntimeDirectory=` / `StateDirectory=` / `LogsDirectory=` / `CacheDirectory=` 对应的环境变量（只是建目录 + 告知路径，与隔离无关）
+
+`sd_booted()` 依赖的 `/run/systemd/system` **默认不创建**，提供显式开关。
+
+### 9.3 事件订阅
+
+一条连接订阅，一条连接下令。订阅可指定单元名或"全部失败事件"，管理器在状态变化时推送。这是 dinit monitor 的泛化。
+
+---
+
+## 10. 进程监督
+
+- `Type=` 支持：`simple` / `exec` / `oneshot` / `notify` / `forking`（`dbus` 预留）
+- 就绪判定三种语义必须分清：管道关闭但无字节、管道有字节、环境变量持 fd 号——三条路径的失败处理各不相同
+- `SIGCHLD` 走 signalfd，**先派发信号再派发 fd 事件**；readiness EOF 分支在报失败前主动 `waitid(WNOHANG)` 收尸，否则事件里带不出退出状态
+- 重启限流是两个独立旋钮：重启间隔、以及"窗口内重启次数超限"
+- 默认值必须让文档行为成立：`failure-conditions` 默认包含"进程非零退出"，否则 `restart=on-failure` 静默失效
+- 停止：`SIGTERM` → 等 `stop-timeout` → `SIGKILL`；用户级 `cgroup.kill` 优先，一次杀干净
+- 子进程 fd 卫生：除 0/1/2 与显式传入的 fd 外全部关闭或 `CLOEXEC`
+
+---
+
+## 11. 早期启动
+
+只在 PID 1 模式下执行；`--supervise` 跳过；`--early-boot` 可在普通进程中强制走一遍用于测试。
+
+### 11.1 四步式阶段机
+
+每个阶段四步：**precheck → execute → verify → record**。结果是 `COMPLETE` / `SKIP` / `FATAL`。
+
+进度写 `/run/helmsman/boot-stage`（每行一个已完成的阶段 id），re-exec 时据此续跑。
+
+阶段表是数据，不是 switch：
+
+```c
+static const boot_stage_t stages[] = {
+    { '0', "console",  s0_pre, s0_exec, s0_verify, /*skip_in_container=*/false },
+    ...
+};
+```
+
+### 11.2 阶段
+
+| 阶段 | precheck | execute | verify |
+|---|---|---|---|
+| S0 console | `/dev/console` 可开 | 打开并 dup2 到 0/1/2 | `isatty(1)` |
+| S1 proc | `/proc` 不是 procfs | `mount proc` | 读 `/proc/self/stat` 成功 |
+| S2 sys | `/sys` 不是 sysfs | `mount sysfs` | `/sys/kernel` 存在 |
+| S3 dev | `/dev/null` 不可开 | `mount devtmpfs` | `open("/dev/null")` 成功 |
+| S3b devpts | `/dev/pts/ptmx` 不存在 | `mount devpts mode=0620,gid=5` | `ptmx` 存在 |
+| S3c shm | `/dev/shm` 不是 tmpfs | `mount tmpfs mode=1777` | `stat` 为目录 |
+| S4 run | `/run` 不是 tmpfs | `mount tmpfs mode=0755`；建 `/run/lock`(01777) | 两目录存在 |
+| S5 root-ro | root 非只读 | remount ro | `statvfs` 报只读 |
+| S5.1 fsck | root 是块设备且 fstab passno≠0 且 `fsck.<type>` 存在 | fork+exec fsck | 退出码 0 或 1 |
+| S5.2 root-rw | root 非可写 | remount rw | `statvfs` 报可写 |
+| S5.3 cgroup | `/sys/fs/cgroup` 未挂 | `mount cgroup2` | `cgroup.controllers` 可读 |
+| S5.5 fstab | `/etc/fstab` 可读 | 按挂载点深度排序后逐条 mount | 每条 `statvfs` 类型匹配 |
+| S6 machine-id | `/etc/machine-id` 不可读 | 读取；没有则生成 32 位十六进制写 `/run/machine-id` | 长度与字符集 |
+| S7 seed | — | 从 `/dev/urandom` 取 32 字节写 `/run/helmsman/random-seed`(0600) | 写入字节数 |
+| S8 hostname | — | 有 `/etc/hostname` 才 `sethostname` | 读回比较 |
+| S9 services | 单元目录可读 | 交棒 manager，启动 `boot` | manager 报完成/失败 |
+
+`/dev/shm` 与 `/sys/fs/cgroup` 是相对最小 init 的两处增补：没有前者 `shm_open` 全废，没有后者 cgroup 归位没有落点。
+
+挂载一律用 `mount(2)`，不用 `fsopen`/`fsmount` 新 API（需要内核 5.2+、代码翻倍、错误语义不统一）。要换只换 `boot/sys.c`。
+
+### 11.3 失败与恢复
+
+```
+阶段 FATAL
+  → /run/helmsman/boot-failure.log（阶段 id、errno、一行原因）
+  → console 输出一行（形状对齐 dinit 的加载失败文案）
+  → 不启动 boot，等价于"boot 服务加载失败"
+  → --auto-recovery ? 启动 recovery 服务 : 显示 console 菜单并等待
+  → 绝不 exit，绝不循环重启
+```
+
+**recovery 不是一种模式**，是"同一个启动动作换了目标"：
+
+- 一个名字叫 `recovery` 的普通服务，可以有依赖、重启策略、日志
+- 四个入口一个出口：`--auto-recovery`、console `e` 键、控制面 `start recovery`、`SIGRTMIN+1`
+- 防循环三道闸：已在 recovery 中不再进入；recovery 失败只报错不重试；boot 重跑必须有人明确下令
+- `recovery` 服务不存在或起不来时：报一行错，回到 console 菜单，**进程不退出**
+- console 菜单在事件循环里以 fd watcher 实现，**不得阻塞读**，否则控制面一起失联
+- `s` 键走 `boot/exec.c` 直接执行 `/bin/sulogin`（失败退回 `/bin/sh`），**不经过单元加载器**——加载器本身可能就是坏的
+
+`status` 的 `maintenance` / `degraded` / `running` 是**算出来的**，不是存下来的。
+
+### 11.4 关机的挂载处理
+
+发 `SIGTERM` 给所有服务**之前**先 `sync()`。逆序 umount 失败即跳过，不作为关机失败条件。
+
+---
+
+## 12. 容器与裸机
+
+### 12.1 判定链（顺序不可调）
+
+| 顺序 | 探测点 | 结论 |
+|---|---|---|
+| 1 | `/run/host/container-manager` | 按名字翻译 |
+| 2 | 自己是 PID 1 时读 `$container` | **空值 = 明确不是容器**（权威），未设置 = 继续 |
+| 3 | `/run/helmsman/container` | 按名字 |
+| 4 | `/proc/1/environ` 里的 `container=` | 按名字（需 CAP_SYS_PTRACE，失败忽略） |
+| 5 | `/run/.containerenv` → Podman；`/.dockerenv` → Docker | 必须放在最后，否则误判 |
+| 6 | pid namespace inode == `0xEFFFFFFC` | container-other |
+| 7 | 都不匹配 | 裸机 |
+
+结果缓存，PID 1 里会被调用多次。
+
+### 12.2 容器里的差异
+
+统一规则：**检测到容器就跳过所有只对宿主机有意义的事**。
+
+- 已挂载的文件系统变成 no-op（S1–S5.3 的 precheck 自然成立）
+- 跳过 root 重挂载、root fsck、hostname 设置
+- **绝不 `reboot()` / `poweroff()`**：停掉所有服务后退出，由容器运行时决定后续
+- 不写 utmp（无真 tty）
+- 接受容器管理器传入的 `$LISTEN_FDS`，实现容器级 socket 激活
+
+### 12.3 PID 1 判定
+
+三个独立判断，不可合并：
+
+- `getpid() == 1` → 自己是 PID 1
+- `running_in_chroot()` → `/proc/1/root` 与 `/` 的 inode 不同
+- `in_initrd()` → 存在 `/etc/initrd-release`
+
+"裸机系统管理器" = `pid==1 && !in_container`，两个条件分别求值。
+
+---
+
+## 13. cgroup 与 capabilities
+
+**原则：只做授权与归档，不做限制与隔离。**
+
+- `capabilities=`：给子进程加 POSIX file capabilities（`cap_iab_set_proc`）。解析按 libcap 文本语法，逗号是分隔符。可选构建（`-Dcapabilities=enabled`）
+- `run-in-cgroup=`：把进程放进指定 cgroup，用于归位与收尸。`cgroup.kill` 支持与否用"文件是否存在"探测，不比内核版本号
+- 检测：`/sys/fs/cgroup/cgroup.controllers` 存在 → unified；`/proc/self/cgroup` 列了控制器但对应层级未实际挂载 → 忽略该行（用 `statfs` 判断，不解析 `mountinfo`）
+- 探测只在 daemon 启动时做一次并缓存
+
+---
+
+## 14. 日志
+
+- 文本为主，一行一条，结构固定：时间戳、级别、来源、正文
+- **console 状态行**（`[  OK  ] svc`）与主日志句子（`service svc started.`）是两条不同的输出路径，不可混用；同一事件在主日志里只能出现一次
+- 状态行不带 `helmsman: ` 前缀（该前缀只用于主日志）
+- 日志输出格式**是对外接口**：一旦有人 grep 它，就冻结了。版本号写进控制协议，新增字段只能追加
+- 每个服务的日志落到 `log-type=` 指定的位置；默认不捕获（`none`），写了 `logfile` 才落文件，默认权限 0600
+- 服务日志通过 `$JOURNAL_STREAM` / `$INVOCATION_ID` 打标签
+
+---
+
+## 15. 语义检查 / 纠错 / 帮助
+
+三件事共用**同一份字段表**与**同一个解析器**，不允许各写一套。
+
+- **`helmsman-check`**：语法 + 语义。依赖不存在、成环、配置自相矛盾（`restart=always` + `oneshot`）、命令路径不可执行、行尾注释误用，一次全报。支持 `--online` 通过控制面用 daemon 的环境做变量替换（离线时明确警告"环境可能不同"）
+- **纠错**：默认只建议；`--fix` 才落盘，且改前留备份。能自动修的（键名拼写）直接给替换，不能的给方向（"这里应写绝对路径"）
+- **`helmsman explain <key>`**：直接读字段表，输出取值域与含义。写错时也能查"我该写什么"
+
+诊断输出走 stderr，`No problems found.` 之类的结论走 stdout——`1>/dev/null` 和 `2>/dev/null` 的调用方看到的东西必须是它们预期的。
+
+---
+
+## 16. 测试
+
+四层，各管各的：
+
+| 层 | 手段 | 频率 | 抓什么 |
+|---|---|---|---|
+| 单元 | 纯函数 + 打桩 | 每次提交 | 状态机转移、解析器、转义、字段表一致性 |
+| 集成 | `unshare -Urm`，真 syscall | 每次提交 | 早期启动各阶段、挂载 verify、recovery 路径 |
+| QEMU | 真内核、真 PID 1、`rdinit=` | 合并前 | 真 `reboot()`、utmp、console 抢占、fd 卫生 |
+| 长跑 | 500 次起停、数百次自动重启 | 每日 | fd 增长、RSS 趋势、cgroup 残留 |
+
+**差分优先于断言**：有参考实现时，两个二进制同输入、归一化 pid/时间戳/ANSI 后逐字节 diff。没有参考实现时，把第一次人工确认过的输出冻结成 golden data——价值在于"diff 一直是无聊的"。
+
+**长跑判据是趋势不是单点**：起止各采一次 fd 数与 `VmRSS`，fd 增长 ≤2、RSS 增长 ≤4 MB 视为通过。
+
+每个修过的 bug 都要变成用例，用例名写症状，不写编号。
+
+---
+
+## 17. 里程碑
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| M0 | 骨架：Meson、兼容层、事件循环、日志、空 main | 双 libc 构建零警告；事件循环单测 |
+| M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 |
+| M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 |
+| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 |
+| M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |
+| M5 | socket / timer / mount 单元 | 三类激活用例 |
+| M6 | 容器模式 + cgroup + capabilities | 容器判定链、`cgroup.kill` |
+| M7 | QEMU 真 PID 1 与长跑 | 关机、utmp、console、fd 趋势 |
+
+---
+
+## 18. 文件预算
+
+| 目录 | 文件 | 预估行数 |
+|---|---|---|
+| `core/` | `loop.c` | ~760（拆为 `loop.c` + `loop-timer.c` 后各 <400） |
+| | `compat.h` / `dynarray.h` / `string.c` / `llist.h` | 各 <200 |
+| `boot/` | `stage.c` / `stages.c` / `sys.c` / `exec.c` / `fstab.c` | 790 合计 |
+| `mount/` | `fstab.c` / `name.c` / `option.c` / `unit.c` / `probe.c` | 1170 合计 |
+| `unit/` | `ini.c` / `fields.c` / `load.c` / `validate.c` | 合计 <1600 |
+| `service/` | `record.c` / `state.c` / `proc.c` / `restart.c` | 合计 <1800 |
+| `ipc/` | `server.c` / `client.c` / `notify.c` / `listen_fds.c` | 合计 <1200 |
+| `daemon/` | `main.c` / `recovery.c` / `console.c` / `shutdown.c` | 合计 <1400 |
+
+单文件上限 700，超了就拆——**拆分在写的时候做，不是写完再拆**。
+
+---
+
+## 19. 与参考实现的关系
+
+本项目的行为规格参考两处：
+
+- **dinit**：状态机语义、依赖调度、控制协议形态、recovery 行为
+- **systemd**：单元文件方言、socket/timer 激活模型、环境变量协议、容器与 cgroup 探测方法
+
+工程实现参考两处自有仓库：
+
+- `dinit-c23`：事件循环、C18 兼容层、容器、测试框架（含 QEMU 差分）
+- `faro`：早期启动阶段机、fstab 导入、挂载单元
+
+**故意与参考实现不一致的地方**，逐条记在 `docs/deviations.md`：原行为 / 我们的行为 / 原因 / 对应测试名。这类差异在差分测试里显式标注为预期差异，否则每天都会红一片，久了就没人看了。
