@@ -312,6 +312,28 @@ static inline bool is_failure(stopped_reason_t r) {
 
 一条连接订阅，一条连接下令。订阅可指定单元名或"全部失败事件"，管理器在状态变化时推送。这是 dinit monitor 的泛化。
 
+### 9.4 服务的环境变量（学 dinit，不学 systemd）
+
+**基线：服务继承管理器的环境，不重置。** 管理器自己的环境由谁启动它决定，我们不设默认 `PATH`、不注入 `LANG`、不剔除任何变量。
+
+systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`，其余靠 `PassEnvironment=` 逐个放行。这条路我们不走——它让"我在 shell 里能跑，配成服务就跑不了"变成常态。
+
+构造顺序**不可调换**：
+
+```
+1. 管理器的环境（原样继承）
+2. ExportPasswdVars 打开时：注入 USER / LOGNAME / HOME / SHELL / UID / GID
+3. HELMSMAN_SERVICE=<单元名>
+4. env-file= 指定的文件，逐行覆盖（同名变量以后者为准）
+5. 单元文件里的 environment= 键（若有），最后覆盖
+```
+
+第 2 步必须早于第 4 步：`env-file` 里写 `SHELL=/bin/zsh` 就是要生效，不能被 passwd 派生的值盖掉。顺序反了会表现成"配了不生效"，且极难查。
+
+- `PATH` 不做任何处理。要改就在 `env-file` 或 `environment=` 里改，显式写。
+- 变量替换（`$VAR` / `${VAR:-x}`）用的是**该服务自己的环境**（含 `env-file` 层叠）。
+- `helmsman-check` 离线检查用的是 **daemon 的环境**，与 daemon 实际行为可能不同，必须打一次警告；`--online` 时用控制面拿到的远端环境，不打警告。
+
 ---
 
 ## 10. 进程监督
@@ -420,9 +442,30 @@ static const boot_stage_t stages[] = {
 
 - 已挂载的文件系统变成 no-op（S1–S5.3 的 precheck 自然成立）
 - 跳过 root 重挂载、root fsck、hostname 设置
-- **绝不 `reboot()` / `poweroff()`**：停掉所有服务后退出，由容器运行时决定后续
 - 不写 utmp（无真 tty）
 - 接受容器管理器传入的 `$LISTEN_FDS`，实现容器级 socket 激活
+
+### 12.2.1 关机与重启：容器里收敛成 exit
+
+**关机目标是三种，不是一个**：
+
+| 目标 | 裸机 | 容器 |
+|---|---|---|
+| `poweroff` | `reboot(RB_POWER_OFF)` | **退化为 exit** |
+| `reboot` | `reboot(RB_AUTOBOOT)` | **退化为 exit** |
+| `halt` | `reboot(RB_HALT_SYSTEM)` | 退化为 exit |
+
+容器里**绝不调用 `reboot(2)`**：要么 `EPERM`（多数运行时剥掉了 `CAP_SYS_BOOT`），要么语义不可控（PID namespace 里的 `init` 调用 `reboot` 会让内核杀掉整个命名空间）。
+
+正确做法与 systemd 一致：**PID 1 正常收尾后 `_exit(exit_code)`**，把结果作为退出码交还给容器运行时。
+
+- 正常关机/重启请求 → 退出码 `0`
+- 因故障退出 → 退出码 `1`
+- 退出前必须：停完所有服务、`sync()`、往 console 打一行 `Exiting container.`
+
+systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a container, let's prefer exiting, after all we can propagate an exit code to the container manager"*，并且它有独立的 `MANAGER_EXIT` 目标，容器里走 `exit(retval)`、裸机才 fallthrough 到 `RB_POWER_OFF`。我们照这个分层，但**不引入 objective 这个对象**——用 `shutdown_target` 三个值 + 一个 `in_container` 判断即可。
+
+另外：`SIGRTMIN+24` = `exit`（只对用户实例有效，PID 1 忽略）。这条与 systemd 对齐，让"退出"也能走信号通道。
 
 ### 12.3 PID 1 判定
 
