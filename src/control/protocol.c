@@ -374,26 +374,24 @@ size_t hs_ctl_escape(char *out, size_t cap, const char *in, size_t n)
     out[0] = '\0';
     for (i = 0; i < n; i++) {
         unsigned char c = (unsigned char)in[i];
-        char piece[5];
+        /* Every byte of `piece` is written before it is copied: the analyzer
+         * cannot see that plen bounds the read, and a partial struct copied
+         * out would be exactly the kind of leak worth ruling out by shape. */
+        char piece[4] = { '\\', '\\', '\\', '\\' };
         size_t plen;
 
         if (c == '\\') {
-            piece[0] = '\\';
-            piece[1] = '\\';
             plen = 2;
         } else if (c == '\n') {
-            piece[0] = '\\';
             piece[1] = 'n';
             plen = 2;
         } else if (c == '\r') {
-            piece[0] = '\\';
             piece[1] = 'r';
             plen = 2;
         } else if (c >= 0x20 && c < 0x7f) {
             piece[0] = (char)c;
             plen = 1;
         } else {
-            piece[0] = '\\';
             piece[1] = 'x';
             piece[2] = hex[c >> 4];
             piece[3] = hex[c & 0xf];
