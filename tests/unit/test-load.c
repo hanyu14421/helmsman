@@ -254,6 +254,19 @@ static void test_log_file_required(void)
     hs_service_config_free(&cfg);
 }
 
+static void test_quotes_are_refused(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=simple\nExecStart=\"/bin/echo hi\"\n"),
+              -EINVAL);
+    HS_CHECK(diags.errors >= 1);
+    hs_service_config_free(&cfg);
+}
+
 static void test_syntax_error_reports_line(void)
 {
     struct hs_service_config cfg;
@@ -309,6 +322,7 @@ int main(int argc, char **argv)
         { "log-file", test_log_file_required },
         { "syntax-error-line", test_syntax_error_reports_line },
         { "diag-cap", test_diag_cap_does_not_change_verdict },
+        { "quotes-refused", test_quotes_are_refused },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

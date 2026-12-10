@@ -1,0 +1,223 @@
+/*
+ * The transition table. Every cell is either a transition, a documented no-op
+ * or an error; test-state.c walks all 4 x 9 cells against this file's
+ * behaviour, so a change here that nobody intended fails the build.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/service.h"
+
+#include <errno.h>
+#include <string.h>
+
+void hs_svc_runtime_init(struct hs_svc_runtime *rt)
+{
+    memset(rt, 0, sizeof(*rt));
+    rt->state = HS_SVC_STOPPED;
+    rt->reason = HS_STOP_UNKNOWN;
+    rt->last.exit_code = -1;
+}
+
+const char *hs_state_name(enum hs_svc_state state)
+{
+    switch (state) {
+    case HS_SVC_STOPPED:
+        return "stopped";
+    case HS_SVC_STARTING:
+        return "starting";
+    case HS_SVC_STARTED:
+        return "started";
+    case HS_SVC_STOPPING:
+        return "stopping";
+    }
+    return "?";
+}
+
+const char *hs_stop_reason_name(enum hs_stop_reason reason)
+{
+    switch (reason) {
+    case HS_STOP_NORMAL:
+        return "normal";
+    case HS_STOP_DEPFAILED:
+        return "dependency-failed";
+    case HS_STOP_TERMSIGNAL:
+        return "terminated-by-signal";
+    case HS_STOP_TERMREQUEST:
+        return "stop-requested";
+    case HS_STOP_EXECFAILED:
+        return "exec-failed";
+    case HS_STOP_TIMEDOUT:
+        return "timed-out";
+    case HS_STOP_SIGNALED:
+        return "exited-nonzero";
+    case HS_STOP_UNKNOWN:
+        return "unknown";
+    }
+    return "?";
+}
+
+static enum hs_stop_reason reason_from_status(const struct hs_svc_status *status)
+{
+    if (!status)
+        return HS_STOP_UNKNOWN;
+    if (status->term_signal != 0)
+        return HS_STOP_TERMSIGNAL;
+    if (status->exit_code == 0)
+        return HS_STOP_NORMAL;
+    return HS_STOP_SIGNALED;
+}
+
+static void enter_stopped(struct hs_svc_runtime *rt, enum hs_stop_reason reason,
+                          const struct hs_svc_status *status)
+{
+    rt->state = HS_SVC_STOPPED;
+    rt->reason = reason;
+    rt->stop_escalated = false;
+    if (status)
+        rt->last = *status;
+    else {
+        rt->last.exit_code = -1;
+        rt->last.term_signal = 0;
+    }
+}
+
+int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
+                   const struct hs_svc_status *status)
+{
+    switch (rt->state) {
+    case HS_SVC_STOPPED:
+        switch (ev) {
+        case HS_EV_START:
+            rt->state = HS_SVC_STARTING;
+            rt->stop_escalated = false;
+            rt->last.exit_code = -1;
+            rt->last.term_signal = 0;
+            return 0;
+        case HS_EV_STOP:
+            return 0; /* stopping what is already stopped is not an error */
+        case HS_EV_STARTED:
+        case HS_EV_START_FAILED:
+        case HS_EV_EXIT:
+        case HS_EV_STOPPED:
+        case HS_EV_START_TIMEOUT:
+        case HS_EV_STOP_TIMEOUT:
+        case HS_EV_DEP_FAILED:
+            return -EPERM;
+        }
+        return -EPERM;
+
+    case HS_SVC_STARTING:
+        switch (ev) {
+        case HS_EV_STARTED:
+            rt->state = HS_SVC_STARTED;
+            return 0;
+        case HS_EV_START_FAILED:
+            enter_stopped(rt, HS_STOP_EXECFAILED, NULL);
+            return 0;
+        case HS_EV_START_TIMEOUT:
+            enter_stopped(rt, HS_STOP_TIMEDOUT, NULL);
+            return 0;
+        case HS_EV_EXIT:
+            enter_stopped(rt, reason_from_status(status), status);
+            return 0;
+        case HS_EV_STOP:
+            rt->state = HS_SVC_STOPPING;
+            return 0;
+        case HS_EV_DEP_FAILED:
+            enter_stopped(rt, HS_STOP_DEPFAILED, NULL);
+            return 0;
+        case HS_EV_STOPPED:
+            enter_stopped(rt, HS_STOP_TERMREQUEST, status);
+            return 0;
+        case HS_EV_START:
+        case HS_EV_STOP_TIMEOUT:
+            return -EPERM;
+        }
+        return -EPERM;
+
+    case HS_SVC_STARTED:
+        switch (ev) {
+        case HS_EV_EXIT:
+            enter_stopped(rt, reason_from_status(status), status);
+            return 0;
+        case HS_EV_STOP:
+            rt->state = HS_SVC_STOPPING;
+            return 0;
+        case HS_EV_DEP_FAILED:
+            rt->state = HS_SVC_STOPPING;
+            return 0;
+        case HS_EV_START:
+        case HS_EV_STARTED:
+        case HS_EV_START_FAILED:
+        case HS_EV_STOPPED:
+        case HS_EV_START_TIMEOUT:
+        case HS_EV_STOP_TIMEOUT:
+            return -EPERM;
+        }
+        return -EPERM;
+
+    case HS_SVC_STOPPING:
+        switch (ev) {
+        case HS_EV_STOPPED:
+            enter_stopped(rt, rt->stop_escalated ? HS_STOP_TIMEDOUT
+                                                 : HS_STOP_TERMREQUEST,
+                          status);
+            return 0;
+        case HS_EV_EXIT:
+            /* It died on its own while we were stopping it: same reason it
+             * would have had otherwise, plus the stop request is satisfied. */
+            enter_stopped(rt, reason_from_status(status), status);
+            return 0;
+        case HS_EV_STOP_TIMEOUT:
+            rt->stop_escalated = true; /* SIGKILL goes out; still stopping */
+            return 0;
+        case HS_EV_STOP:
+            return 0; /* already stopping */
+        case HS_EV_START:
+            return -EBUSY; /* the caller queues this; we cannot start mid-stop */
+        case HS_EV_STARTED:
+        case HS_EV_START_FAILED:
+        case HS_EV_START_TIMEOUT:
+        case HS_EV_DEP_FAILED:
+            return -EPERM;
+        }
+        return -EPERM;
+    }
+    return -EPERM;
+}
+
+bool hs_state_is_failed(const struct hs_svc_runtime *rt)
+{
+    if (rt->state != HS_SVC_STOPPED)
+        return false;
+    switch (rt->reason) {
+    case HS_STOP_DEPFAILED:
+    case HS_STOP_EXECFAILED:
+    case HS_STOP_TIMEDOUT:
+    case HS_STOP_SIGNALED:
+    case HS_STOP_TERMSIGNAL:
+        return true;
+    case HS_STOP_NORMAL:
+    case HS_STOP_TERMREQUEST:
+    case HS_STOP_UNKNOWN:
+        return false;
+    }
+    return false;
+}
+
+enum hs_restart_action hs_state_restart_decision(const struct hs_svc_runtime *rt,
+                                                 const struct hs_service_config *cfg)
+{
+    bool failed;
+
+    if (rt->state != HS_SVC_STOPPED)
+        return HS_RESTART_NONE;
+    failed = hs_state_is_failed(rt);
+
+    if (cfg->restart == HS_RESTART_NO)
+        return HS_RESTART_NONE;
+    if (cfg->restart == HS_RESTART_ON_FAILURE && !failed)
+        return HS_RESTART_NONE;
+    if (cfg->restart_limit >= 0 && rt->restarts >= (unsigned)cfg->restart_limit)
+        return HS_RESTART_GIVE_UP;
+    return HS_RESTART_NOW;
+}

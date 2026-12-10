@@ -17,9 +17,14 @@ test_sources = files(
   'unit/test-ini.c',
   'unit/test-load.c',
   'unit/test-str.c',
+  'unit/test-state.c',
+  'unit/test-proc.c',
+  'unit/test-file.c',
+  'unit/test-supervise.c',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
   'fuzz/fuzz-ini.c',
+  'helpers/ignore-term.c',
 )
 
 line_limit_tests = custom_target('line-limit-tests',
@@ -50,6 +55,17 @@ test('check',
   find_program('integration/check.sh'),
   args: [helmsman_check.full_path(), meson.current_source_dir() / 'fixtures'],
   timeout: 30,
+  suite: 'integration')
+
+ignore_term_helper = executable('ignore-term',
+  'helpers/ignore-term.c',
+  line_limit_tests,
+  include_directories: [inc, tests_inc])
+
+test('supervise',
+  find_program('integration/supervise.sh'),
+  args: [helmsman.full_path(), ignore_term_helper.full_path()],
+  timeout: 120,
   suite: 'integration')
 
 test('signal-shutdown',

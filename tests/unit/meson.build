@@ -11,6 +11,10 @@ unit_tests = {
   'ini': {'src': files('test-ini.c')},
   'load': {'src': files('test-load.c')},
   'str': {'src': files('test-str.c')},
+  'state': {'src': files('test-state.c')},
+  'proc': {'src': files('test-proc.c')},
+  'file': {'src': files('test-file.c')},
+  'supervise': {'src': files('test-supervise.c')},
 }
 
 foreach name, spec : unit_tests

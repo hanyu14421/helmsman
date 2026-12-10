@@ -3,9 +3,10 @@
 A PID 1 service manager in C. Single-threaded, no locks, no sandbox, no binary
 log format.
 
-Status: **M1 in progress** — build skeleton, C23/C18 compatibility layer, event
-loop, logging, and the unit loader with its checker. Process supervision and
-early boot come next.
+Status: **M1 done** — build skeleton, compatibility layer, event loop, logging,
+unit loader with its checker, four-state state machine, and process supervision
+(fork/exec, reaping, TERM→KILL escalation, restart policy). Dependency graph
+and multi-service scheduling are M2.
 
 ## Build
 
@@ -34,11 +35,13 @@ include/helmsman/   public headers: the module contracts
 src/core/           event loop, clock
 src/log/            logging, console
 src/unit/           unit files: INI reader, field table, loader, diagnostics
+src/service/        state machine, process spawning, supervisor
 src/util/           small wrappers (strings, strerror)
 src/main/           entry point, PID 1 bootstrap
 tools/              helmsman-check, build-time line-limit checker
 tests/unit/         pure functions and modules
 tests/integration/  real processes, real signals
+tests/helpers/      small programs the tests need (e.g. one that ignores SIGTERM)
 ```
 
 Any source file over 700 lines fails the build.
@@ -52,6 +55,16 @@ Any source file over 700 lines fails the build.
 ```
 
 Send `SIGTERM` to exit cleanly.
+
+Supervise a single unit (development mode; the real manager arrives with the
+dependency graph in M2):
+
+```sh
+./build/src/helmsman --allow-non-pid1 --unit=/etc/helmsman/sshd.service
+```
+
+The process exits when the unit is done, and its exit status is nonzero when
+the unit ended failed.
 
 ## Checking unit files
 

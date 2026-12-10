@@ -322,6 +322,14 @@ static void check_required(const struct hs_service_config *cfg,
                     "ExecStart must be an absolute path",
                     "there is no shell and no PATH search");
     }
+    if (cfg->exec_start && strchr(cfg->exec_start, '"') != NULL) {
+        /* Splitting is on whitespace and does not understand quotes. Accepting
+         * this would hand the program literal quote characters as arguments --
+         * a wrong start is worse than a refused one. */
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "quotes in ExecStart are not supported",
+                    "arguments are split on whitespace; there is no shell");
+    }
     if (cfg->log_type == HS_LOG_FILE && !cfg->log_file) {
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
                     "StandardOutput=file requires LogFile", NULL);

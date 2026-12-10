@@ -1,0 +1,422 @@
+#include "helmsman/compat.h"
+#include "helmsman/clock.h"
+#include "helmsman/log.h"
+#include "helmsman/loop.h"
+#include "helmsman/proc.h"
+#include "helmsman/service.h"
+#include "helmsman/supervise.h"
+#include "helmsman/unit.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/signalfd.h>
+#include <sys/wait.h>
+
+#define HS_STOP_KILL_WAIT_MS 5000u
+
+struct hs_supervisor {
+    struct hs_loop *loop;
+    struct hs_service *services[HS_SUPERVISOR_MAX_SERVICES];
+    size_t count;
+    int signal_fd;
+    bool shutting_down;
+    bool quit_when_idle;
+};
+
+static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user);
+
+int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out)
+{
+    struct hs_supervisor *sup;
+    struct signalfd_siginfo info;
+    sigset_t mask;
+    ssize_t got;
+    int rc;
+
+    if (!loop || !out)
+        return -EINVAL;
+    sup = calloc(1, sizeof(*sup));
+    if (!sup)
+        return -ENOMEM;
+    sup->loop = loop;
+    sup->signal_fd = -1;
+
+    (void)sigemptyset(&mask);
+    (void)sigaddset(&mask, SIGCHLD);
+    if (sigprocmask(SIG_BLOCK, &mask, NULL) != 0) {
+        rc = -errno;
+        free(sup);
+        return rc;
+    }
+    sup->signal_fd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sup->signal_fd < 0) {
+        rc = -errno;
+        free(sup);
+        return rc;
+    }
+    /* Drain anything pending before the source is installed, so the first
+     * loop iteration does not report a death that happened before we looked. */
+    while ((got = read(sup->signal_fd, &info, sizeof(info))) ==
+           (ssize_t)sizeof(info))
+        continue;
+    rc = hs_loop_add_fd(loop, sup->signal_fd, HS_EV_IN, on_reap, sup, NULL);
+    if (rc < 0) {
+        (void)close(sup->signal_fd);
+        free(sup);
+        return rc;
+    }
+    *out = sup;
+    return 0;
+}
+
+void hs_service_destroy(struct hs_service *svc)
+{
+    if (!svc)
+        return;
+    if (svc->deadline) {
+        hs_loop_timer_del(svc->deadline);
+        svc->deadline = NULL;
+    }
+    if (svc->restart_timer) {
+        hs_loop_timer_del(svc->restart_timer);
+        svc->restart_timer = NULL;
+    }
+    hs_service_config_free(&svc->cfg);
+    free(svc);
+}
+
+void hs_supervisor_free(struct hs_supervisor *sup)
+{
+    size_t i;
+
+    if (!sup)
+        return;
+    for (i = 0; i < sup->count; i++)
+        hs_service_destroy(sup->services[i]);
+    if (sup->signal_fd >= 0)
+        (void)close(sup->signal_fd);
+    free(sup);
+}
+
+struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name)
+{
+    struct hs_service *svc;
+
+    if (!sup || !name || strlen(name) >= HS_SERVICE_NAME_MAX) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (sup->count >= HS_SUPERVISOR_MAX_SERVICES) {
+        errno = ENOSPC;
+        return NULL;
+    }
+    svc = calloc(1, sizeof(*svc));
+    if (!svc)
+        return NULL;
+    (void)snprintf(svc->name, sizeof(svc->name), "%s", name);
+    hs_service_config_init(&svc->cfg);
+    hs_svc_runtime_init(&svc->rt);
+    svc->pid = -1;
+    svc->sup = sup;
+    sup->services[sup->count++] = svc;
+    return svc;
+}
+
+static void arm_deadline(struct hs_service *svc, uint64_t delay_ms,
+                         hs_loop_timer_handler handler)
+{
+    uint64_t deadline = hs_clock_monotonic_msec() + delay_ms;
+
+    if (svc->deadline) {
+        (void)hs_loop_timer_rearm(svc->deadline, deadline);
+        return;
+    }
+    if (hs_loop_timer_add(svc->sup->loop, deadline, handler, svc,
+                          &svc->deadline) != 0)
+        svc->deadline = NULL;
+}
+
+static void disarm_deadline(struct hs_service *svc)
+{
+    if (!svc->deadline)
+        return;
+    hs_loop_timer_del(svc->deadline);
+    svc->deadline = NULL;
+}
+
+static void disarm_restart(struct hs_service *svc)
+{
+    if (!svc->restart_timer)
+        return;
+    hs_loop_timer_del(svc->restart_timer);
+    svc->restart_timer = NULL;
+}
+
+static void maybe_quit(struct hs_supervisor *sup)
+{
+    if (sup->quit_when_idle && hs_supervisor_idle(sup))
+        hs_loop_quit(sup->loop);
+}
+
+bool hs_supervisor_idle(const struct hs_supervisor *sup)
+{
+    size_t i;
+
+    if (!sup)
+        return true;
+    for (i = 0; i < sup->count; i++) {
+        const struct hs_service *svc = sup->services[i];
+
+        if (svc->pid >= 0 || svc->restart_timer != NULL ||
+            svc->rt.state != HS_SVC_STOPPED)
+            return false;
+    }
+    return true;
+}
+
+void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
+{
+    if (!sup)
+        return;
+    sup->quit_when_idle = on;
+    maybe_quit(sup);
+}
+
+static void report_state(const struct hs_service *svc)
+{
+    if (svc->rt.state == HS_SVC_STOPPED)
+        hs_log(HS_LOG_NOTICE, "service %s: stopped (%s), exit %d, signal %d",
+               svc->name, hs_stop_reason_name(svc->rt.reason),
+               svc->rt.last.exit_code, svc->rt.last.term_signal);
+    else
+        hs_log(HS_LOG_NOTICE, "service %s: %s", svc->name,
+               hs_state_name(svc->rt.state));
+}
+
+static void on_restart_timer(struct hs_loop *loop, void *user)
+{
+    struct hs_service *svc = user;
+
+    (void)loop;
+    if (svc->restart_timer) {
+        hs_loop_timer_del(svc->restart_timer);
+        svc->restart_timer = NULL;
+    }
+    if (svc->sup->shutting_down)
+        return;
+    hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)", svc->name,
+           svc->rt.restarts);
+    (void)hs_supervisor_start(svc->sup, svc);
+}
+
+static void after_stop(struct hs_service *svc)
+{
+    struct hs_supervisor *sup = svc->sup;
+    enum hs_restart_action action;
+
+    report_state(svc);
+    if (sup->shutting_down) {
+        maybe_quit(sup);
+        return;
+    }
+    if (svc->rt.state != HS_SVC_STOPPED)
+        return;
+
+    action = hs_state_restart_decision(&svc->rt, &svc->cfg);
+    if (action == HS_RESTART_GIVE_UP)
+        hs_log(HS_LOG_WARN, "service %s: giving up after %u restart(s)",
+               svc->name, svc->rt.restarts);
+    if (action == HS_RESTART_NOW) {
+        svc->rt.restarts++;
+        if (svc->cfg.restart_delay_ms != 0 &&
+            hs_loop_timer_add(sup->loop,
+                              hs_clock_monotonic_msec() +
+                                  svc->cfg.restart_delay_ms,
+                              on_restart_timer, svc,
+                              &svc->restart_timer) == 0)
+            return;
+        svc->restart_timer = NULL;
+        (void)hs_supervisor_start(sup, svc);
+        return;
+    }
+    if (svc->start_pending) {
+        svc->start_pending = false;
+        (void)hs_supervisor_start(sup, svc);
+        return;
+    }
+    maybe_quit(sup);
+}
+
+static void on_stop_deadline(struct hs_loop *loop, void *user)
+{
+    struct hs_service *svc = user;
+
+    (void)loop;
+    /* Fired: the handle stays valid but unarmed; drop it so the next arm
+     * creates a fresh one. */
+    if (svc->deadline) {
+        hs_loop_timer_del(svc->deadline);
+        svc->deadline = NULL;
+    }
+    if (svc->rt.state != HS_SVC_STOPPING)
+        return;
+    if (!svc->rt.stop_escalated) {
+        hs_log(HS_LOG_WARN, "service %s: ignored SIGTERM for %llu ms, killing",
+               svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
+        if (svc->pid > 0)
+            (void)kill(svc->pid, SIGKILL);
+        (void)hs_state_apply(&svc->rt, HS_EV_STOP_TIMEOUT, NULL);
+        arm_deadline(svc, HS_STOP_KILL_WAIT_MS, on_stop_deadline);
+        return;
+    }
+    /* SIGKILL has been sent and the child still is not reaped. Something is
+     * very wrong with the kernel or with us; say so instead of hanging mute. */
+    hs_log(HS_LOG_ERR, "service %s: child %ld still present %u ms after SIGKILL",
+           svc->name, (long)svc->pid, HS_STOP_KILL_WAIT_MS);
+}
+
+static struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid)
+{
+    size_t i;
+
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->pid == pid)
+            return sup->services[i];
+    }
+    return NULL;
+}
+
+static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
+{
+    struct hs_supervisor *sup = user;
+    struct signalfd_siginfo info;
+
+    (void)loop;
+    (void)events;
+    while (read(fd, &info, sizeof(info)) == (ssize_t)sizeof(info))
+        continue;
+
+    for (;;) {
+        int status = 0;
+        pid_t pid = waitpid(-1, &status, WNOHANG);
+        struct hs_service *svc;
+        struct hs_svc_status st = { -1, 0 };
+        enum hs_svc_event ev;
+
+        if (pid <= 0)
+            return;
+        svc = service_by_pid(sup, pid);
+        if (!svc) {
+            /* Not ours (or already reaped): report, do not guess. */
+            hs_log(HS_LOG_WARN, "reaped unknown child %ld (status %d)",
+                   (long)pid, status);
+            continue;
+        }
+        if (WIFEXITED(status))
+            st.exit_code = WEXITSTATUS(status);
+        else if (WIFSIGNALED(status))
+            st.term_signal = WTERMSIG(status);
+        else
+            st.exit_code = -1;
+
+        svc->pid = -1;
+        disarm_deadline(svc);
+        ev = svc->rt.state == HS_SVC_STOPPING ? HS_EV_STOPPED : HS_EV_EXIT;
+        if (hs_state_apply(&svc->rt, ev, &st) != 0)
+            hs_log(HS_LOG_ERR, "service %s: %s in state %s", svc->name,
+                   "unexpected exit event", hs_state_name(svc->rt.state));
+        after_stop(svc);
+    }
+}
+
+int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    int rc;
+
+    if (!sup || !svc)
+        return -EINVAL;
+    if (sup->shutting_down)
+        return -ESHUTDOWN;
+    if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STARTED)
+        return 0;
+    if (svc->rt.state == HS_SVC_STOPPING) {
+        svc->start_pending = true;
+        return -EBUSY;
+    }
+    disarm_restart(svc);
+
+    rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
+    if (rc != 0) {
+        hs_log(HS_LOG_ERR, "service %s: cannot start from %s", svc->name,
+               hs_state_name(svc->rt.state));
+        return rc;
+    }
+
+    if (svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
+        (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+        report_state(svc);
+        return 0;
+    }
+
+    {
+        pid_t pid = -1;
+
+        rc = hs_proc_spawn(&svc->cfg, svc->name, &pid);
+        if (rc != 0) {
+            (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+            after_stop(svc);
+            return rc;
+        }
+        svc->pid = pid;
+    }
+    if (svc->cfg.type == HS_SVC_TYPE_SIMPLE)
+        (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+    /* oneshot stays STARTING until it exits by itself */
+    report_state(svc);
+    return 0;
+}
+
+int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    if (!sup || !svc)
+        return -EINVAL;
+    svc->start_pending = false;
+    disarm_restart(svc);
+    /* An explicit stop clears the restart history: the next failure starts
+     * counting from zero, or a service stopped by hand would never restart. */
+    svc->rt.restarts = 0;
+
+    if (svc->rt.state == HS_SVC_STOPPED)
+        return 0;
+
+    if (hs_state_apply(&svc->rt, HS_EV_STOP, NULL) != 0)
+        return -EPERM;
+
+    if (svc->pid <= 0) {
+        /* Nothing was spawned (internal, or a start that failed early). */
+        (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
+        report_state(svc);
+        maybe_quit(sup);
+        return 0;
+    }
+    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed", svc->name);
+    arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+    return 0;
+}
+
+void hs_supervisor_shutdown(struct hs_supervisor *sup)
+{
+    size_t i;
+
+    if (!sup)
+        return;
+    sup->shutting_down = true;
+    for (i = 0; i < sup->count; i++)
+        (void)hs_supervisor_stop(sup, sup->services[i]);
+    maybe_quit(sup);
+}

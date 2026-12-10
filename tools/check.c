@@ -6,6 +6,7 @@
  * here is accepted there.
  */
 #include "helmsman/compat.h"
+#include "helmsman/file.h"
 #include "helmsman/unit.h"
 
 #include <errno.h>
@@ -14,38 +15,6 @@
 #include <string.h>
 
 #define MAX_UNIT_BYTES (1024 * 1024)
-
-static char *read_file(const char *path, size_t *len)
-{
-    FILE *f = fopen(path, "rb");
-    char *buf;
-    size_t n;
-
-    if (!f)
-        return NULL;
-    buf = malloc(MAX_UNIT_BYTES + 1);
-    if (!buf) {
-        (void)fclose(f);
-        errno = ENOMEM;
-        return NULL;
-    }
-    n = fread(buf, 1, MAX_UNIT_BYTES + 1, f);
-    if (ferror(f)) {
-        (void)fclose(f);
-        free(buf);
-        errno = EIO;
-        return NULL;
-    }
-    (void)fclose(f);
-    if (n > MAX_UNIT_BYTES) {
-        free(buf);
-        errno = EFBIG;
-        return NULL;
-    }
-    buf[n] = '\0';
-    *len = n;
-    return buf;
-}
 
 static void print_fields(void)
 {
@@ -91,7 +60,7 @@ static int check_one(const char *path)
     size_t i;
     int rc;
 
-    text = read_file(path, &len);
+    text = hs_file_read(path, MAX_UNIT_BYTES, &len);
     if (!text) {
         fprintf(stderr, "%s: cannot read: %s\n", path, strerror(errno));
         return 2;

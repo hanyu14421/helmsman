@@ -346,6 +346,23 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - 停止：`SIGTERM` → 等 `stop-timeout` → `SIGKILL`；用户级 `cgroup.kill` 优先，一次杀干净
 - 子进程 fd 卫生：除 0/1/2 与显式传入的 fd 外全部关闭或 `CLOEXEC`
 
+已落地（M1）与由实现反推的结论：
+
+- **子进程必须复位信号掩码**。PID 1 为 signalfd 屏蔽了 `SIGTERM/SIGINT/SIGHUP`，
+  而 fork 继承掩码、`execve` 也不复位它。不显式 `sigprocmask(SIG_SETMASK, 空)`，
+  每个服务都会带着"TERM 被屏蔽"启动，只能靠 SIGKILL 结束——第一次联调就是
+  这样抓到 2 秒超时后才被杀的。
+- **exec 失败用错误管道判定**，不是 `fork` 成功就等于启动成功：管道 close-on-exec，
+  EOF 表示真的 exec 了，4 字节 errno 表示没有，服务因此永远不会带着谎言进入
+  `started`。
+- `oneshot` 停在 `starting` 直到自己退出；`simple` 在 fork 之后立即 `started`
+  （没有就绪协议，也不假装有）。
+- 显式停止会**清零重启计数**，否则"手动停下再启动"的服务会因为旧计数立刻放弃。
+- `ExecStart` 以空白切分，**不支持引号**；`helmsman-check` 直接报错而不是把引号当
+  参数传给程序——错着启动比拒绝启动更难查。
+- fork 与 exec 之间的代码无法被 gcov 统计（exec 会丢掉子进程的计数器），
+  该区段在覆盖率报告里显式排除，另有 `hs_proc_split` 单测与集成测试覆盖逻辑。
+
 ---
 
 ## 11. 早期启动
@@ -645,8 +662,8 @@ CI 里出现的选项就是全部选项，不多不少：
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | M0 | 骨架：Meson、兼容层、事件循环、日志、空 main | 双 libc 构建零警告；事件循环单测 |
-| M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 |
-| | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check --fields`；待做：进程监督与起停 | |
+| M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
+| | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
 | M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 |
 | M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |

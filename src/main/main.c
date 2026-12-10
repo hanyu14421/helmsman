@@ -7,12 +7,16 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
+#include "helmsman/file.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
+#include "helmsman/supervise.h"
+#include "helmsman/unit.h"
 #include "helmsman/version.h"
 
 #include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -22,12 +26,15 @@
 struct options {
     enum hs_log_level level;
     bool allow_non_pid1;
+    const char *unit_path;
 };
 
 struct runtime {
     struct hs_loop *loop;
     int signal_fd;
     uint64_t started_msec;
+    struct hs_supervisor *sup;
+    struct hs_service *svc; /* --unit mode only */
 };
 
 static void usage(FILE *out)
@@ -38,6 +45,7 @@ static void usage(FILE *out)
         "options:\n"
         "  --log-level=err|warn|notice|info|debug  console verbosity (default: info)\n"
         "  --allow-non-pid1                        run outside PID 1 (development only)\n"
+        "  --unit=FILE                             supervise one unit (development only)\n"
         "  --version                               print version and exit\n"
         "  --help                                  print this text and exit\n");
 }
@@ -90,6 +98,10 @@ static int parse_args(int argc, char **argv, struct options *opts)
             opts->allow_non_pid1 = true;
             continue;
         }
+        if (strncmp(arg, "--unit=", 7) == 0) {
+            opts->unit_path = arg + 7;
+            continue;
+        }
         if (strncmp(arg, "--log-level=", 12) == 0) {
             if (!parse_log_level(arg + 12, &opts->level)) {
                 (void)fprintf(stderr, "helmsman: unknown log level: %s\n", arg + 12);
@@ -133,6 +145,13 @@ static void on_signal(struct hs_loop *loop, int fd, uint32_t events, void *user)
         hs_log(HS_LOG_NOTICE, "received signal %d", (int)info.ssi_signo);
         break;
     }
+    if (rt->sup) {
+        /* Let the children go down first; the loop quits when the last one is
+         * reaped. Quitting now would orphan them mid-shutdown. */
+        hs_supervisor_set_quit_when_idle(rt->sup, true);
+        hs_supervisor_shutdown(rt->sup);
+        return;
+    }
     hs_loop_quit(loop);
 }
 
@@ -162,6 +181,65 @@ static int install_signal_source(struct runtime *rt)
         return rc;
     }
     rt->signal_fd = fd;
+    return 0;
+}
+
+/*
+ * Development mode: load one unit, supervise it, exit when it is done.
+ * The full multi-service manager arrives with the dependency graph (M2).
+ */
+static int run_single_unit(struct runtime *rt, const char *path)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+    struct hs_service *svc;
+    char name[HS_SERVICE_NAME_MAX];
+    char *text;
+    size_t len = 0;
+    size_t i;
+    int rc;
+
+    text = hs_file_read(path, 1024 * 1024, &len);
+    if (!text) {
+        hs_log_errno(HS_LOG_ERR, errno, "cannot read unit %s", path);
+        return 1;
+    }
+    hs_service_config_init(&cfg);
+    rc = hs_unit_load(text, len, &cfg, &diags);
+    free(text);
+    if (diags.count > 0) {
+        for (i = 0; i < diags.count; i++)
+            (void)fprintf(stderr, "%s:%u: %s: %s\n", path,
+                          diags.items[i].lineno,
+                          diags.items[i].severity == HS_DIAG_ERROR ? "error"
+                                                                   : "warning",
+                          diags.items[i].message);
+    }
+    if (rc != 0) {
+        hs_log(HS_LOG_ERR, "unit %s rejected", path);
+        hs_service_config_free(&cfg);
+        return 2;
+    }
+    if (!rt->sup && hs_supervisor_new(rt->loop, &rt->sup) != 0) {
+        hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
+        hs_service_config_free(&cfg);
+        return 1;
+    }
+    hs_unit_name_from_path(path, name, sizeof(name));
+    svc = hs_service_create(rt->sup, name);
+    if (!svc) {
+        hs_log_errno(HS_LOG_ERR, errno, "cannot create service %s", name);
+        hs_service_config_free(&cfg);
+        return 1;
+    }
+    /* Ownership of the config moves into the service. */
+    svc->cfg = cfg;
+    rt->svc = svc;
+
+    rc = hs_supervisor_start(rt->sup, svc);
+    hs_supervisor_set_quit_when_idle(rt->sup, true);
+    if (rc != 0 && rc != -EBUSY)
+        return 1;
     return 0;
 }
 
@@ -208,6 +286,22 @@ int main(int argc, char **argv)
     hs_log(HS_LOG_INFO, "helmsman %s starting as pid %ld (monotonic %llu ms)",
            HS_VERSION, (long)getpid(), (unsigned long long)rt.started_msec);
 
+    if (opts.unit_path) {
+        if (!opts.allow_non_pid1) {
+            hs_log(HS_LOG_WARN, "--unit is a development mode; "
+                                "add --allow-non-pid1 to use it");
+            hs_loop_destroy(rt.loop);
+            return 2;
+        }
+        rc = run_single_unit(&rt, opts.unit_path);
+        if (rc != 0) {
+            if (rt.sup)
+                hs_supervisor_free(rt.sup);
+            hs_loop_destroy(rt.loop);
+            return rc;
+        }
+    }
+
     rc = hs_loop_run(rt.loop);
     if (rc < 0)
         hs_log_errno(HS_LOG_ERR, -rc, "event loop failed");
@@ -216,6 +310,12 @@ int main(int argc, char **argv)
            (unsigned long long)hs_loop_iterations(rt.loop),
            (unsigned long long)(hs_clock_monotonic_msec() - rt.started_msec));
 
+    if (rt.svc && hs_state_is_failed(&rt.svc->rt)) {
+        hs_log(HS_LOG_NOTICE, "service %s ended failed", rt.svc->name);
+        rc = 1;
+    }
+    if (rt.sup)
+        hs_supervisor_free(rt.sup);
     if (rt.signal_fd >= 0)
         (void)close(rt.signal_fd);
     hs_loop_destroy(rt.loop);
