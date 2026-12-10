@@ -174,34 +174,37 @@ main/daemon ─► ipc(srv) ┘        │                        ▲
 | `timer` | 否 | disarmed/armed/triggered/failed | 时间触发对应 service |
 | `mount` | 否（走 syscall） | unmounted/mounting/mounted/failed | 含 `is_swap` 标记 |
 
-另有 **internal 服务**（`service` 的一个类型，无进程、只有状态），用来当屏障节点，例如 `local-fs`：所有本地挂载完成后它变为 started，其它服务 `waits-for` 它即可。
+另有 **internal 服务**（`service` 的一个类型，无进程、只有状态），用来当屏障节点，例如 `local-fs`：所有本地挂载完成后它变为 started，其它服务 `Wants=` 它即可。
 
 ### 5.2 字段表驱动
 
-所有字段定义在**一张表**里，解析、默认值、语义检查、`explain` 帮助四件事都读这张表。加字段只改一处。
+所有字段定义在**一张表**里（`src/unit/field.c`），解析、默认值、语义检查、`--fields` 帮助四件事都读这张表。加字段只改一处。
 
 ```c
-typedef struct {
-    const char *name;        /* "exec" */
-    unit_kind_t kinds;       /* 允许出现在哪些 kind */
-    field_type_t type;       /* string / list / bool / int / signal / path */
-    bool appendable;         /* 重复出现时追加还是覆盖 */
-    bool plus_assignable;    /* 是否允许 "key += value" */
-    const char *def;         /* 默认值 */
-    const char *summary;     /* 一行帮助 */
-} field_desc_t;
+struct hs_field {
+    const char *section;   /* "Unit" / "Service" / "Install" */
+    const char *name;      /* "Requires" */
+    enum hs_field_kind kind;
+    size_t offset;         /* into struct hs_service_config */
+    const struct hs_field_choice *choices; /* HS_FIELD_ENUM only */
+    const char *help;      /* one line for --fields */
+};
 ```
 
-**语法对齐 systemd 的 INI 方言**，但要精确实现它的黏性细节：
+**键名只有一套拼写，就是 systemd 的**（理由见 §7.1）。
 
-- 段可重复出现，出现即合并
-- 列表型键重复 = 追加；单值型 = 后者覆盖
-- `Key=` 空值 = 将该键重置为空（对列表型尤其重要）
-- 续行用行尾 `\`，续行前导空白丢弃
-- **注释只认行首的 `#` 和 `;`**，没有行尾注释（`exec=/bin/foo # x` 里 `# x` 是参数）
-- 引号是自成一派的：`"..."` 与 `'...'` 都可包裹带空格参数，但不做变量展开、不做管道
-- 支持最小集 `%` 说明符：`%n`（单元名）、`%i`（实例名）、`%%`
-- 行长度上限 4096，超限明确报"第 N 行过长"，不静默截断
+**INI 方言，按已实现的行为写，不按愿望写**：
+
+- 节只有 `[Unit]` / `[Service]` / `[Install]`，**大小写敏感**。写成 `[service]` 不会失败，但整节的键都被忽略；诊断会补一句 `did you mean [Service]?`
+- 键名大小写敏感，所以 `type=` 与 `Type=` 是两件事：前者是未知键，报错并提示最近的键名（编辑距离 ≤ 2）
+- 值是 `=` 之后的整行，去掉首尾空白。**不解析引号、不展开变量、没有续行**：行尾的 `\` 是字面反斜杠，不是"下一行接着来"
+- 注释只认行首的 `#` 和 `;`；`ExecStart=/bin/foo # x` 里 `#` 是参数
+- 列表键重复出现 = 追加；单值键重复 = 后者生效，并给一条 `key repeated, the last value wins` 警告
+- **空值就是清空**：`Key=` 把单值键变回未设置、把列表键清空。这是唯一能让单元"取消"自己前面几行的写法
+- 值里出现 NUL 字节直接拒绝；行长度没有硬上限
+- `ExecStart` 按空白切分，**不接受引号**：含 `"` 的值一律报错。理由是把引号原样交给程序等于给了它一个字面引号参数，"启动成错的样子"比"拒绝启动"更难查
+
+**明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值。`Type=` 目前只认 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 是路线图，不是现状。
 
 ### 5.3 未知键
 
@@ -253,11 +256,10 @@ static inline bool is_failure(stopped_reason_t r) {
 
 | 关系 | 语义 |
 |---|---|
-| `depends-on` | 硬依赖：B 起不来则 A 起不来；B 停了则 A 停 |
-| `depends-ms` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A |
-| `waits-for` | 软依赖：A 等 B 尝试过（成功或失败），不因 B 失败而失败 |
-| `after` / `before` | 纯顺序，不建立依赖 |
-| `depends-on.d/` | 目录形式，把目录下所有单元声明为依赖 |
+| `Requires=` | 硬依赖：B 起不来则 A 起不来；B 停了则 A 停 |
+| `Depends-ms=` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A。自有键，systemd 无对应 |
+| `Wants=` | 软依赖：A 等 B 尝试过（成功或失败），不因 B 失败而失败 |
+| `After=` / `Before=` | 纯顺序，不建立依赖 |
 
 - 拓扑排序**只认依赖边**，不认"激活边"（socket → service）。
 - 环检测在加载期做，含 `before`/`after` 边；报错要指出经过哪条边成环。
@@ -266,7 +268,8 @@ static inline bool is_failure(stopped_reason_t r) {
 
 ### 7.1 落地结论（M2）
 
-- **键名两套并存**：`Requires=` / `Wants=` / `After=` / `Before=` 是规范名，`depends-on` / `waits-for` / `depends-ms` 作为别名（字段表 `alias` 列驱动，`hs_field_find` 一并匹配）。`Depends-ms=` 是自有扩展，无 systemd 对应。
+- **只有一套拼写，就是 systemd 的**：`Requires=` / `Wants=` / `After=` / `Before=` / `Type=` / `ExecStart=` / `Environment=` / `WorkingDirectory=` / `Restart=` / `RestartSec=` / `TimeoutStopSec=` / `StandardOutput=`。不提供 dinit 拼法（`depends-on` / `waits-for` / `command` / `type=process`）的别名——两套拼写意味着两套文档、两套报错、两套测试，而写错的那一套只会静默变成"未知键"。
+- **真正自有的键**明确标注为自有：`Depends-ms=`、`RestartLimit=`、`AutoStart=`、`RunAsConsole=`、`Type=internal`。它们在 `--fields` 的帮助文本里写明 "Our own key"。
 - **图在 `unit/graph.c`**，只认名字与边，不认识服务；Kahn 拓扑 + 环检测，成环时把剩余节点名字拼进诊断。自环直接拒绝。依赖名在**加载期**校验（非空、不以 `.`/`@` 开头、无 `/`），带行号。
 - **边方向永远是"from 必须先于 to"**：`Before=` 存成反向边；`Requires=` 同时是顺序边与依赖边。
 - **oneshot 完成即满足依赖**：oneshot 正常退出后落在 STOPPED，`reason == normal` 视作"已就绪"，不会被依赖方再拉起来一次。没有第五个状态，也没有 `ever_started` 标志。
@@ -353,28 +356,28 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 1. 管理器的环境（原样继承）
 2. ExportPasswdVars 打开时：注入 USER / LOGNAME / HOME / SHELL / UID / GID
 3. HELMSMAN_SERVICE=<单元名>
-4. env-file= 指定的文件，逐行覆盖（同名变量以后者为准）
-5. 单元文件里的 environment= 键（若有），最后覆盖
+4. `EnvironmentFile=` 指定的文件，逐行覆盖（同名变量以后者为准）；只支持一个文件
+5. 单元文件里的 `Environment=` 键（若有），最后覆盖
 ```
 
 层叠里还有一层是给控制面留的：`helmsmanctl setenv` 设置的管理器环境插在**第 1 层与第 5 层之间**（实际顺序：继承环境 → 控制面设置 → `Environment=`），因为对客户端来说它是"管理器这一侧的环境"，而单元文件作者写的 `Environment=` 必须仍然能覆盖它。这是 M3 已落地的部分：`hs_supervisor_setenv()` 持有的表由 `hs_proc_spawn()` 在 fork 后的子进程里先于单元的 `Environment=` 应用，`tests/integration/control.sh` 用两个 oneshot 服务验证了"客户端设置能被继承"和"`Environment=` 能压过客户端"。
 
-第 2 步必须早于第 4 步：`env-file` 里写 `SHELL=/bin/zsh` 就是要生效，不能被 passwd 派生的值盖掉。顺序反了会表现成"配了不生效"，且极难查。
+第 2 步必须早于第 4 步：``EnvironmentFile=` 里写 `SHELL=/bin/zsh` 就是要生效，不能被 passwd 派生的值盖掉。顺序反了会表现成"配了不生效"，且极难查。
 
-- `PATH` 不做任何处理。要改就在 `env-file` 或 `environment=` 里改，显式写。
-- 变量替换（`$VAR` / `${VAR:-x}`）用的是**该服务自己的环境**（含 `env-file` 层叠）。
+- `PATH` 不做任何处理。要改就在 `EnvironmentFile=` 或 `Environment=` 里改，显式写。
+- 变量替换（`$VAR` / `${VAR:-x}`）用的是**该服务自己的环境**（含 `EnvironmentFile=` 层叠）。
 - `helmsman-check` 离线检查用的是 **daemon 的环境**，与 daemon 实际行为可能不同，必须打一次警告；`--online` 时用控制面拿到的远端环境，不打警告。
 
 ---
 
 ## 10. 进程监督
 
-- `Type=` 支持：`simple` / `exec` / `oneshot` / `notify` / `forking`（`dbus` 预留）
+- `Type=` 目前实现 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 待做（`dbus` 预留，见 §9.2）
 - 就绪判定三种语义必须分清：管道关闭但无字节、管道有字节、环境变量持 fd 号——三条路径的失败处理各不相同
 - `SIGCHLD` 走 signalfd，**先派发信号再派发 fd 事件**；readiness EOF 分支在报失败前主动 `waitid(WNOHANG)` 收尸，否则事件里带不出退出状态
 - 重启限流是两个独立旋钮：重启间隔、以及"窗口内重启次数超限"
-- 默认值必须让文档行为成立：`failure-conditions` 默认包含"进程非零退出"，否则 `restart=on-failure` 静默失效
-- 停止：`SIGTERM` → 等 `stop-timeout` → `SIGKILL`；用户级 `cgroup.kill` 优先，一次杀干净
+- 默认值必须让文档行为成立：`Restart=on-failure` 必须把"非零退出"与"被信号杀死"都算失败，否则它静默失效
+- 停止：`SIGTERM` → 等 `TimeoutStopSec=` → `SIGKILL`；用户级 `cgroup.kill` 优先，一次杀干净
 - 子进程 fd 卫生：除 0/1/2 与显式传入的 fd 外全部关闭或 `CLOEXEC`
 
 已落地（M1）与由实现反推的结论：
@@ -548,8 +551,8 @@ systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a cont
 |---|---|
 | 结构化字段 | 每条记录带 `PRIORITY` / `UNIT` / `INVOCATION_ID` / `PID` / `UID` / `SYSLOG_IDENTIFIER` / `MESSAGE` |
 | 双时间戳 | 真实时间（给人看）与单调时间（算间隔，不受改时钟影响）都记 |
-| 限流 | `LogRateLimitIntervalSec` / `LogRateLimitBurst`；超限记一条"已丢弃 N 条"，**不是静默丢** |
-| 按服务分流 | 每个服务的输出落到 `log-type=` 指定位置，`helmsmanctl catlog <svc>` 回读 |
+| 限流 | `LogRateLimitIntervalSec=` / `LogRateLimitBurst=`（自有键）；超限记一条"已丢弃 N 条"，**不是静默丢** |
+| 按服务分流 | 每个服务的输出落到 `StandardOutput=` 指定位置，`helmsmanctl catlog <svc>` 回读 |
 | 级别过滤 | 记录级别与 console 级别分开设，console 默认 `WARN` |
 | 转发 | 可选转发到 `/dev/log`（RFC3164 文本），让 syslog 生态能收 |
 | 标签关联 | `$JOURNAL_STREAM` / `$INVOCATION_ID` 让服务自己的输出与被管理的记录能对上 |
@@ -576,7 +579,7 @@ systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a cont
 - **console 状态行**（`[  OK  ] svc`）与主日志句子（`service svc started.`）是两条不同的输出路径，不可混用；同一事件在主日志里只能出现一次
 - 状态行不带 `helmsman: ` 前缀（该前缀只用于主日志）
 - 日志输出格式**是对外接口**：一旦有人 grep 它，就冻结了。格式版本写进控制协议，新增字段只能追加
-- 默认不捕获服务输出（`log-type=none`）；写了 `logfile` 才落文件，默认权限 0600
+- 默认不捕获服务输出（`StandardOutput=none`）；写了 `StandardOutput=file:` / `append:` 才落文件，默认权限 0600
 - 轮转：按大小上限 + 保留份数，自己实现，不依赖外部 `logrotate`（早期启动阶段它还不存在）
 
 ---
@@ -695,7 +698,7 @@ CI 里出现的选项就是全部选项，不多不少：
 | M0 | 骨架：Meson、兼容层、事件循环、日志、空 main | 双 libc 构建零警告；事件循环单测 |
 | M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
 | | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
-| M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 dinit 别名、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
+| M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 systemd 键名对齐、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
 | M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 前三块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层；`load`/`unload` 与运行时依赖图重算）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、7 个协议用例 + `fuzz-ctl` + `integration/control.sh`；待办：`catlog` / `subscribe` / `reload` / `enable` / `mask` 与异步应答 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |
 | M5 | socket / timer / mount 单元 | 三类激活用例 |

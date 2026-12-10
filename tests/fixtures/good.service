@@ -6,8 +6,8 @@ Type=simple
 ExecStart=/bin/echo hello
 Environment=HOME=/root
 Restart=always
-RestartDelay=1s
+RestartSec=1s
 RestartLimit=3
-StopTimeout=5s
+TimeoutStopSec=5s
 [Install]
 WantedBy=multi-user

@@ -74,7 +74,7 @@ Type=oneshot
 ExecStart=/bin/false
 Restart=on-failure
 RestartLimit=1
-RestartDelay=0s
+RestartSec=0s
 UNIT
 if "$bin" --allow-non-pid1 --unit="$wrk/fast.service" >"$log" 2>&1; then
     fail "immediate restart of a failing service exited zero"
@@ -102,7 +102,7 @@ Type=oneshot
 ExecStart=/bin/false
 Restart=on-failure
 RestartLimit=2
-RestartDelay=10ms
+RestartSec=10ms
 UNIT
 if "$bin" --allow-non-pid1 --unit="$wrk/restart.service" >"$log" 2>&1; then
     fail "a failing service with Restart=on-failure exited zero"
@@ -117,7 +117,7 @@ cat > "$wrk/stop.service" <<UNIT
 [Service]
 Type=simple
 ExecStart=/bin/sleep 30
-StopTimeout=5s
+TimeoutStopSec=5s
 UNIT
 "$bin" --allow-non-pid1 --unit="$wrk/stop.service" >"$log" 2>&1 &
 mgr=$!
@@ -141,7 +141,7 @@ cat > "$wrk/kill.service" <<UNIT
 [Service]
 Type=simple
 ExecStart=$helper
-StopTimeout=300ms
+TimeoutStopSec=300ms
 UNIT
 "$bin" --allow-non-pid1 --unit="$wrk/kill.service" >"$log" 2>&1 &
 mgr=$!

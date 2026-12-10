@@ -123,6 +123,9 @@ static void child_redirect(const struct hs_service_config *cfg)
     case HS_LOG_FILE:
         child_redirect_to(cfg->log_file, O_WRONLY | O_CREAT | O_APPEND);
         return;
+    case HS_LOG_FILE_TRUNC:
+        child_redirect_to(cfg->log_file, O_WRONLY | O_CREAT | O_TRUNC);
+        return;
     case HS_LOG_CONSOLE:
         return;
     }

@@ -69,11 +69,10 @@ static void test_full_service(void)
                    "Environment=HOME=/root\n"
                    "Environment=PATH=/bin\n"
                    "Restart=on-failure\n"
-                   "RestartDelay=250ms\n"
+                   "RestartSec=250ms\n"
                    "RestartLimit=3\n"
-                   "StopTimeout=2s\n"
-                   "StandardOutput=file\n"
-                   "LogFile=/var/log/sshd.log\n"
+                   "TimeoutStopSec=2s\n"
+                   "StandardOutput=append:/var/log/sshd.log\n"
                    "AutoStart=no\n"),
               0);
     HS_EQ_U64(diags.count, 0);
@@ -114,7 +113,7 @@ static void test_durations(void)
         struct hs_diag_list diags;
 
         (void)snprintf(text, sizeof(text),
-                       "[Service]\nType=internal\nStopTimeout=%s\n",
+                       "[Service]\nType=internal\nTimeoutStopSec=%s\n",
                        good[i].value);
         hs_service_config_init(&cfg);
         HS_EQ_I64(load(&cfg, &diags, text), 0);
@@ -126,12 +125,12 @@ static void test_durations(void)
 static void test_bad_values(void)
 {
     static const char *const bad[] = {
-        "StopTimeout=5m",      /* bare m is not minutes */
-        "StopTimeout=-1s",
-        "StopTimeout=x",
-        "StopTimeout=5",
-        "StopTimeout=1week",
-        "StopTimeout=99999999999999999999999999s",
+        "TimeoutStopSec=5m",      /* bare m is not minutes */
+        "TimeoutStopSec=-1s",
+        "TimeoutStopSec=x",
+        "TimeoutStopSec=5",
+        "TimeoutStopSec=1week",
+        "TimeoutStopSec=99999999999999999999999999s",
         "AutoStart=maybe",
         "RestartLimit=99999999999",
         "RestartLimit=1.5",
@@ -197,8 +196,8 @@ static void test_duplicate_scalar_warns_last_wins(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nStopTimeout=1s\n"
-                   "StopTimeout=3s\n"),
+                   "[Service]\nType=internal\nTimeoutStopSec=1s\n"
+                   "TimeoutStopSec=3s\n"),
               0);
     HS_EQ_U64(diags.warnings, 1);
     HS_EQ_U64(cfg.stop_timeout_ms, 3000);
@@ -242,15 +241,79 @@ static void test_environment_needs_equals(void)
     hs_service_config_free(&cfg);
 }
 
-static void test_log_file_required(void)
+static void test_empty_value_resets(void)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
+    /* "Key=" unsets a scalar ... */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\n"
+                   "WorkingDirectory=/run\n"
+                   "WorkingDirectory=\n"),
+              0);
+    HS_CHECK(cfg.working_directory == NULL);
+    hs_service_config_free(&cfg);
+
+    /* ... and empties a list, including one built by several lines. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\n"
+                   "Requires=a\n"
+                   "Requires=b\n"
+                   "Requires=\n"
+                   "[Service]\nType=internal\n"
+                   "Environment=A=1\n"
+                   "Environment=B=2\n"
+                   "Environment=\n"),
+              0);
+    HS_EQ_U64(cfg.environment.len, 0);
+    HS_EQ_U64(cfg.requires.len, 0);
+    hs_service_config_free(&cfg);
+}
+
+static void test_stdout_values(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    /* file: truncates. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\n"
+                   "StandardOutput=file:/var/log/a.log\n"),
+              0);
+    HS_EQ_I64(cfg.log_type, HS_LOG_FILE_TRUNC);
+    HS_EQ_STR(cfg.log_file, "/var/log/a.log");
+    hs_service_config_free(&cfg);
+
+    /* A relative path is refused: the child's cwd is not ours to guess. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nStandardOutput=file:rel.log\n"),
+              -EINVAL);
+    HS_CHECK(diags.errors > 0);
+    hs_service_config_free(&cfg);
+
+    /* No path, and no second key to supply one. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
                    "[Service]\nType=internal\nStandardOutput=file\n"),
               -EINVAL);
+    HS_EQ_STR(diags.items[0].hint,
+              "expected one of: none, console, file:PATH, append:PATH");
+    hs_service_config_free(&cfg);
+
+    /* The last statement wins, and the old path must not leak. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\n"
+                   "StandardOutput=file:/var/log/a.log\n"
+                   "StandardOutput=console\n"),
+              0);
+    HS_EQ_I64(cfg.log_type, HS_LOG_CONSOLE);
+    HS_CHECK(cfg.log_file == NULL);
     hs_service_config_free(&cfg);
 }
 
@@ -267,12 +330,44 @@ static void test_quotes_are_refused(void)
     hs_service_config_free(&cfg);
 }
 
+static void test_hints_point_at_the_fix(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+    size_t i;
+    bool saw_section_hint = false;
+    bool saw_choices_hint = false;
+
+    /* A section with the wrong case silently drops its keys; the hint has to
+     * name the section that was meant. */
+    hs_service_config_init(&cfg);
+    (void)load(&cfg, &diags, "[service]\nType=internal\n");
+    for (i = 0; i < diags.count; i++) {
+        if (diags.items[i].severity == HS_DIAG_WARN &&
+            strstr(diags.items[i].hint, "did you mean [Service]") != NULL)
+            saw_section_hint = true;
+    }
+    HS_CHECK(saw_section_hint);
+    hs_service_config_free(&cfg);
+
+    /* An enum value that is not in the table gets the table. */
+    hs_service_config_init(&cfg);
+    (void)load(&cfg, &diags,
+               "[Service]\nType=Simple\nExecStart=/bin/true\n");
+    for (i = 0; i < diags.count; i++) {
+        if (strstr(diags.items[i].hint, "simple, oneshot, internal") != NULL)
+            saw_choices_hint = true;
+    }
+    HS_CHECK(saw_choices_hint);
+    hs_service_config_free(&cfg);
+}
+
 static void test_dependency_keys(void)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
-    /* Both spellings land in the same field: dinit's words, systemd's keys. */
+    /* One spelling only: the systemd keys. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
                    "[Unit]\nRequires=a\nWants=b\nDepends-ms=c\n"
@@ -286,14 +381,14 @@ static void test_dependency_keys(void)
     HS_EQ_U64(cfg.before.len, 1);
     hs_service_config_free(&cfg);
 
+    /* A second spelling is not accepted: one syntax, no synonyms. The error
+     * names the key it thinks was meant. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\ndepends-on=a\nwaits-for=b\ndepends-ms=c\n"
-                   "[Service]\nType=internal\n"),
-              0);
-    HS_EQ_U64(cfg.requires.len, 1);
-    HS_EQ_U64(cfg.wants.len, 1);
-    HS_EQ_U64(cfg.depends_ms.len, 1);
+                   "[Unit]\ndepends-on=a\n[Service]\nType=internal\n"),
+              -EINVAL);
+    HS_EQ_U64(cfg.requires.len, 0);
+    HS_CHECK(diags.errors > 0);
     hs_service_config_free(&cfg);
 }
 
@@ -374,10 +469,12 @@ int main(int argc, char **argv)
         { "duplicate-scalar", test_duplicate_scalar_warns_last_wins },
         { "required-exec", test_required_exec },
         { "environment", test_environment_needs_equals },
-        { "log-file", test_log_file_required },
+        { "empty-value", test_empty_value_resets },
+        { "stdout-values", test_stdout_values },
         { "syntax-error-line", test_syntax_error_reports_line },
         { "diag-cap", test_diag_cap_does_not_change_verdict },
         { "quotes-refused", test_quotes_are_refused },
+        { "hints", test_hints_point_at_the_fix },
         { "dependency-keys", test_dependency_keys },
         { "dependency-names", test_dependency_names_are_checked },
     };

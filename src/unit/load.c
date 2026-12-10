@@ -208,12 +208,23 @@ static int apply_scalar(struct hs_service_config *cfg,
     switch (field->kind) {
     case HS_FIELD_STRING: {
         char **slot = (char **)(void *)(base + field->offset);
-        char *copy = hs_strdup(value);
 
-        if (!copy)
-            return -ENOMEM;
-        free(*slot);
-        *slot = copy;
+        /* "Key=" with nothing after it means "unset", the same as it means
+         * for a list. Storing "" instead would make an empty value
+         * indistinguishable from an absent one at every use site. */
+        if (value[0] == '\0') {
+            free(*slot);
+            *slot = NULL;
+            return 0;
+        }
+        {
+            char *copy = hs_strdup(value);
+
+            if (!copy)
+                return -ENOMEM;
+            free(*slot);
+            *slot = copy;
+        }
         return 0;
     }
     case HS_FIELD_BOOL: {
@@ -252,6 +263,42 @@ static int apply_scalar(struct hs_service_config *cfg,
         *(uint64_t *)(void *)(base + field->offset) = v;
         return 0;
     }
+    case HS_FIELD_STDOUT: {
+        const char *path = NULL;
+        enum hs_log_target target;
+
+        if (strcmp(value, "none") == 0 || strcmp(value, "null") == 0) {
+            target = HS_LOG_NONE;
+        } else if (strcmp(value, "console") == 0) {
+            target = HS_LOG_CONSOLE;
+        } else if (strncmp(value, "file:", 5) == 0) {
+            target = HS_LOG_FILE_TRUNC;
+            path = value + 5;
+        } else if (strncmp(value, "append:", 7) == 0) {
+            target = HS_LOG_FILE;
+            path = value + 7;
+        } else {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "unknown value",
+                        "expected one of: none, console, file:PATH, append:PATH");
+            return -EINVAL;
+        }
+        if (path && (path[0] != '/' || path[1] == '\0')) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "the log path must be absolute",
+                        "write file:/var/log/foo.log, not file:foo.log");
+            return -EINVAL;
+        }
+        free(cfg->log_file);
+        cfg->log_file = NULL;
+        if (path) {
+            cfg->log_file = hs_strdup(path);
+            if (!cfg->log_file)
+                return -ENOMEM;
+        }
+        cfg->log_type = target;
+        return 0;
+    }
     case HS_FIELD_ENUM: {
         const struct hs_field_choice *c;
 
@@ -261,7 +308,22 @@ static int apply_scalar(struct hs_service_config *cfg,
                 return 0;
             }
         }
-        hs_diag_add(diags, lineno, HS_DIAG_ERROR, "unknown value", NULL);
+        {
+            char hint[160];
+            size_t used = 0;
+
+            (void)snprintf(hint, sizeof(hint), "expected one of:");
+            used = strlen(hint);
+            for (c = field->choices; c && c->name; c++) {
+                int got = snprintf(hint + used, sizeof(hint) - used, "%s %s",
+                                   c == field->choices ? "" : ",", c->name);
+
+                if (got < 0 || (size_t)got >= sizeof(hint) - used)
+                    break;
+                used += (size_t)got;
+            }
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR, "unknown value", hint);
+        }
         return -EINVAL;
     }
     case HS_FIELD_STRVEC:
@@ -303,8 +365,10 @@ static int apply_strvec(struct hs_service_config *cfg,
     struct hs_strvec *vec =
         (struct hs_strvec *)(void *)((char *)cfg + field->offset);
 
-    if (value[0] == '\0')
+    if (value[0] == '\0') {
+        hs_strvec_clear(vec);
         return 0;
+    }
     if (is_name_field(field) && !valid_unit_name(value)) {
         hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                     "not a valid unit name",
@@ -318,6 +382,43 @@ static int apply_strvec(struct hs_service_config *cfg,
         return -EINVAL;
     }
     return hs_strvec_push_dup(vec, value);
+}
+
+/*
+ * "[service]" is not a section, and the consequence (every key under it is
+ * ignored, then "ExecStart is required" fires somewhere else) is far from the
+ * cause. Match case-insensitively and say which section was meant.
+ */
+static const char *suggest_section(const char *section)
+{
+    static const char *const known[] = { "Unit", "Service", "Install" };
+    size_t i;
+    size_t j;
+
+    for (i = 0; i < HS_ARRAY_LEN(known); i++) {
+        if (strlen(known[i]) != strlen(section))
+            continue;
+        for (j = 0; section[j]; j++) {
+            char a = section[j];
+            char b = known[i][j];
+
+            if (a >= 'a' && a <= 'z')
+                a = (char)(a - 'a' + 'A');
+            if (b >= 'a' && b <= 'z')
+                b = (char)(b - 'a' + 'A');
+            if (a != b)
+                break;
+        }
+        if (!section[j]) {
+            static char hint[64];
+
+            (void)snprintf(hint, sizeof(hint),
+                           "did you mean [%s]? keys here are ignored",
+                           known[i]);
+            return hint;
+        }
+    }
+    return NULL;
 }
 
 static bool is_known_section(const char *section)
@@ -363,9 +464,12 @@ static void check_required(const struct hs_service_config *cfg,
                     "quotes in ExecStart are not supported",
                     "arguments are split on whitespace; there is no shell");
     }
-    if (cfg->log_type == HS_LOG_FILE && !cfg->log_file) {
+    if ((cfg->log_type == HS_LOG_FILE || cfg->log_type == HS_LOG_FILE_TRUNC) &&
+        !cfg->log_file) {
+        /* Cannot happen through the loader (the path is parsed with the
+         * value); kept as an invariant check for configs built in code. */
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                    "StandardOutput=file requires LogFile", NULL);
+                    "StandardOutput names no log path", NULL);
     }
 }
 
@@ -407,10 +511,15 @@ int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
                     reported = true;
             }
             if (!reported) {
+                char buf[160];
+                const char *near = suggest_section(e->section);
+
                 if (nunknown < HS_ARRAY_LEN(unknown_sections))
                     unknown_sections[nunknown++] = e->section;
-                hs_diag_add(diags, e->lineno, HS_DIAG_WARN,
-                            "unknown section, its keys are ignored", NULL);
+                (void)snprintf(buf, sizeof(buf), "unknown section [%s]",
+                               e->section);
+                hs_diag_add(diags, e->lineno, HS_DIAG_WARN, buf,
+                            near ? near : "its keys are ignored");
             }
             continue;
         }

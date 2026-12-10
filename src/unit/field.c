@@ -25,18 +25,10 @@ static const struct hs_field_choice restart_policies[] = {
     { NULL, 0 },
 };
 
-static const struct hs_field_choice log_targets[] = {
-    { "none", HS_LOG_NONE },
-    { "file", HS_LOG_FILE },
-    { "console", HS_LOG_CONSOLE },
-    { NULL, 0 },
-};
+
 
 #define F(section, name, kind, member, choices, help) \
-    { section, name, NULL, kind, offsetof(struct hs_service_config, member), \
-      choices, help }
-#define FA(section, name, alias, kind, member, choices, help) \
-    { section, name, alias, kind, offsetof(struct hs_service_config, member), \
+    { section, name, kind, offsetof(struct hs_service_config, member), \
       choices, help }
 
 const struct hs_field hs_service_fields[] = {
@@ -46,19 +38,18 @@ const struct hs_field hs_service_fields[] = {
       "Ordering only: start after these services. Adds no dependency."),
     F("Unit", "Before", HS_FIELD_STRVEC, before, NULL,
       "Ordering only: start before these services. Adds no dependency."),
-    FA("Unit", "Requires", "depends-on", HS_FIELD_STRVEC, requires, NULL,
-       "Hard dependency: if it fails to start, this service is not started. "
-       "dinit's spelling depends-on is accepted too."),
-    FA("Unit", "Wants", "waits-for", HS_FIELD_STRVEC, wants, NULL,
-       "Soft dependency: try to start it, ignore its failure. "
-       "dinit's spelling waits-for is accepted too."),
-    FA("Unit", "Depends-ms", "depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
-       "Milestone dependency: it must reach started once, then it is "
-       "forgotten. Its later failure does not affect this service."),
+    F("Unit", "Requires", HS_FIELD_STRVEC, requires, NULL,
+      "Hard dependency: if it fails to start, this service is not started."),
+    F("Unit", "Wants", HS_FIELD_STRVEC, wants, NULL,
+      "Soft dependency: try to start it, ignore its failure."),
+    F("Unit", "Depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
+      "Milestone dependency: it must reach started once, then it is "
+      "forgotten. Its later failure does not affect this service. "
+      "Our own key: systemd has no equivalent."),
 
     F("Service", "Type", HS_FIELD_ENUM, type, service_types,
       "simple: long-running process. oneshot: runs to completion. "
-      "internal: no process, state only."),
+      "internal: no process, state only (our own type, a barrier node)."),
     F("Service", "ExecStart", HS_FIELD_STRING, exec_start, NULL,
       "Absolute path to the program, followed by its arguments."),
     F("Service", "WorkingDirectory", HS_FIELD_STRING, working_directory, NULL,
@@ -67,20 +58,21 @@ const struct hs_field hs_service_fields[] = {
       "One KEY=value per line; may repeat. Inherited by the program."),
     F("Service", "Restart", HS_FIELD_ENUM, restart, restart_policies,
       "Restart policy after the process exits."),
-    F("Service", "RestartDelay", HS_FIELD_DURATION, restart_delay_ms, NULL,
+    F("Service", "RestartSec", HS_FIELD_DURATION, restart_delay_ms, NULL,
       "Delay before a restart, e.g. 200ms or 1s. Default 200ms."),
     F("Service", "RestartLimit", HS_FIELD_INT, restart_limit, NULL,
-      "Give up after this many consecutive restarts. -1 means never."),
-    F("Service", "StopTimeout", HS_FIELD_DURATION, stop_timeout_ms, NULL,
+      "Give up after this many consecutive restarts. -1 means never. "
+      "Our own key: systemd's StartLimit* have different semantics."),
+    F("Service", "TimeoutStopSec", HS_FIELD_DURATION, stop_timeout_ms, NULL,
       "How long SIGTERM may be ignored before SIGKILL. Default 10s."),
-    F("Service", "StandardOutput", HS_FIELD_ENUM, log_type, log_targets,
-      "Where the program's stdout and stderr go."),
-    F("Service", "LogFile", HS_FIELD_STRING, log_file, NULL,
-      "File to append output to when StandardOutput=file."),
+    F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
+      "none, console, file:PATH (truncate) or append:PATH."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
-      "Start this service when the manager starts. Default yes."),
+      "Start this service when the manager starts. Default yes. "
+      "Our own key until enable/disable exists."),
     F("Service", "RunAsConsole", HS_FIELD_BOOL, run_as_console, NULL,
-      "Attach the service to the console for interactive input."),
+      "Attach the service to the console for interactive input. "
+      "Our own key: systemd spells this StandardInput=tty."),
 
     F("Install", "WantedBy", HS_FIELD_STRVEC, wanted_by, NULL,
       "Services that should start this one. Not yet consumed."),
@@ -99,8 +91,6 @@ const struct hs_field *hs_field_find(const char *section, const char *name)
         if (strcmp(f->section, section) != 0)
             continue;
         if (strcmp(f->name, name) == 0)
-            return f;
-        if (f->alias && strcmp(f->alias, name) == 0)
             return f;
     }
     return NULL;

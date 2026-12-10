@@ -38,6 +38,9 @@ static void print_fields(void)
         case HS_FIELD_DURATION:
             printf("<duration>");
             break;
+        case HS_FIELD_STDOUT:
+            printf("none|console|file:PATH|append:PATH");
+            break;
         case HS_FIELD_ENUM:
             for (c = f->choices; c && c->name; c++)
                 printf("%s%s", c->name, c[1].name ? "|" : "");

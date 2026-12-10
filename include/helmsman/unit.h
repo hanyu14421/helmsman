@@ -54,10 +54,13 @@ enum hs_restart_policy {
     HS_RESTART_ALWAYS,
 };
 
+/* StandardOutput= values, with systemd's meaning: file: truncates, append:
+ * appends. There is deliberately no LogFile= key -- one statement, one key. */
 enum hs_log_target {
     HS_LOG_NONE = 0,
-    HS_LOG_FILE,
     HS_LOG_CONSOLE,
+    HS_LOG_FILE,       /* append:/path */
+    HS_LOG_FILE_TRUNC, /* file:/path */
 };
 
 /* Growable string vector; every array field in a config is one of these. */
@@ -103,6 +106,7 @@ enum hs_field_kind {
     HS_FIELD_BOOL,
     HS_FIELD_INT,
     HS_FIELD_DURATION,
+    HS_FIELD_STDOUT,
     HS_FIELD_ENUM,
     HS_FIELD_STRVEC,
 };
@@ -115,9 +119,6 @@ struct hs_field_choice {
 struct hs_field {
     const char *section;
     const char *name;
-    /* Optional second spelling, accepted on load and reported in suggestions
-     * under the canonical name. Lets dinit's words map onto systemd's. */
-    const char *alias;
     enum hs_field_kind kind;
     size_t offset;                        /* offsetof(struct hs_service_config, x) */
     const struct hs_field_choice *choices; /* NULL-terminated, for HS_FIELD_ENUM */
