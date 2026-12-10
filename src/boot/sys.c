@@ -93,12 +93,32 @@ static int s0_exec(struct hs_boot *b)
 {
     char full[BOOT_PATH_MAX];
     int fd;
+    int high;
 
     if (pjoin(full, sizeof(full), b, "/dev/console") != 0)
         return -ENAMETOOLONG;
     fd = open(full, O_RDWR | O_CLOEXEC);
     if (fd < 0)
         return -errno;
+    /* Move the descriptor out of 0..2 first, so the close below is
+     * unconditional and no path leaves a descriptor behind. */
+    high = fcntl(fd, F_DUPFD, STDERR_FILENO + 1);
+    if (high < 0) {
+        int err = errno;
+
+        (void)close(fd);
+        return -err;
+    }
+    (void)close(fd);
+    fd = high;
+
+    /* gcc-13's analyzer reports "leak of descriptor dup2(fd, 1)": the whole
+     * point of these three calls is to leave 0/1/2 open for the rest of the
+     * process, which is exactly what it flags. */
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
     if (dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0 ||
         dup2(fd, STDIN_FILENO) < 0) {
         int err = errno;
@@ -106,8 +126,10 @@ static int s0_exec(struct hs_boot *b)
         (void)close(fd);
         return -err;
     }
-    if (fd > STDERR_FILENO)
-        (void)close(fd);
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
+    (void)close(fd);
     return 0;
 }
 

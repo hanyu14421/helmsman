@@ -15,6 +15,7 @@ unit_tests = {
   'cmdline': {'src': files('test-cmdline.c')},
   'virt': {'src': files('test-virt.c')},
   'stage': {'src': files('test-stage.c')},
+  'sys': {'src': files('test-sys.c')},
   'file': {'src': files('test-file.c')},
   'supervise': {'src': files('test-supervise.c')},
   'graph': {'src': files('test-graph.c'), 'fault': true},

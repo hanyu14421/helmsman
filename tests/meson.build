@@ -29,6 +29,7 @@ test_sources = files(
   'unit/test-loading.c',
   'unit/test-virt.c',
   'unit/test-stage.c',
+  'unit/test-sys.c',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
   'fuzz/fuzz-ini.c',
