@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <sys/mount.h>
 #include <sys/stat.h>
 
 static char root[256];
@@ -30,10 +31,21 @@ static void fresh(void)
     stages = hs_boot_stages(&nstages);
 }
 
+/* Some CI systems run these tests with enough privilege that the mounts
+ * actually succeed. Detach whatever got mounted, or rm -rf fails on a busy
+ * mount point and buries the real result. */
 static void cleanup(void)
 {
+    static const char *const points[] = { "/run", "/dev/shm", "/dev/pts",
+                                          "/sys", "/proc", "/dev" };
+    char path[512];
     char cmd[512];
+    size_t i;
 
+    for (i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+        (void)snprintf(path, sizeof(path), "%s%s", root, points[i]);
+        (void)umount2(path, MNT_DETACH);
+    }
     (void)snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
     if (system(cmd) != 0)
         return;
@@ -82,7 +94,7 @@ static void test_prechecks_say_run(void)
     cleanup();
 }
 
-static void test_mounts_fail_cleanly(void)
+static void test_mounts_never_lie(void)
 {
     struct hs_boot b = { .root = root };
     static const char *const ids[] = { "S1", "S2", "S3", "S3b", "S3c", "S4" };
@@ -93,9 +105,13 @@ static void test_mounts_fail_cleanly(void)
         const struct hs_stage *st = stage_by_id(ids[i]);
         int rc = st->exec(&b);
 
-        /* Missing target directory, or no privileges, or an unsupported
-         * filesystem: all of them are an errno, never a crash and never 0. */
-        HS_CHECK(rc < 0);
+        /* Whether the mount went through depends on the privileges the test
+         * job happens to have. Both outcomes are fine; the rule that is not
+         * negotiable is that "0" means the result now verifies. */
+        if (rc == 0)
+            HS_EQ_I64(st->verify(&b), 0);
+        else
+            HS_CHECK(rc < 0);
     }
     cleanup();
 }
@@ -165,9 +181,11 @@ static void test_dev_run_creates_directories(void)
      * directory behind rather than reporting success. */
     (void)snprintf(path, sizeof(path), "%s/dev", root);
     HS_REQUIRE(mkdir(path, 0755) == 0);
-    HS_CHECK(st->exec(&b) < 0);
+    /* Mounted or not, the directory has to exist afterwards: the next stage
+     * (and anything that writes there) assumes it. */
+    (void)st->exec(&b);
     (void)snprintf(path, sizeof(path), "%s/dev/shm", root);
-    HS_CHECK(stat(path, &sb) == 0);
+    HS_CHECK(stat(path, &sb) == 0 && S_ISDIR(sb.st_mode));
     cleanup();
 }
 
@@ -176,7 +194,7 @@ int main(int argc, char **argv)
     static const struct hs_test_case cases[] = {
         { "table-shape", test_table_shape },
         { "prechecks-run", test_prechecks_say_run },
-        { "mounts-fail-cleanly", test_mounts_fail_cleanly },
+        { "mounts-never-lie", test_mounts_never_lie },
         { "verifies-missing", test_verifies_report_missing },
         { "console-precheck", test_console_precheck },
         { "long-root", test_long_root_is_refused },
