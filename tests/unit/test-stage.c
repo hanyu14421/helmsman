@@ -93,8 +93,8 @@ static void test_runs_in_order(void)
     struct hs_boot b = { .root = root };
     char *progress;
     static const struct hs_stage stages[] = {
-        { "S0", "one", false, p_yes, e_yes, v_yes },
-        { "S1", "two", false, p2, e2, NULL },
+        { "S0", "one", false, false, p_yes, e_yes, v_yes },
+        { "S1", "two", false, false, p2, e2, NULL },
     };
 
     fresh();
@@ -117,7 +117,7 @@ static void test_precheck_skips(void)
 {
     struct hs_boot b = { .root = root };
     static const struct hs_stage stages[] = {
-        { "S0", "skip", false, p_none, e_yes, v_yes },
+        { "S0", "skip", false, false, p_none, e_yes, v_yes },
     };
 
     fresh();
@@ -132,8 +132,8 @@ static void test_container_skips(void)
 {
     struct hs_boot b = { .root = root, .in_container = true };
     static const struct hs_stage stages[] = {
-        { "S5", "host-only", true, p_yes, e_yes, v_yes },
-        { "S0", "always", false, p_yes, e_yes, v_yes },
+        { "S5", "host-only", true, false, p_yes, e_yes, v_yes },
+        { "S0", "always", false, false, p_yes, e_yes, v_yes },
     };
 
     fresh();
@@ -149,8 +149,8 @@ static void test_exec_failure_stops_and_records(void)
     struct hs_boot b = { .root = root };
     char *failure;
     static const struct hs_stage stages[] = {
-        { "S1", "proc", false, p_yes, e_fail, v_yes },
-        { "S2", "sys", false, p2, e2, NULL },
+        { "S1", "proc", false, false, p_yes, e_fail, v_yes },
+        { "S2", "sys", false, false, p2, e2, NULL },
     };
 
     fresh();
@@ -180,7 +180,7 @@ static void test_verify_failure(void)
 {
     struct hs_boot b = { .root = root };
     static const struct hs_stage stages[] = {
-        { "S2", "sys", false, p_yes, e_yes, v_fail },
+        { "S2", "sys", false, false, p_yes, e_yes, v_fail },
     };
 
     fresh();
@@ -194,8 +194,8 @@ static void test_resume_skips_done(void)
 {
     struct hs_boot b = { .root = root };
     static const struct hs_stage stages[] = {
-        { "S0", "one", false, p_yes, e_yes, v_yes },
-        { "S1", "two", false, p2, e2, NULL },
+        { "S0", "one", false, false, p_yes, e_yes, v_yes },
+        { "S1", "two", false, false, p2, e2, NULL },
     };
 
     fresh();
@@ -213,10 +213,10 @@ static void test_ids_compare_whole_lines(void)
 {
     struct hs_boot b = { .root = root };
     static const struct hs_stage first[] = {
-        { "S5", "fstab", false, p_yes, e_yes, v_yes },
+        { "S5", "fstab", false, false, p_yes, e_yes, v_yes },
     };
     static const struct hs_stage second[] = {
-        { "S5.1", "fsck", false, p_yes, e_yes, v_yes },
+        { "S5.1", "fsck", false, false, p_yes, e_yes, v_yes },
     };
 
     fresh();
@@ -225,6 +225,124 @@ static void test_ids_compare_whole_lines(void)
     /* "S5" on the list must not make "S5.1" look done. */
     HS_EQ_ERR(hs_boot_run(&b, second, 1), 0);
     HS_EQ_U64(ntrace, 3);
+    cleanup();
+}
+
+/* -- deferral ------------------------------------------------------------- */
+
+/* A stage whose precondition cannot hold yet is not "done": it is retried at
+ * the end, when the stage that made it possible has run. S0 needs S3's
+ * devtmpfs, which is exactly this shape. */
+static int p_later_first_time(struct hs_boot *b)
+{
+    (void)b;
+    note("pre1");
+    return traced("exec3") ? 0 : 2;
+}
+
+static int e_early(struct hs_boot *b) { (void)b; note("exec3"); return 0; }
+
+static void test_deferred_stage_is_retried(void)
+{
+    struct hs_boot b = { .root = root };
+    char *progress;
+    static const struct hs_stage stages[] = {
+        { "S0", "console", false, false, p_later_first_time, e_yes, v_yes },
+        { "S3", "dev", false, false, p_yes, e_early, NULL },
+    };
+
+    fresh();
+    HS_EQ_ERR(hs_boot_run(&b, stages, 2), 0);
+    /* S0 pre (defer) -> S3 pre/exec -> S0 pre again, exec, verify. */
+    HS_EQ_U64(ntrace, 6);
+    HS_EQ_STR(trace[0], "pre1"); /* S0, deferred */
+    HS_EQ_STR(trace[1], "pre1"); /* S3 */
+    HS_EQ_STR(trace[2], "exec3");
+    HS_EQ_STR(trace[3], "pre1"); /* S0 again */
+    HS_EQ_STR(trace[4], "exec1");
+    HS_EQ_STR(trace[5], "verify1");
+
+    progress = slurp("/run/helmsman/boot-stage");
+    HS_CHECK(progress != NULL);
+    /* Recorded after the success, and in the order they were completed. */
+    HS_EQ_STR(progress, "S3\nS0\n");
+    free(progress);
+    cleanup();
+}
+
+/* Still impossible on the second pass: logged, and deliberately absent from
+ * the progress file so the next boot tries again. */
+static int p_never(struct hs_boot *b) { (void)b; note("pre1"); return 2; }
+
+static void test_deferred_forever_is_not_recorded(void)
+{
+    struct hs_boot b = { .root = root };
+    static const struct hs_stage stages[] = {
+        { "S0", "console", false, false, p_never, e_yes, v_yes },
+    };
+
+    fresh();
+    HS_EQ_ERR(hs_boot_run(&b, stages, 1), 0);
+    HS_EQ_U64(ntrace, 2); /* prechecked twice, never executed */
+    HS_CHECK(!traced("exec1"));
+    HS_CHECK(slurp("/run/helmsman/boot-stage") == NULL);
+    cleanup();
+}
+
+/* -- progress across the /run mount --------------------------------------- */
+
+/* S4 mounts tmpfs over /run, which hides the file the record lives in. The
+ * exec below does the hiding the same way: it empties the directory. */
+static int e_replaces_run(struct hs_boot *b)
+{
+    char cmd[1200];
+    char dir[512];
+
+    note("exec1");
+    (void)snprintf(dir, sizeof(dir), "%s/run", b->root);
+    (void)snprintf(cmd, sizeof(cmd), "rm -rf %s/run; mkdir -p %s/run", dir, dir);
+    if (system(cmd) != 0)
+        return -EIO;
+    return 0;
+}
+
+static void test_progress_survives_the_run_mount(void)
+{
+    struct hs_boot b = { .root = root };
+    char *progress;
+    static const struct hs_stage stages[] = {
+        { "S1", "proc", false, false, p_yes, e_early, NULL },
+        { "S4", "run", false, true, p_yes, e_replaces_run, NULL },
+    };
+
+    fresh();
+    HS_EQ_ERR(hs_boot_run(&b, stages, 2), 0);
+    progress = slurp("/run/helmsman/boot-stage");
+    HS_CHECK(progress != NULL);
+    /* S1 was written before the mount, S4 after it: both have to be there, or
+     * the next boot repeats S1. */
+    HS_EQ_STR(progress, "S1\nS4\n");
+    free(progress);
+    cleanup();
+}
+
+/* The record is not restored when the stage fails: the mount did not happen,
+ * so the old file is still the truth, and the stage must not be recorded. */
+static void test_failed_mount_leaves_progress_alone(void)
+{
+    struct hs_boot b = { .root = root };
+    char *progress;
+    static const struct hs_stage stages[] = {
+        { "S1", "proc", false, false, p_yes, e_early, NULL },
+        { "S4", "run", false, true, p_yes, e_fail, NULL },
+    };
+
+    fresh();
+    HS_EQ_ERR(hs_boot_run(&b, stages, 2), 1);
+    progress = slurp("/run/helmsman/boot-stage");
+    HS_CHECK(progress != NULL);
+    HS_EQ_STR(progress, "S1\n");
+    free(progress);
     cleanup();
 }
 
@@ -238,6 +356,10 @@ int main(int argc, char **argv)
         { "verify-failure", test_verify_failure },
         { "resume", test_resume_skips_done },
         { "whole-line-ids", test_ids_compare_whole_lines },
+        { "deferred-retried", test_deferred_stage_is_retried },
+        { "deferred-forever", test_deferred_forever_is_not_recorded },
+        { "progress-across-run", test_progress_survives_the_run_mount },
+        { "failed-mount-keeps-progress", test_failed_mount_leaves_progress_alone },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

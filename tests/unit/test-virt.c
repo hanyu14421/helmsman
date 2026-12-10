@@ -217,6 +217,27 @@ static void test_bare_metal_manager_rule(void)
     cleanup();
 }
 
+/* The rule that keeps a development run from mounting over the machine it
+ * runs on. Only four answers matter, and a test tree always wins. */
+static void test_may_mount_root(void)
+{
+    /* A test tree is never the machine, whoever we are. */
+    HS_CHECK(hs_virt_may_mount_root(false, false, false, true));
+    HS_CHECK(hs_virt_may_mount_root(true, false, false, true));
+
+    /* PID 1 is the machine's manager: it may. */
+    HS_CHECK(hs_virt_may_mount_root(true, false, false, false));
+
+    /* A container fills its own root: it may. */
+    HS_CHECK(hs_virt_may_mount_root(false, true, false, false));
+
+    /* A private mount namespace contains the damage: it may. */
+    HS_CHECK(hs_virt_may_mount_root(false, false, true, false));
+
+    /* A plain process on the host: it may not. */
+    HS_CHECK(!hs_virt_may_mount_root(false, false, false, false));
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -229,6 +250,7 @@ int main(int argc, char **argv)
         { "pid-namespace", test_pid_namespace },
         { "chroot-initrd", test_chroot_and_initrd },
         { "bare-metal-manager", test_bare_metal_manager_rule },
+        { "may-mount-root", test_may_mount_root },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

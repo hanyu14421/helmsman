@@ -7,7 +7,9 @@ set -eu
 
 bin=$1
 wrk=$(mktemp -d)
-trap 'rm -rf "$wrk"' EXIT
+wrk2=$wrk-console
+wrk3=$wrk-refused
+trap 'rm -rf "$wrk" "$wrk2" "$wrk3"' EXIT
 
 fail() {
     echo "FAIL: $*" >&2
@@ -34,23 +36,49 @@ grep -q "boot failed at S1" "$wrk/log" ||
 grep -q "^S1:" "$wrk/run/helmsman/boot-failure.log" ||
     fail "boot-failure.log does not name the stage"
 
-# S0 has no console to reach, so it is skipped and recorded as done; S1 failed
-# and must not be on the list, or a re-exec would skip the retry.
-[ -f "$wrk/run/helmsman/boot-stage" ] ||
-    fail "no progress file was written"
-grep -qx "S0" "$wrk/run/helmsman/boot-stage" ||
-    fail "S0 was not recorded"
-if grep -qx "S1" "$wrk/run/helmsman/boot-stage"; then
-    fail "a failed stage was recorded as done"
+# S0 has no console to reach in this tree: it must NOT be recorded, because the
+# console may appear later (S3's devtmpfs provides it on a real boot) and an
+# "S0 done" written now would be a lie no later run could undo.
+grep -q "S0 console: cannot run yet, will retry" "$wrk/log" ||
+    fail "S0 was not deferred"
+if [ -f "$wrk/run/helmsman/boot-stage" ]; then
+    if grep -qx "S0" "$wrk/run/helmsman/boot-stage"; then
+        fail "a deferred S0 was recorded as done"
+    fi
+    if grep -qx "S1" "$wrk/run/helmsman/boot-stage"; then
+        fail "a failed stage was recorded as done"
+    fi
 fi
 
-# Re-running must not redo S0 (it is on the list) and must fail again on S1.
+# Re-running must retry S0 again (it is not on the list) and fail again on S1.
 "$bin" --allow-non-pid1 --early-boot --root="$wrk" --once >"$wrk/log2" 2>&1 ||
     fail "the second run exited non-zero"
-grep -q "S0 console: already done" "$wrk/log2" ||
-    fail "the second run redid S0"
+grep -q "S0 console: cannot run yet, will retry" "$wrk/log2" ||
+    fail "the second run did not retry S0"
+grep -q "S0 console: already done" "$wrk/log2" &&     fail "the second run treated S0 as done"
 grep -q "boot failed at S1" "$wrk/log2" ||
     fail "the second run did not retry S1"
+
+# A tree that does have a console: S0 runs, records itself, and the manager's
+# own later output goes to that console -- that is what a console is for.
+mkdir -p "$wrk2/dev"
+: >"$wrk2/dev/console"
+"$bin" --allow-non-pid1 --early-boot --root="$wrk2" --once >"$wrk2/out" 2>&1 ||
+    fail "the console run exited non-zero"
+grep -qx "S0" "$wrk2/run/helmsman/boot-stage" ||
+    fail "S0 was not recorded when the console existed"
+grep -q "boot S0 console: done" "$wrk2/dev/console" ||
+    fail "S0 did not point our output at the console"
+
+# A non-PID-1 process without the development flag is refused before it can
+# touch anything: no stage runs, no file is created.
+mkdir -p "$wrk3"
+if "$bin" --early-boot --root="$wrk3" --once >"$wrk3/out" 2>&1; then
+    fail "a non-PID-1 process was allowed to run the early boot"
+fi
+grep -q "PID 1 only" "$wrk3/out" || fail "the PID 1 refusal was not reported"
+grep -q "boot S0" "$wrk3/out" && fail "stages ran before the PID 1 check"
+[ -e "$wrk3/run" ] && fail "the refused run created files"
 
 # And the environment line has to say what we are, since every stage above
 # depends on that answer.

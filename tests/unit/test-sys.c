@@ -139,8 +139,9 @@ static void test_console_precheck(void)
     int fd;
 
     fresh();
-    /* No console under this root: the stage must not run its exec. */
-    HS_EQ_I64(st->pre(&b), 1);
+    /* No console under this root yet: not "skip" -- defer, so a later stage
+     * that brings /dev in (S3's devtmpfs) gets a chance to make it possible. */
+    HS_EQ_I64(st->pre(&b), 2);
 
     (void)snprintf(path, sizeof(path), "%s/dev", root);
     HS_REQUIRE(mkdir(path, 0755) == 0);
@@ -148,8 +149,8 @@ static void test_console_precheck(void)
     fd = open(path, O_WRONLY | O_CREAT, 0644);
     HS_REQUIRE(fd >= 0);
     (void)close(fd);
-    /* A plain file opens fine, so the precheck now says "do it". It is not
-     * our business to require a tty before trying. */
+    /* A plain file opens fine and is not our stdout, so: run the dup2. It is
+     * not our business to require a tty before trying. */
     HS_EQ_I64(st->pre(&b), 0);
     cleanup();
 }
