@@ -110,6 +110,51 @@ int hs_supervisor_load_file(struct hs_supervisor *sup, const char *path,
     return rc;
 }
 
+/*
+ * Replace a service's configuration from a file, keeping the service object.
+ *
+ * Only legal while nothing is running: the config is what a running child was
+ * started from, and swapping it underneath would make `status` describe a
+ * process that never existed. A parse error keeps the old config, so a half
+ * written file cannot leave the manager with a service it cannot describe.
+ */
+int hs_supervisor_replace_file(struct hs_supervisor *sup, struct hs_service *svc,
+                               const char *path, struct hs_diag_list *diags,
+                               char *err, size_t cap)
+{
+    struct hs_service_config cfg;
+    char *text;
+    size_t len = 0;
+    int rc;
+
+    if (!sup || !svc || !path)
+        return -EINVAL;
+    text = hs_file_read(path, 1024 * 1024, &len);
+    if (!text) {
+        if (err)
+            (void)snprintf(err, cap, "cannot read %s", path);
+        return -errno;
+    }
+    hs_service_config_init(&cfg);
+    rc = hs_unit_load(text, len, &cfg, diags);
+    free(text);
+    if (rc != 0) {
+        first_error(diags, err, cap);
+        hs_service_config_free(&cfg);
+        return rc < 0 ? rc : -EINVAL;
+    }
+    hs_service_config_free(&svc->cfg);
+    svc->cfg = cfg;
+    /* The old pointer arrays name services by position; they are rebuilt by
+     * the caller's link pass, which every caller runs right after this. */
+    svc->nreq = 0;
+    svc->nmil = 0;
+    svc->nwant = 0;
+    svc->dep_missing = false;
+    hs_log(HS_LOG_NOTICE, "service %s: configuration reloaded", svc->name);
+    return 0;
+}
+
 /* True when any other service still names `svc` in a dependency field. */
 static bool referenced_by_other(const struct hs_supervisor *sup,
                                 const struct hs_service *svc)
@@ -135,7 +180,7 @@ static bool referenced_by_other(const struct hs_supervisor *sup,
     return false;
 }
 
-static bool is_quiescent(const struct hs_service *svc)
+bool hs_service_is_quiescent(const struct hs_service *svc)
 {
     return svc->rt.state == HS_SVC_STOPPED && svc->pid <= 0 &&
            svc->stop_pid <= 0 && !svc->start_pending && !svc->waiting_deps && !svc->restart_timer &&
@@ -155,7 +200,7 @@ int hs_supervisor_unload(struct hs_supervisor *sup, const char *name,
             (void)snprintf(err, cap, "no such unit");
         return -ENOENT;
     }
-    if (!is_quiescent(svc)) {
+    if (!hs_service_is_quiescent(svc)) {
         if (err)
             (void)snprintf(err, cap, "still active");
         return -EBUSY;

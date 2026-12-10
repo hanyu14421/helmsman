@@ -77,6 +77,135 @@ static void apply_wants_links(struct hs_supervisor *sup,
     }
 }
 
+/* True when `names` holds `name`. */
+static bool listed(const struct hs_strvec *names, const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < names->len; i++) {
+        if (strcmp(names->items[i], name) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* Unload the units that a rescan says are gone. Collected first, because
+ * unloading frees the service and shifts everything behind it. */
+static size_t drop_vanished(struct hs_supervisor *sup,
+                            const struct hs_unit_dirs *dirs,
+                            const struct hs_strvec *names)
+{
+    struct hs_strvec gone = { NULL, 0 };
+    size_t count = hs_supervisor_service_count(sup);
+    size_t removed = 0;
+    size_t i;
+
+    for (i = 0; i < count; i++) {
+        struct hs_service *svc = hs_supervisor_service_at(sup, i);
+        char path[512];
+        bool present;
+
+        if (!svc || !svc->from_dirs)
+            continue;
+        present = listed(names, svc->name) &&
+                  hs_unit_resolve(dirs, svc->name, path, sizeof(path)) == 0 &&
+                  !hs_unit_masked_path(path);
+        if (present)
+            continue;
+        if (!hs_service_is_quiescent(svc)) {
+            hs_log(HS_LOG_WARN,
+                   "service %s: gone from disk but still active, kept", svc->name);
+            continue;
+        }
+        if (hs_strvec_push_dup(&gone, svc->name) != 0)
+            break;
+    }
+    for (i = 0; i < gone.len; i++) {
+        char why[128];
+
+        if (hs_supervisor_unload(sup, gone.items[i], why, sizeof(why)) == 0)
+            removed++;
+        else
+            hs_log(HS_LOG_WARN, "service %s: kept: %s", gone.items[i], why);
+    }
+    hs_strvec_clear(&gone);
+    return removed;
+}
+
+int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
+                              const struct hs_unit_dirs *dirs,
+                              char *err, size_t cap)
+{
+    struct hs_strvec names = { NULL, 0 };
+    size_t added = 0;
+    size_t updated = 0;
+    size_t active = 0;
+    size_t failed = 0;
+    size_t removed;
+    size_t i;
+
+    if (!sup || !dirs)
+        return -EINVAL;
+    if (hs_unit_scan(dirs, &names) != 0) {
+        if (err)
+            (void)snprintf(err, cap, "cannot scan unit directories");
+        return -EINVAL;
+    }
+    for (i = 0; i < names.len; i++) {
+        const char *name = names.items[i];
+        struct hs_diag_list diags;
+        struct hs_service *svc;
+        char path[512];
+        char why[192];
+
+        if (hs_unit_resolve(dirs, name, path, sizeof(path)) != 0)
+            continue;
+        if (hs_unit_masked_path(path))
+            continue; /* reported by drop_vanished as "gone" */
+        hs_diag_init(&diags);
+        svc = hs_supervisor_find(sup, name);
+        if (!svc) {
+            if (hs_supervisor_load_file(sup, path, &diags, why, sizeof(why)) == 0) {
+                svc = hs_supervisor_find(sup, name);
+                if (svc)
+                    svc->from_dirs = true;
+                added++;
+            } else {
+                hs_log(HS_LOG_WARN, "unit %s: rejected: %s", name, why);
+                failed++;
+            }
+            continue;
+        }
+        if (!hs_service_is_quiescent(svc)) {
+            /* Running from a config we are not going to change underneath it. */
+            active++;
+            continue;
+        }
+        if (hs_supervisor_replace_file(sup, svc, path, &diags, why,
+                                       sizeof(why)) == 0) {
+            svc->from_dirs = true;
+            updated++;
+        } else {
+            hs_log(HS_LOG_WARN, "unit %s: kept the old config: %s", name, why);
+            failed++;
+        }
+    }
+    removed = drop_vanished(sup, dirs, &names);
+    apply_wants_links(sup, dirs);
+    (void)hs_supervisor_link_deps(sup);
+    hs_deps_notify(sup);
+    hs_strvec_clear(&names);
+
+    if (active > 0)
+        hs_log(HS_LOG_NOTICE,
+               "reload: %zu unit(s) still active; restart them to apply changes",
+               active);
+    if (err)
+        (void)snprintf(err, cap, "%zu new, %zu updated, %zu removed, %zu active, %zu failed",
+                       added, updated, removed, active, failed);
+    return 0;
+}
+
 int hs_supervisor_load_dirs(struct hs_supervisor *sup,
                             const struct hs_unit_dirs *dirs,
                             char *err, size_t cap)
@@ -114,6 +243,10 @@ int hs_supervisor_load_dirs(struct hs_supervisor *sup,
         }
         hs_diag_init(&diags);
         if (hs_supervisor_load_file(sup, path, &diags, why, sizeof(why)) == 0) {
+            struct hs_service *svc = hs_supervisor_find(sup, names.items[i]);
+
+            if (svc)
+                svc->from_dirs = true;
             loaded++;
             continue;
         }
