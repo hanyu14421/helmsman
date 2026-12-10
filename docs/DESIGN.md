@@ -606,7 +606,7 @@ CI 里出现的选项就是全部选项，不多不少：
 |---|---|---|
 | `hs_clock_set_monotonic_hook()` | `clock.h` | 没有它，定时器用例只能真睡；有了它，整个 timer 套件在微秒内跑完，且不会在慢 CI 上抖 |
 | `hs_loop_run_once()` | `loop.h` | 一次迭代一个断言对象。`hs_loop_run()` 只是循环调用它，测试与生产走同一条路径 |
-| `__wrap_calloc` | 链接期，`-Wl,--wrap=calloc` | 分配失败路径不注入就永远跑不到；只对需要的那个目标开，不污染全局 |
+| `hs_alloc()` / `hs_alloc_set_override()` | `src/core/alloc.h` | 内部申请一律走这一层。分配失败路径不注入就永远跑不到，而链接期打桩（`--wrap=calloc`）会被 LTO 和"常量尺寸 calloc 折成 malloc+memset"静默绕开——这两种情况都真在 CI 上发生过 |
 
 框架本身的规矩：
 

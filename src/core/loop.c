@@ -2,6 +2,7 @@
 #include "helmsman/loop.h"
 #include "helmsman/clock.h"
 
+#include "alloc.h"
 #include "loop-internal.h"
 
 #include <errno.h>
@@ -15,7 +16,7 @@
 
 struct hs_loop *hs_loop_new(void)
 {
-    struct hs_loop *loop = calloc(1, sizeof(*loop));
+    struct hs_loop *loop = hs_alloc(sizeof(*loop));
 
     if (!loop)
         return NULL;
@@ -75,7 +76,7 @@ int hs_loop_add_fd(struct hs_loop *loop, int fd, uint32_t events,
     if (!loop || fd < 0 || !handler)
         return -EINVAL;
 
-    src = calloc(1, sizeof(*src));
+    src = hs_alloc(sizeof(*src));
     if (!src)
         return -ENOMEM;
 
@@ -174,7 +175,7 @@ int hs_loop_defer(struct hs_loop *loop, hs_loop_defer_handler handler,
     if (!loop || !handler)
         return -EINVAL;
 
-    defer = calloc(1, sizeof(*defer));
+    defer = hs_alloc(sizeof(*defer));
     if (!defer)
         return -ENOMEM;
 

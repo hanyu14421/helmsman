@@ -1,25 +1,29 @@
 /*
- * Allocation fault injection.
+ * Allocation fault injection, on top of the hs_alloc() seam in src/core.
  *
- * Linked into selected test binaries with -Wl,--wrap=calloc, so the failure
- * path of every allocation in the loop is exercised without touching
- * production code. A PID 1 that dies because calloc returned NULL on a full
- * /run is not acceptable, and that path is otherwise never executed.
+ * The seam is production code on purpose: -Wl,--wrap=calloc is defeated by LTO
+ * and by the optimiser folding a constant-size calloc into malloc+memset, and
+ * a test that cannot make allocation fail says nothing about the -ENOMEM path.
+ * A PID 1 that dies because calloc returned NULL on a full /run is not
+ * acceptable, so that path is executed on every CI run.
  */
 #ifndef HELMSMAN_TEST_FAULT_H
 #define HELMSMAN_TEST_FAULT_H
 
 #include "helmsman/compat.h"
 
-/* Fail the n-th calloc from now (1 = the very next one), then disarm. */
+/* Take over hs_alloc(); call once at the start of a binary that needs it. */
+void hs_fault_install(void);
+
+/* Fail the n-th allocation from now (1 = the very next one), then disarm. */
 void hs_fault_fail_calloc_on(int nth);
 
-/* Fail every calloc until re-armed or cleared. */
+/* Fail every allocation until re-armed or cleared. */
 void hs_fault_fail_all_calloc(bool enable);
 
 void hs_fault_disarm(void);
 
-/* Number of calloc calls observed since the last disarm. */
+/* Number of allocations observed since the last disarm. */
 int hs_fault_callocs_seen(void);
 
 #endif /* HELMSMAN_TEST_FAULT_H */

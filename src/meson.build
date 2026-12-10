@@ -2,6 +2,7 @@ core_sources = files(
   'core/clock.c',
   'core/loop.c',
   'core/loop-timer.c',
+  'core/alloc.c',
   'log/log.c',
   'util/strerror.c',
 )

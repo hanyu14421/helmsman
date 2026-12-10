@@ -1,7 +1,7 @@
 /*
  * Loop lifecycle, re-entry protection, iteration accounting, and allocation
- * failure. Built with -Wl,--wrap=calloc (see meson), so the -ENOMEM paths are
- * actually executed rather than assumed.
+ * failure. hs_fault_install() takes over the allocation seam, so the -ENOMEM
+ * paths are executed rather than assumed.
  */
 #include "helmsman/compat.h"
 #include "helmsman/loop.h"
@@ -186,5 +186,6 @@ int main(int argc, char **argv)
         { "defer_survives_calloc_failure", test_defer_survives_calloc_failure },
     };
 
+    hs_fault_install();
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
 }

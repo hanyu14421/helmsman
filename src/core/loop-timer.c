@@ -10,6 +10,7 @@
 #include "helmsman/clock.h"
 #include "helmsman/loop.h"
 
+#include "alloc.h"
 #include "loop-internal.h"
 
 #include <errno.h>
@@ -63,7 +64,7 @@ int hs_loop_timer_add(struct hs_loop *loop, uint64_t deadline_msec,
     if (!loop || !handler)
         return -EINVAL;
 
-    timer = calloc(1, sizeof(*timer));
+    timer = hs_alloc(sizeof(*timer));
     if (!timer)
         return -ENOMEM;
 
