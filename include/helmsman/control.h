@@ -1,0 +1,85 @@
+/*
+ * The control protocol: one request per line, one reply per line, plain text.
+ *
+ * Kept free of sockets and of the supervisor on purpose. Parsing and formatting
+ * are the parts that get fuzzed and unit-tested; the transport is a thin layer
+ * on top.
+ *
+ * Requests look like:
+ *
+ *     HELMSMAN 1            handshake, first line of every connection
+ *     <id> <verb> [arg]     a command; <id> is optional and echoed back
+ *
+ * Replies:
+ *
+ *     OK 1                  handshake accepted
+ *     DONE <id> <payload>   command completed
+ *     FAILED <id> <reason>  command refused
+ *
+ * Numbers are decimal and bounded; payloads never contain a newline, so a
+ * client can read one line per reply without escaping anything.
+ */
+#ifndef HELMSMAN_CONTROL_H
+#define HELMSMAN_CONTROL_H
+
+#include "helmsman/compat.h"
+
+#define HS_CTL_PROTOCOL 1u
+#define HS_CTL_LINE_MAX 512
+#define HS_CTL_ARG_MAX 64
+
+enum hs_ctl_verb {
+    HS_CTL_LIST = 0,
+    HS_CTL_STATUS,
+    HS_CTL_START,
+    HS_CTL_STOP,
+    HS_CTL_RESTART,
+    HS_CTL_SHUTDOWN,
+    HS_CTL_VERSION,
+    HS_CTL_HELLO,   /* the HELMSMAN <n> line */
+    HS_CTL_UNKNOWN,
+};
+
+struct hs_ctl_request {
+    unsigned long id;
+    enum hs_ctl_verb verb;
+    char arg[HS_CTL_ARG_MAX];
+};
+
+/*
+ * Parse one line (no trailing newline). Returns 0, -EINVAL for a malformed
+ * line, -EPROTO for an unknown verb, -ENOSPC when the line is too long or the
+ * argument is empty where one is required. `err` receives a short explanation
+ * on any negative return.
+ */
+int hs_ctl_parse(const char *line, size_t len, struct hs_ctl_request *req,
+                 char *err, size_t errcap);
+
+const char *hs_ctl_verb_name(enum hs_ctl_verb verb);
+bool hs_ctl_verb_needs_arg(enum hs_ctl_verb verb);
+
+/* Each returns the number of bytes written, or -ENOSPC. Never truncates
+ * mid-line silently: a reply that does not fit is reported as too long. */
+int hs_ctl_reply_hello(char *buf, size_t cap);
+int hs_ctl_reply_done(char *buf, size_t cap, unsigned long id, const char *payload);
+int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *reason);
+
+/* ---- server ------------------------------------------------------------ */
+
+struct hs_control;
+struct hs_loop;
+struct hs_supervisor;
+
+#define HS_CTL_DEFAULT_PATH "/run/helmsman/control"
+
+/*
+ * Listen on a Unix socket and serve commands against `sup`. The socket is
+ * created 0600: commanding the manager is a root-only operation.
+ * Returns 0, or -errno when the socket cannot be set up (in that case the
+ * manager keeps running without a control plane and says so).
+ */
+int hs_control_open(struct hs_loop *loop, struct hs_supervisor *sup,
+                    const char *path, struct hs_control **out);
+void hs_control_close(struct hs_control *ctl);
+
+#endif /* HELMSMAN_CONTROL_H */

@@ -52,6 +52,14 @@ static struct hs_service *find_service(const struct hs_supervisor *sup,
     return NULL;
 }
 
+struct hs_service *hs_supervisor_find(struct hs_supervisor *sup,
+                                      const char *name)
+{
+    if (!sup || !name || name[0] == '\0')
+        return NULL;
+    return find_service(sup, name);
+}
+
 static int link_list(struct hs_supervisor *sup, struct hs_service *svc,
                      const struct hs_strvec *names, struct hs_service **dst,
                      size_t *ndst, bool required)

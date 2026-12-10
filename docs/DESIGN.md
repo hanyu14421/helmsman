@@ -307,6 +307,18 @@ static inline bool is_failure(stopped_reason_t r) {
 
 **没有 job 对象。** 每个服务只有一个目标状态；重复请求只是再次设置同一个目标。已在运行时回"已在运行"，正在启动时回"正在启动"。
 
+### 9.1.1 落地结论（M3 第一块）
+
+- **线路格式**：`HELMSMAN <版本>` 握手 → `OK <版本>`；命令 `<id> <verb> [arg]`（id 可省，省时为 0）；应答 `DONE <id> <payload>` / `FAILED <id> <reason>`。一行一条，payload 里没有换行，客户端按行读即可。
+- **本期全部同步**：命令回 `DONE` 时结果已确定。`ACCEPTED` 留给将来真正异步的命令（`catlog`、`subscribe`），现在不做，是因为没有异步工作却先发 `ACCEPTED` 是空头承诺。
+- **`<id>` 现在就存在**：客户端不必解析自己的 id 回来，格式已经定型，加异步时不用改协议。
+- **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
+- **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
+- **连接上限 8，行上限 512 字节**。超长行回 `FAILED 0 line too long` 并断开，不无限缓冲。
+- **有控制面时不自动退出**：`quit_when_idle` 只在没有控制面的开发模式下启用，"全部停了"是客户端可以再拉起来的状态。
+- 客户端 `helmsmanctl` 只做"连一次、发一条、打一行"，重试/等待属于管理器。
+
 ### 9.2 通知面（服务 → 管理器）
 
 精确兼容 systemd 的环境变量约定，零库依赖：
@@ -676,7 +688,7 @@ CI 里出现的选项就是全部选项，不多不少：
 | M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
 | | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
 | M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 dinit 别名、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
-| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 |
+| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 第一块已完成：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、7 个协议用例 + `fuzz-ctl` + `integration/control.sh`；待办：`catlog` / `subscribe` / `reload` / `enable` / `mask` 与异步应答 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |
 | M5 | socket / timer / mount 单元 | 三类激活用例 |
 | M6 | 容器模式 + cgroup + capabilities | 容器判定链、`cgroup.kill` |

@@ -83,6 +83,10 @@ int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
 void hs_supervisor_stop_dependents(struct hs_supervisor *sup,
                                    struct hs_service *svc);
 
+/* Look up a service by unit name; ".service" may be omitted on either side. */
+struct hs_service *hs_supervisor_find(struct hs_supervisor *sup,
+                                      const char *name);
+
 /* Read-only iteration over the services, in creation order. */
 size_t hs_supervisor_service_count(const struct hs_supervisor *sup);
 struct hs_service *hs_supervisor_service_at(const struct hs_supervisor *sup,

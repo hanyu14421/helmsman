@@ -12,7 +12,7 @@ libhelmsman_core_fuzz = static_library('helmsman_core_fuzz',
   c_args: fuzz_san,
   pic: true)
 
-fuzzers = ['clock', 'log-fields', 'ini']
+fuzzers = ['clock', 'log-fields', 'ini', 'ctl']
 
 foreach name : fuzzers
   executable('fuzz-' + name,

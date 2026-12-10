@@ -3,11 +3,12 @@
 A PID 1 service manager in C. Single-threaded, no locks, no sandbox, no binary
 log format.
 
-Status: **M2 done** — build skeleton, compatibility layer, event loop, logging,
+Status: **M3 in progress** — build skeleton, compatibility layer, event loop, logging,
 unit loader with its checker, four-state state machine, process supervision
 (fork/exec, reaping, TERM→KILL escalation, restart policy), and the dependency
 graph with its scheduler (Requires= / Wants= / Depends-ms= / After= / Before=,
-cycle detection, stop propagation). The control plane and `helmsmanctl` are M3.
+cycle detection, stop propagation), and the control socket with its client
+(`helmsmanctl`: list, status, start, stop, restart, shutdown).
 
 ## Build
 
@@ -37,6 +38,7 @@ src/core/           event loop, clock
 src/log/            logging, console
 src/unit/           unit files: INI reader, field table, loader, diagnostics, graph
 src/service/        state machine, process spawning, supervisor, dependencies
+src/control/        control protocol and its Unix socket server
 src/util/           small wrappers (strings, strerror)
 src/main/           entry point, PID 1 bootstrap
 tools/              helmsman-check, build-time line-limit checker
@@ -69,6 +71,21 @@ early boot lands):
 anything they `Requires=` is started first. `--once` exits as soon as startup
 has settled. Without it the manager runs until every service has stopped. The
 exit status is nonzero when any unit ended failed.
+
+## Control socket
+
+```sh
+./build/src/helmsman --allow-non-pid1 --control=/run/helmsman/control \
+    --unit=/etc/helmsman/base.service
+./build/src/helmsmanctl --socket=/run/helmsman/control list
+./build/src/helmsmanctl --socket=/run/helmsman/control status base
+./build/src/helmsmanctl --socket=/run/helmsman/control stop base
+./build/src/helmsmanctl --socket=/run/helmsman/control shutdown
+```
+
+The socket is created 0600: commanding the manager is a root operation. With a
+control socket the manager no longer exits when the last service stops — that
+is a state a client can start again from.
 
 ## Checking unit files
 

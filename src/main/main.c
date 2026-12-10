@@ -7,9 +7,11 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
+#include "helmsman/control.h"
 #include "helmsman/file.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
+#include "helmsman/strerror.h"
 #include "helmsman/supervise.h"
 #include "helmsman/unit.h"
 #include "helmsman/version.h"
@@ -29,6 +31,7 @@ struct options {
     enum hs_log_level level;
     bool allow_non_pid1;
     bool once;
+    const char *control_path;
     const char *unit_paths[HS_UNIT_ARGS_MAX];
     size_t unit_count;
 };
@@ -38,6 +41,7 @@ struct runtime {
     int signal_fd;
     uint64_t started_msec;
     struct hs_supervisor *sup;
+    struct hs_control *ctl;
 };
 
 static void usage(FILE *out)
@@ -50,6 +54,7 @@ static void usage(FILE *out)
         "  --allow-non-pid1                        run outside PID 1 (development only)\n"
         "  --unit=FILE                             load a unit; may repeat (development only)\n"
         "  --once                                  exit once startup has settled\n"
+        "  --control=PATH                          serve the control socket at PATH\n"
         "  --version                               print version and exit\n"
         "  --help                                  print this text and exit\n");
 }
@@ -104,6 +109,10 @@ static int parse_args(int argc, char **argv, struct options *opts)
         }
         if (strcmp(arg, "--once") == 0) {
             opts->once = true;
+            continue;
+        }
+        if (strncmp(arg, "--control=", 10) == 0) {
+            opts->control_path = arg + 10;
             continue;
         }
         if (strncmp(arg, "--unit=", 7) == 0) {
@@ -249,7 +258,7 @@ static int load_unit(struct runtime *rt, const char *path)
     return 0;
 }
 
-static int run_units(struct runtime *rt, bool once)
+static int run_units(struct runtime *rt, bool once, bool serve_control)
 {
     size_t i;
     size_t n;
@@ -274,7 +283,10 @@ static int run_units(struct runtime *rt, bool once)
         /* "Settled" is checked after every state change, and everything we
          * care about happened before this call, so check it now too. */
         hs_supervisor_set_quit_when_settled(rt->sup, true);
-    } else {
+    } else if (!serve_control) {
+        /* Without a control socket this is a developer run: stop when the
+         * last service stops. With one, "everything stopped" is a legitimate
+         * state a client can stop and start again from. */
         hs_supervisor_set_quit_when_idle(rt->sup, true);
     }
     return worst;
@@ -287,6 +299,7 @@ int main(int argc, char **argv)
         .allow_non_pid1 = false,
     };
     struct runtime rt;
+    char buf[64];
     int rc;
 
     rc = parse_args(argc, argv, &opts);
@@ -341,7 +354,18 @@ int main(int argc, char **argv)
                 return rc;
             }
         }
-        (void)run_units(&rt, opts.once);
+        (void)run_units(&rt, opts.once, opts.control_path != NULL);
+    }
+
+    if (opts.control_path) {
+        rc = rt.sup ? hs_control_open(rt.loop, rt.sup, opts.control_path, &rt.ctl)
+                    : -EINVAL;
+        if (rc < 0)
+            hs_log(HS_LOG_WARN, "control socket %s not available (%s)",
+                   opts.control_path, hs_strerror(-rc, buf, sizeof(buf)));
+        else
+            hs_log(HS_LOG_NOTICE, "control socket listening on %s",
+                   opts.control_path);
     }
 
     rc = hs_loop_run(rt.loop);
@@ -365,6 +389,7 @@ int main(int argc, char **argv)
             }
         }
     }
+    hs_control_close(rt.ctl);
     if (rt.sup)
         hs_supervisor_free(rt.sup);
     if (rt.signal_fd >= 0)
