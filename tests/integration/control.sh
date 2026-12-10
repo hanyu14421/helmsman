@@ -35,16 +35,19 @@ chmod +x "$wrk/envwrite.sh"
 cat > "$wrk/envcheck.service" <<UNIT
 [Service]
 Type=oneshot
+AutoStart=false
 ExecStart=/bin/sh $wrk/envwrite.sh $wrk/env.out
 UNIT
 cat > "$wrk/envwin.service" <<UNIT
 [Service]
 Type=oneshot
+AutoStart=false
 Environment=HELMSMAN_TEST_VAR=from-unit
 ExecStart=/bin/sh $wrk/envwrite.sh $wrk/env2.out
 UNIT
 cat > "$wrk/sleeper.service" <<UNIT
 [Service]
+AutoStart=false
 ExecStart=/bin/sleep 30
 UNIT
 
@@ -172,6 +175,16 @@ case $out in
 *terminated-by-signal*) ;;
 *) fail "the stop reason did not name the signal: $out" ;;
 esac
+# A control connection's fd must not survive into a service. If it does, the
+# epoll registration outlives close() and a level-triggered HUP spins the
+# manager: every command after the first service start then times out. Enough
+# sequential commands to catch both the spin and any per-connection leak.
+i=0
+while [ "$i" -lt 10 ]; do
+    "$ctl" --socket="$sock" list >/dev/null || fail "list failed after $i rounds"
+    i=$((i + 1))
+done
+
 if "$ctl" --socket="$sock" signal sleeper TERM >/dev/null 2>&1; then
     fail "signalling a stopped service reported success"
 fi

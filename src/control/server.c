@@ -39,6 +39,7 @@
 
 struct conn {
     int fd;
+    struct hs_loop_source *src;
     bool greeted;
     size_t len;
     char line[HS_CTL_LINE_MAX];
@@ -335,7 +336,16 @@ static void drop_conn(struct hs_control *ctl, struct conn *c)
     if (i == ctl->nconns)
         return;
     ctl->conns[i] = ctl->conns[--ctl->nconns];
-    (void)close(c->fd); /* also removes the loop source */
+    /*
+     * Remove the epoll registration first. close() only drops the registration
+     * when it drops the last reference to the descriptor, and a service we
+     * forked earlier may still hold a copy of this fd: relying on close()
+     * leaves a level-triggered HUP on a dead connection spinning the loop.
+     * That is not a theory -- it is how this line got here.
+     */
+    if (c->src)
+        hs_loop_del_fd(c->src);
+    (void)close(c->fd);
     free(c);
 }
 
@@ -409,6 +419,10 @@ static void on_accept(struct hs_loop *loop, int fd, uint32_t events, void *user)
             return;
         }
         if (ctl->nconns >= HS_CTL_MAX_CONNS) {
+            /* Refusing is better than queueing: a client that cannot get in
+             * should hear "no" now, not hang behind seven others. */
+            hs_log(HS_LOG_WARN, "control: connection limit reached (%zu)",
+                   ctl->nconns);
             (void)close(cfd);
             continue;
         }
@@ -417,10 +431,15 @@ static void on_accept(struct hs_loop *loop, int fd, uint32_t events, void *user)
             (void)close(cfd);
             continue;
         }
+        /* An accepted descriptor does not inherit O_NONBLOCK and has no
+         * close-on-exec: without this a forked service keeps the control
+         * connection alive and see drop_conn(). */
+        (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
         c->fd = cfd;
+        c->src = NULL;
         c->len = 0;
         c->greeted = false;
-        rc = hs_loop_add_fd(loop, cfd, HS_EV_IN, on_client, ctl, NULL);
+        rc = hs_loop_add_fd(loop, cfd, HS_EV_IN, on_client, ctl, &c->src);
         if (rc < 0) {
             (void)close(cfd);
             free(c);

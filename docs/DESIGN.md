@@ -319,6 +319,7 @@ static inline bool is_failure(stopped_reason_t r) {
 - **`setenv` 只影响之后启动的子进程**：管理器环境是最外层（DESIGN 9.4 的第一层），单元的 `Environment=` 在它之上，所以单元文件作者的决定不会被控制客户端覆盖。值可以含空格，空值是合法值；同名覆盖、表满（`HS_ENV_MAX`）报错、非法名（数字开头、含 `-`）报错。
 - **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
+- **连接 fd 必须 close-on-exec，且断开时显式 `hs_loop_del_fd()`。** 只有 `close()` 是不够的：服务的子进程会继承控制连接的 fd，引用计数不归零，epoll 里的注册不会消失，于是每个已断开的连接都留下一个水平触发的 `EPOLLHUP`，事件循环空转、后续命令全部超时。这个故障只在"控制面 + 真子进程"同时出现时才会暴露，集成测试里 `start` 之后的连续 `list` 是它的回归用例。
 - **连接上限 8，行上限 512 字节**。超长行回 `FAILED 0 line too long` 并断开，不无限缓冲。
 - **有控制面时不自动退出**：`quit_when_idle` 只在没有控制面的开发模式下启用，"全部停了"是客户端可以再拉起来的状态。
 - 客户端 `helmsmanctl` 只做"连一次、发一条、打一行"，重试/等待属于管理器。
