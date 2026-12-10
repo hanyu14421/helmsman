@@ -10,6 +10,10 @@ static bool current_skipped;
 static const char *current_skip_reason;
 static const char *current_name;
 
+/* printf-style forwarder for vfprintf: the attribute is what lets both GCC and
+ * Clang accept a non-literal format that the caller did check. */
+static void emit(const char *fmt, va_list ap) HS_PRINTF(1, 0);
+
 static void emit(const char *fmt, va_list ap)
 {
     (void)fprintf(stderr, "    ");
