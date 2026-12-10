@@ -261,6 +261,16 @@ if "$ctl" --socket="$sock" frobnicate >/dev/null 2>&1; then
     fail "an unknown command reported success"
 fi
 
+if "$ctl" --socket="$sock" signal base NOSUCHSIG >/dev/null 2>&1; then
+    fail "an unknown signal name was accepted"
+fi
+if "$ctl" --socket="$sock" load /nonexistent/unit.service >/dev/null 2>&1; then
+    fail "loading a missing file reported success"
+fi
+if "$ctl" --socket="$sock" unload second >/dev/null 2>&1; then
+    fail "unloading an active unit reported success"
+fi
+
 # --- shutdown ---------------------------------------------------------------
 "$ctl" --socket="$sock" shutdown >/dev/null || fail "shutdown failed"
 i=0

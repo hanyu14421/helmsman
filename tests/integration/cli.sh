@@ -36,5 +36,35 @@ if "$bin" --log-level=nonsense >"$out" 2>&1; then
     fail "an unknown log level must be rejected"
 fi
 
+# An unknown option is a usage error (2), not "start anyway".
+if "$bin" --frobnicate >"$out" 2>&1; then
+    fail "an unknown option must be rejected"
+fi
+if ! grep -q "unknown option" "$out"; then
+    fail "the unknown-option refusal did not name it"
+fi
+
+# The --unit / --unit-dir lists are bounded; overflowing one is a usage error,
+# never a silent truncation of what the operator asked for.
+set --
+i=0
+while [ "$i" -lt 33 ]; do
+    set -- "$@" --unit=/dev/null
+    i=$((i + 1))
+done
+if "$bin" "$@" >"$out" 2>&1; then
+    fail "33 --unit options must be rejected"
+fi
+
+set --
+i=0
+while [ "$i" -lt 5 ]; do
+    set -- "$@" --unit-dir=/nonexistent
+    i=$((i + 1))
+done
+if "$bin" "$@" >"$out" 2>&1; then
+    fail "5 --unit-dir options must be rejected"
+fi
+
 rm -f "$out"
 echo "cli: ok"

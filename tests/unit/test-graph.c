@@ -161,6 +161,87 @@ static void test_allocation_failure(void)
     hs_graph_free(g);
 }
 
+/* Every entry point tolerates a NULL it can name, and says which argument was
+ * wrong instead of dying on it. */
+static void test_guards(void)
+{
+    struct hs_graph *g;
+    size_t order[2];
+    size_t from = 99;
+    size_t to = 99;
+    enum hs_edge_kind kind = HS_EDGE_HARD;
+    char buf[8];
+
+    HS_EQ_ERR(hs_graph_new(NULL), EINVAL);
+    hs_graph_free(NULL);
+    HS_EQ_I64(hs_graph_find(NULL, "a"), -1);
+    HS_EQ_PTR(hs_graph_name(NULL, 0), NULL);
+    HS_EQ_I64(hs_graph_intern(NULL, "a"), -1);
+    HS_EQ_U64(hs_graph_edge_count(NULL), 0);
+    HS_EQ_ERR(hs_graph_edge_at(NULL, 0, &from, &to, &kind), EINVAL);
+    HS_EQ_ERR(hs_graph_toposort(NULL, order, 2), EINVAL);
+    HS_EQ_ERR(hs_graph_check_cycle(NULL, buf, sizeof(buf)), EINVAL);
+
+    HS_EQ_ERR(hs_graph_new(&g), 0);
+    HS_EQ_I64(hs_graph_find(g, NULL), -1);
+    HS_EQ_I64(hs_graph_intern(g, NULL), -1);
+    HS_EQ_I64(hs_graph_edge_at(g, 0, &from, &to, &kind), -EINVAL);
+    HS_EQ_ERR(hs_graph_toposort(g, NULL, 2), EINVAL);
+    HS_EQ_ERR(hs_graph_add_edge(g, 0, 1, HS_EDGE_HARD), EINVAL);
+    HS_EQ_U64(hs_graph_count(g), 0);
+    /* An empty report buffer is allowed; the caller only wants the verdict. */
+    HS_EQ_I64(hs_graph_check_cycle(g, NULL, 0), 0);
+    hs_graph_free(g);
+
+    /* A cycle reported into a one-byte buffer still terminates the string. */
+    HS_EQ_ERR(hs_graph_new(&g), 0);
+    (void)hs_graph_intern(g, "a");
+    (void)hs_graph_intern(g, "b");
+    HS_EQ_ERR(hs_graph_add_edge(g, 0, 1, HS_EDGE_HARD), 0);
+    HS_EQ_ERR(hs_graph_add_edge(g, 1, 0, HS_EDGE_HARD), 0);
+    buf[0] = 'x';
+    HS_EQ_ERR(hs_graph_check_cycle(g, buf, 1), ELOOP);
+    HS_EQ_STR(buf, "");
+    hs_graph_free(g);
+}
+
+/* The four kinds keep their names, because the diagnostic and the design doc
+ * both quote them. */
+static void test_edge_kinds(void)
+{
+    static const struct {
+        enum hs_edge_kind kind;
+        const char *name;
+    } kinds[] = {
+        { HS_EDGE_ORDER, "order" },
+        { HS_EDGE_HARD, "requires" },
+        { HS_EDGE_MILESTONE, "milestone" },
+        { HS_EDGE_SOFT, "wants" },
+    };
+    struct hs_graph *g;
+    size_t i;
+
+    HS_EQ_ERR(hs_graph_new(&g), 0);
+    for (i = 0; i < HS_ARRAY_LEN(kinds); i++) {
+        size_t from = 0;
+        size_t to = 0;
+        enum hs_edge_kind kind = HS_EDGE_ORDER;
+
+        (void)hs_graph_intern(g, "hub");
+        (void)hs_graph_intern(g, kinds[i].name);
+        HS_EQ_ERR(hs_graph_add_edge(g, 0, i + 1, kinds[i].kind), 0);
+        HS_EQ_U64(hs_graph_edge_count(g), i + 1);
+        HS_EQ_ERR(hs_graph_edge_at(g, i, &from, &to, &kind), 0);
+        HS_EQ_U64(from, 0);
+        HS_EQ_U64(to, i + 1);
+        HS_EQ_STR(hs_graph_edge_kind_name(kind), kinds[i].name);
+        /* Optional out-parameters really are optional. */
+        HS_EQ_ERR(hs_graph_edge_at(g, i, NULL, NULL, NULL), 0);
+    }
+    HS_EQ_STR(hs_graph_edge_kind_name((enum hs_edge_kind)99), "?");
+    hs_graph_free(g);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -171,6 +252,8 @@ int main(int argc, char **argv)
         { "cycle_is_reported", test_cycle_is_reported },
         { "empty_graph", test_empty_graph },
         { "allocation_failure", test_allocation_failure },
+        { "guards", test_guards },
+        { "edge_kinds", test_edge_kinds },
     };
 
     hs_fault_install();

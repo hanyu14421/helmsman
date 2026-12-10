@@ -32,7 +32,10 @@
 
 ## 覆盖率
 
-- `gcovr --filter src/`，行覆盖率门槛 **85%**，当前实测 88.3%（函数 97.4%，分支 64.9%）。
+- `gcovr --root . --filter 'src/'`（与 CI 同一条命令、同一个分母：从仓库根算，
+  `src/` 共 3651 行），行覆盖率门槛 **85%**，当前实测 **86.8%**（函数 98.9%，分支 74.6%）。
+  另有一个更宽的口径 `gcovr -r ..`（把头文件与测试也算进分母），数字更高但没有
+  意义上的可比性，对外只引用前者。
 - 门槛只升不降。为让某次改动通过而下调门槛，等于把测试当装饰。
 
 ## 与 dinit 的对照
@@ -48,12 +51,12 @@ helmsman 当前（M3 前三块完成）：
 | 测试代码量 | ~8000 行 | ~6000 行（测试:产品 ≈ 0.72:1） |
 | 真实子进程 | `proctests` 直接 fork | `supervise.sh`：真 fork、真信号、真收尸 |
 | 控制协议 | `cptests` 起真 dinit 走 socket | `test-control`（9 例）+ `integration/control.sh`（真 socket、真进程：list/status/start/stop/signal/setenv/env/shutdown）|
-| 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（10 例）+ `test-graph`（7 例）+ `boot.sh`（真多单元） |
+| 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（14 例）+ `test-graph`（9 例）+ `boot.sh`（真多单元） |
 | 模糊测试 | 单文件骨架 | 独立工作流 + 种子语料 + 已抓到真 bug |
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |
 | 运行时加载 | 无（dinit 只有启动期加载） | `test-loading`（4 例：加载不启动、重名拒绝、解析拒绝带行号、卸载的三类拒绝） |
-| 安装（enable/mask） | 无 | `test-install`（10 例，全部在临时目录里：`/etc` 覆盖 `/usr/lib`、相对/绝对链接目标、重复 enable 幂等、`WantedBy=` 缺失拒绝、mask 拒绝真文件、unmask 只删自己的链接、扫描去重排序）+ `integration/units-dir.sh`（真管理器：`.wants` 链接拉起单元、mask 的单元不加载、控制面 enable/disable/mask 真改磁盘） |
+| 安装（enable/mask） | 无 | `test-install`（14 例，全部在临时目录里：`/etc` 覆盖 `/usr/lib`、相对/绝对链接目标、重复 enable 幂等、`WantedBy=` 缺失拒绝、mask 拒绝真文件、unmask 只删自己的链接、扫描去重排序）+ `integration/units-dir.sh`（真管理器：`.wants` 链接拉起单元、mask 的单元不加载、控制面 enable/disable/mask 真改磁盘） |
 | `ExecStop=` | 无 | `test-load` 的 `exec-stop`（与 `ExecStart` 同一套引号、相对路径拒绝、未闭合引号在加载期报、internal 只警告）+ `integration/exec-stop.sh`（顺序：写入文件是 `stop` 在前 `term` 在后，即命令确实跑在信号之前） |
 | ExecStart 切分 | 只按空白、拒绝引号 | `test-cmdline`（11 例：分组、半个词引号、单引号字面、`\"` 与 `\\`、未知转义保留反斜杠、空参数、未闭合拒绝、参数上限） |
 | 依赖停止边 | `depends-on` 连带停 | `test-deps` 拆成三例：`BindsTo=` 连带停、`Requires=` 停依赖不停自己、`PartOf=` 只停不拉 |
@@ -61,15 +64,20 @@ helmsman 当前（M3 前三块完成）：
 | 容器判定 | 无 | `test-virt`（9 例，假根目录造出六个探测点的每一种组合：宿主文件、pid 1 的空 `container`、自有标记、`/proc/1/environ`、两个 dot 文件、pid namespace inode、chroot、initrd）|
 | 阶段机 | 无 | `test-stage`（7 例：顺序、precheck 跳过、容器跳过、exec/verify 失败与记录、续跑、`S5`/`S5.1` 整行比较）+ `integration/early-boot.sh`（失败不退出、失败不记成完成、重跑不重做 S0）|
 | 环境校验 | 无 | `test-load` 的 `environment-names`：空名、带空格的名、数字开头的名、空值合法、超出 64 条，与 `setenv` 同一套规则 |
-| 覆盖率门槛 | 无 | 85%，实测 89%（行数见每次 CI 报告） |
+| 覆盖率门槛 | 无 | 85%，实测 86.8%（与 CI 同口径，行数见每次 CI 报告） |
 
 结论：proctests 这一项已经追平（`supervise.sh` 跑真进程）；只剩控制协议
 （cptests）落后，它随 M3 的控制面一起落地。
 
 覆盖率下降是**真实的**，不是换了算法：新代码里 fork 与 exec 之间的一段无法被
 gcov 统计（execve 丢掉子进程的计数器），因此在报告里显式排除并注明；其余部分
-靠状态机 36 格矩阵、`hs_cmdline_split`、`hs_file_read`、supervisor 记账单测和五个
-真进程集成用例撑起来。
+靠状态机 36 格矩阵、`hs_cmdline_split`、`hs_file_read`、supervisor 记账单测（含
+真实子进程的停止升级与重启循环）和九个真进程集成用例撑起来。
+
+最近一轮补的是**拒绝路径**，不是数字：安装动词的超长路径、依赖表溢出、
+`hs_graph_*` 的 NULL 参数、CLI 的未知选项与列表上限、控制面对不存在单元的四个
+动词、`spawn` 在 exec 失败后不留僵尸。这些用例此前不存在，覆盖率的提升是它们
+的副产物。
 
 行数比下降不代表测试变薄：新增的 `src/unit/field.c` 是字段表，一行一个字段、
 没有分支，测试它的是"每个字段都被加载器用到"（`helmsman-check --fields`

@@ -316,6 +316,100 @@ static void test_link_twice_is_idempotent(void)
     fixture_close(&f);
 }
 
+/* A name typed with or without the suffix finds the same service: the command
+ * line and the unit file disagree about it all the time. */
+static void test_find(void)
+{
+    struct fixture f;
+
+    HS_REQUIRE(fixture_open(&f));
+    (void)add(&f, "web.service", HS_SVC_TYPE_INTERNAL);
+    HS_EQ_PTR(hs_supervisor_find(NULL, "web"), NULL);
+    HS_EQ_PTR(hs_supervisor_find(f.sup, NULL), NULL);
+    HS_EQ_PTR(hs_supervisor_find(f.sup, ""), NULL);
+    HS_CHECK(hs_supervisor_find(f.sup, "web") != NULL);
+    HS_CHECK(hs_supervisor_find(f.sup, "web.service") != NULL);
+    HS_EQ_PTR(hs_supervisor_find(f.sup, "web2"), NULL);
+    fixture_close(&f);
+}
+
+/* Duplicate edges fold, a self-reference is ignored with a warning, and a name
+ * that is not loaded is reported instead of looking satisfied. */
+static void test_link_edges(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+    struct hs_service *b;
+
+    HS_REQUIRE(fixture_open(&f));
+    a = add(&f, "a", HS_SVC_TYPE_INTERNAL);
+    b = add(&f, "b", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(a != NULL && b != NULL);
+
+    binds(a, "b");
+    binds(a, "b");
+    part_of(a, "b");
+    needs(a, "b", false);
+    needs(a, "a", false);
+
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    /* Forward edges are kept as written: a name said twice is checked twice,
+     * which costs a pointer and never a wrong answer. */
+    HS_EQ_U64(a->nreq, 2);
+    HS_EQ_U64(a->nwant, 1); /* "a" is itself, so it is dropped */
+    /* Reverse (stop) edges are deduplicated, so a service is told once that it
+     * has a dependent -- from BindsTo= or from PartOf=, not both. */
+    HS_EQ_U64(b->nrdep, 1);
+    HS_EQ_PTR(a->want[0], b);
+    HS_CHECK(a->dep_missing == false);
+
+    HS_REQUIRE(hs_strvec_push_dup(&b->cfg.binds_to, "ghost") == 0);
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), ENOENT);
+    HS_CHECK(b->dep_missing);
+    fixture_close(&f);
+}
+
+/* More dependencies than a unit can hold: Wants= drops the excess, a hard
+ * requirement refuses the start instead of pretending it was honoured. */
+static void test_too_many_deps(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+    int i;
+
+    HS_REQUIRE(fixture_open(&f));
+    (void)add(&f, "b", HS_SVC_TYPE_INTERNAL);
+    a = add(&f, "a", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(a != NULL);
+    for (i = 0; i <= HS_DEPS_MAX; i++)
+        needs(a, "b", false);
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    HS_EQ_U64(a->nwant, HS_DEPS_MAX);
+    hs_strvec_clear(&a->cfg.wants);
+
+    for (i = 0; i <= HS_DEPS_MAX; i++)
+        binds(a, "b");
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), ENOSPC);
+    HS_CHECK(a->dep_missing);
+    fixture_close(&f);
+}
+
+/* The stop helpers are safe to call with nothing to do; a caller that has just
+ * unloaded a unit must not have to check first. */
+static void test_stop_dependents_guards(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+
+    hs_supervisor_stop_dependents(NULL, NULL);
+    HS_REQUIRE(fixture_open(&f));
+    a = add(&f, "a", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(a != NULL);
+    hs_supervisor_stop_dependents(NULL, a);
+    hs_supervisor_stop_dependents(f.sup, NULL);
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -329,6 +423,10 @@ int main(int argc, char **argv)
         { "requires_survives_stop", test_requires_survives_dependency_stop },
         { "part_of_only_stops", test_part_of_only_stops },
         { "link_twice_is_idempotent", test_link_twice_is_idempotent },
+        { "find", test_find },
+        { "link_edges", test_link_edges },
+        { "too_many_deps", test_too_many_deps },
+        { "stop_dependents_guards", test_stop_dependents_guards },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

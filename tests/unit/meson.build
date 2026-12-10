@@ -19,11 +19,14 @@ unit_tests = {
   'file': {'src': files('test-file.c')},
   'supervise': {'src': files('test-supervise.c')},
   'graph': {'src': files('test-graph.c'), 'fault': true},
-  'deps': {'src': files('test-deps.c')},
   'control': {'src': files('test-control.c')},
   'mgenv': {'src': files('test-mgenv.c')},
   'loading': {'src': files('test-loading.c')},
   'install': {'src': files('test-install.c')},
+  'units': {'src': files('test-units.c')},
+  'exec-stop': {'src': files('test-exec-stop.c')},
+  'proc': {'src': files('test-proc.c')},
+  'deps': {'src': files('test-deps.c')},
 }
 
 foreach name, spec : unit_tests

@@ -16,6 +16,8 @@
 
 #include <sys/stat.h>
 
+#include <sys/stat.h>
+
 static char root[256];
 static char etc[300];
 static char lib[300];
@@ -288,6 +290,124 @@ static void test_bad_names(void)
     HS_CHECK(strcmp(msg, "unknown") == 0);
 }
 
+/* A directory whose name ends in .service is not a unit: the loader would
+ * report a read error for it, and a scan listing it advertises a unit that
+ * cannot be loaded. */
+static void test_scan_skips_directories(void)
+{
+    struct hs_strvec names = { NULL, 0 };
+    struct hs_strvec links = { NULL, 0 };
+    char path[512];
+
+    (void)snprintf(path, sizeof(path), "%s/dir.service", lib);
+    HS_REQUIRE(mkdir(path, 0755) == 0);
+    (void)snprintf(path, sizeof(path), "%s/local.wants", etc);
+    HS_REQUIRE(mkdir(path, 0755) == 0);
+    (void)snprintf(path, sizeof(path), "%s/local.wants/nested.service", etc);
+    HS_REQUIRE(mkdir(path, 0755) == 0);
+
+    HS_EQ_I64(hs_unit_scan(&dirs, &names), 0);
+    HS_EQ_I64((long)names.len, 3);
+    HS_CHECK(strcmp(names.items[0], "a.service") == 0);
+    HS_EQ_I64(hs_unit_wants_links(&dirs, "local", &links), 0);
+    HS_EQ_I64((long)links.len, 0);
+    hs_strvec_clear(&names);
+    hs_strvec_clear(&links);
+}
+
+/* If /etc/helmsman itself is a regular file, every verb that has to write
+ * there says so instead of half-succeeding. */
+static void test_etc_is_a_file(void)
+{
+    char other[300];
+    char msg[192];
+    struct hs_unit_dirs bad;
+
+    (void)snprintf(other, sizeof(other), "%s/notadir", root);
+    write_file(other, "");
+    bad.etc = other;
+    bad.lib = lib;
+    HS_EQ_I64(hs_unit_mask(&bad, "a", msg, sizeof(msg)), -ENOTDIR);
+    HS_CHECK(strstr(msg, "cannot create") != NULL);
+    {
+        struct hs_strvec wanted = { NULL, 0 };
+
+        HS_EQ_I64(hs_strvec_push_dup(&wanted, "local"), 0);
+        HS_EQ_I64(hs_unit_enable(&bad, "a", &wanted, msg, sizeof(msg)),
+                  -ENOTDIR);
+        hs_strvec_clear(&wanted);
+    }
+}
+
+/* An enable link that is a plain file is not ours to replace. */
+static void test_enable_refuses_plain_file(void)
+{
+    char dir[400];
+    char link[512];
+    char msg[192];
+    struct hs_strvec wanted = { NULL, 0 };
+
+    (void)snprintf(dir, sizeof(dir), "%s/local-fs.wants", etc);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    (void)snprintf(link, sizeof(link), "%s/a.service", dir);
+    write_file(link, "not a link");
+    HS_EQ_I64(hs_strvec_push_dup(&wanted, "local-fs"), 0);
+    HS_EQ_I64(hs_unit_enable(&dirs, "a", &wanted, msg, sizeof(msg)), -EEXIST);
+    HS_CHECK(strstr(msg, "is not a link") != NULL);
+    hs_strvec_clear(&wanted);
+}
+
+/* Paths that cannot fit in the buffer the verbs use are refused by name, not
+ * truncated into some other directory. Nothing here touches the disk. */
+static void test_long_paths(void)
+{
+    char big[600];
+    char msg[512];
+    char path[512];
+    struct hs_unit_dirs long_dirs;
+    struct hs_strvec wb = { NULL, 0 };
+    struct hs_strvec out = { NULL, 0 };
+    int rc;
+
+    (void)memset(big, 'x', sizeof(big) - 1);
+    big[0] = '/';
+    big[sizeof(big) - 1] = '\0';
+    long_dirs.etc = big;
+    long_dirs.lib = big;
+
+    HS_EQ_I64(hs_strvec_push_dup(&wb, "multi-user.target"), 0);
+    HS_EQ_I64(hs_unit_enable(&long_dirs, "a.service", &wb, msg, sizeof(msg)),
+              -ENAMETOOLONG);
+    hs_strvec_clear(&wb);
+
+    HS_EQ_I64(hs_unit_mask(&long_dirs, "a.service", msg, sizeof(msg)),
+              -ENAMETOOLONG);
+    HS_EQ_I64(hs_unit_unmask(&long_dirs, "a.service", msg, sizeof(msg)),
+              -ENAMETOOLONG);
+    /* "not enabled" is the answer disable gives when there is nothing to
+     * remove, including when the wants directories cannot even be reached. */
+    HS_EQ_I64(hs_unit_disable(&long_dirs, "a.service", msg, sizeof(msg)), 0);
+    HS_CHECK(strstr(msg, "not enabled") != NULL);
+    HS_EQ_I64(hs_unit_resolve(&long_dirs, "a", path, sizeof(path)),
+              -ENAMETOOLONG);
+
+    HS_EQ_I64(hs_unit_wants_links(&long_dirs, "multi-user.target", &out), 0);
+    HS_EQ_I64((long)out.len, 0);
+    hs_strvec_clear(&out);
+
+    /* A WantedBy= name that would not fit is refused before any mkdir. */
+    (void)mkdir("/tmp/hs-install-long", 0755);
+    write_file("/tmp/hs-install-long/a.service", "[Service]\nType=internal\n");
+    long_dirs.etc = "/tmp/hs-install-long";
+    long_dirs.lib = "/tmp/hs-install-long";
+    memset(big, 'y', sizeof(big) - 1);
+    big[sizeof(big) - 1] = '\0';
+    HS_EQ_I64(hs_strvec_push_dup(&wb, big), 0);
+    rc = hs_unit_enable(&long_dirs, "a.service", &wb, msg, sizeof(msg));
+    HS_EQ_I64(rc, -ENAMETOOLONG);
+    hs_strvec_clear(&wb);
+}
+
 int main(void)
 {
     static const struct {
@@ -304,6 +424,10 @@ int main(void)
         { "scan-and-state", test_scan_and_state },
         { "wants-links", test_wants_links },
         { "bad-names", test_bad_names },
+        { "scan-skips-dirs", test_scan_skips_directories },
+        { "etc-is-a-file", test_etc_is_a_file },
+        { "long-paths", test_long_paths },
+        { "enable-plain-file", test_enable_refuses_plain_file },
     };
     size_t i;
 

@@ -4,8 +4,10 @@
  * Real processes are the integration test's job.
  */
 #include "helmsman/compat.h"
+#include "helmsman/clock.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
+#include "helmsman/str.h"
 #include "helmsman/supervise.h"
 #include "helmsman/unit.h"
 
@@ -14,6 +16,9 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+
+#include <signal.h>
+#include <time.h>
 
 struct fixture {
     struct hs_loop *loop;
@@ -142,6 +147,149 @@ static void test_quit_when_idle(void)
     fixture_close(&f);
 }
 
+/* Every entry point refuses a null pointer and a state it cannot honour,
+ * instead of dereferencing or half-applying. */
+static void test_refusals(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_EQ_I64(hs_supervisor_start(NULL, NULL), -EINVAL);
+    HS_EQ_I64(hs_supervisor_stop(NULL, NULL), -EINVAL);
+    HS_CHECK(hs_supervisor_idle(NULL));
+    HS_CHECK(hs_supervisor_settled(NULL));
+    HS_EQ_I64((long)hs_supervisor_service_count(NULL), 0);
+    HS_EQ_PTR(hs_supervisor_service_at(NULL, 0), NULL);
+    hs_supervisor_shutdown(NULL);
+
+    HS_REQUIRE(fixture_open(&f));
+    HS_EQ_PTR(hs_supervisor_service_at(f.sup, 0), NULL);
+    svc = hs_service_create(f.sup, "idle-one");
+    HS_REQUIRE(svc != NULL);
+    /* Stopping something that never started is a statement of the goal, not an
+     * error: the service is already where the caller wants it. */
+    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+
+    /* A control client must not be able to reach a state the manager would not:
+     * an internal service has no process, so there is no signal to send. */
+    svc->cfg.type = HS_SVC_TYPE_INTERNAL;
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_EQ_I64(hs_supervisor_signal(f.sup, svc, 15), -ESRCH);
+
+    /* Environment verbs speak the same refusal language as the loader. */
+    HS_EQ_I64(hs_supervisor_setenv(f.sup, "=novalue"), -EINVAL);
+    HS_EQ_I64(hs_supervisor_unsetenv(f.sup, "NEVER_SET"), -ENOENT);
+
+    hs_supervisor_shutdown(f.sup);
+    HS_CHECK(hs_supervisor_idle(f.sup));
+    fixture_close(&f);
+}
+
+/* True once the child has been exec'd and is in the stopped state: until then
+ * SIGSTOP may race with the exec, and a signal sent too early is delivered to a
+ * process that then dies on SIGTERM instead of ignoring it. */
+static bool wait_stopped(pid_t pid)
+{
+    char path[64];
+    char buf[256];
+    int tries;
+
+    (void)snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    for (tries = 0; tries < 200; tries++) {
+        FILE *st = fopen(path, "r");
+        bool stopped = false;
+
+        if (st) {
+            if (fgets(buf, sizeof(buf), st)) {
+                const char *p = strrchr(buf, ')');
+
+                stopped = p != NULL && p[1] == ' ' && p[2] == 'T';
+            }
+            (void)fclose(st);
+        }
+        if (stopped)
+            return true;
+        struct timespec ts = { 0, 2000000L };
+        (void)nanosleep(&ts, NULL);
+    }
+    return false;
+}
+
+/* Stop the loop when the clock says so: the supervisor has no "done" event of
+ * its own to wait on in these tests. */
+static void quit_later(struct hs_loop *loop, void *user)
+{
+    (void)user;
+    hs_loop_quit(loop);
+}
+
+static void for_msec(struct hs_loop *loop, uint64_t ms)
+{
+    (void)hs_loop_timer_add(loop, hs_clock_monotonic_msec() + ms, quit_later,
+                            NULL, NULL);
+    (void)hs_loop_run(loop);
+}
+
+/* A real child that exits cleanly under Restart=always is started again, after
+ * the delay, by the restart timer -- the whole point of keeping the timer. */
+static void test_restart_cycle(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "flappy");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.exec_start = hs_strdup("/bin/sh -c 'exit 0'");
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.restart = HS_RESTART_ALWAYS;
+    svc->cfg.restart_delay_ms = 20;
+    svc->cfg.restart_limit = 2;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    for_msec(f.loop, 300);
+    HS_CHECK(svc->rt.restarts >= 1);
+
+    /* The give-up case, reached by the same loop: at the limit it stays
+     * stopped and says so, rather than restarting forever. */
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(svc->rt.restarts, 2);
+
+    fixture_close(&f);
+}
+
+/* A program that ignores SIGTERM is killed when its budget runs out, and the
+ * stop still completes. */
+static void test_stop_escalates(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "stubborn");
+    HS_REQUIRE(svc != NULL);
+    /* A stopped process cannot act on SIGTERM: the signal stays pending, so
+     * this is a real program that will not exit on its own. */
+    svc->cfg.exec_start = hs_strdup("/bin/sleep 5");
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.stop_timeout_ms = 30;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_CHECK(svc->pid > 0);
+    HS_EQ_I64(kill(svc->pid, SIGSTOP), 0);
+    HS_CHECK(wait_stopped(svc->pid));
+    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPING);
+    for_msec(f.loop, 400);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(svc->rt.reason, HS_STOP_TIMEDOUT);
+    HS_EQ_I64(svc->rt.last.term_signal, SIGKILL);
+    HS_EQ_I64(svc->pid, -1);
+
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -149,6 +297,9 @@ int main(int argc, char **argv)
         { "internal-lifecycle", test_internal_lifecycle },
         { "shutdown-latch", test_shutdown_latch },
         { "quit-when-idle", test_quit_when_idle },
+        { "refusals", test_refusals },
+        { "restart-cycle", test_restart_cycle },
+        { "stop-escalates", test_stop_escalates },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
