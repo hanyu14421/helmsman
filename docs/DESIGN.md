@@ -602,6 +602,8 @@ CI 里出现的选项就是全部选项，不多不少：
 | `ci` / clang-analysis | `scan-build` + `clang-tidy` | 与 GCC 互补的一套检查 |
 | `ci` / fuzz | libFuzzer，每个目标跑 2 分钟 | 字符串/边界处理的入口 |
 | `ci` / coverage | gcovr，`src/` 行覆盖率设下限 | 覆盖率只许升不许降 |
+| `ci` / fuzz-build | 编 fuzz 目标 + 种子跑 200 次 | 目标不许腐化；真正的模糊测试另行按需跑 |
+| `fuzz`（独立工作流，手动触发） | libFuzzer × ASan，每目标 60–3600 秒可选 | 边界条件下的内存错误与不变量破坏 |
 | `distro-ci` | ubuntu、arch（glibc，动态）；alpine（musl，静态，gcc+clang）；chimera（musl，clang only，动态）× 2 架构 | 双 libc 不是口号，是另一台机器上真编过 |
 
 三处是本项目特有的，参考工作流里没有：
@@ -609,6 +611,7 @@ CI 里出现的选项就是全部选项，不多不少：
 - **不许有 TSan**：设计上零线程，线程检查器没有对象可查。加了反而会让人以为"以后也可以开线程"。
 - **运行时依赖只许 libc**：构建后 `ldd` 每个二进制，除 libc/ld/vdso 之外出现任何共享库即判失败。这条挡的是"顺手链个 libcap 再链个 libmount"的滑坡。
 - **分析器只编产品代码**：`-fanalyzer` 跟不动函数指针回调，会在测试回调里凭空造 fd 泄漏；测试由三个 sanitizer 作业覆盖，分析器不再重复跑测试。
+- **fuzz 按需跑，不按提交跑**：每次提交只证明目标仍能编译、种子仍能过（`fuzz-build`）；真正的探索放在独立工作流里手动触发。按提交跑 30 秒的收益接近零，还会把 fuzz 变成人人点忽略的红叉。
 - **静态链接的证明只放在 alpine**：chimera 装机不带静态 libc 档案（`libc.a`/`libunwind.a` 缺失），硬上 `-static` 是在跟它的打包策略较劲。chimera 证明的是"clang-only + musl 动态"，alpine 证明的是"musl 静态"，两件事分开验。
 - **chimera 单列一格**：它没有 gcc，整套构建只有 clang。这一格若绿，说明"Clang-only + musl"这条路独立成立，不是被 gcc 那条路掩护过去的。
 - **`unshare -Urm` 前置开关**：Ubuntu 24.04 默认禁非特权 user namespace，集成测试在 CI 里会全红。工作流显式放开 `apparmor_restrict_unprivileged_userns` 并先跑一次 `unshare -Urm true` 自检，避免把环境问题误判成代码问题。

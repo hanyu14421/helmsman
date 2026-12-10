@@ -201,6 +201,47 @@ jobs:
             exit 1
           fi
 
+  fuzz-build:
+    name: Fuzz targets compile and smoke (Clang)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install Clang fuzzing toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm lld meson ninja-build pkg-config python3
+
+      # Fuzzing itself runs on demand (.github/workflows/fuzz.yml). This job
+      # only keeps the targets from rotting between those runs.
+      - name: Build fuzz targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CC=clang AR=llvm-ar RANLIB=llvm-ranlib
+          meson setup build --buildtype=debugoptimized \
+            -Dfuzz=true -Dtests=true -Dwerror=true -Dc23=true
+          meson compile -C build -j"$(nproc)"
+          for target in clock log-fields; do
+            test -x "build/tests/fuzz/fuzz-$target"
+          done
+
+      - name: Smoke run each target
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in clock log-fields; do
+            echo "--- $target ---"
+            "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1 \
+              "tests/fuzz/seeds/$target"
+          done
+
   sanitizer:
     name: ${{ matrix.sanitizer }} / x86_64
     runs-on: ubuntu-24.04

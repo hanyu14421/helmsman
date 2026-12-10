@@ -1,0 +1,185 @@
+name: fuzz
+
+# On demand only: fuzzing spends wall-clock time in proportion to the coverage
+# it explores, and a per-commit budget buys almost nothing. Run it when the
+# parser, the escape code or the log path changes, and before a release.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA to fuzz"
+        required: false
+        default: "main"
+        type: string
+      fuzzer:
+        description: "Fuzz target to run"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - clock
+          - log-fields
+      seconds:
+        description: "Seconds per target (60-3600)"
+        required: true
+        default: "300"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ inputs.fuzzer }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }} / ${{ inputs.seconds }}s
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [clock, log-fields]
+
+    steps:
+      - name: Skip targets not selected
+        id: select
+        shell: bash
+        env:
+          WANTED: ${{ inputs.fuzzer }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$WANTED" = "all" ] || [ "$WANTED" = "$TARGET" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "skipping $TARGET (requested $WANTED)"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.select.outputs.run == 'true'
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Install fuzzing toolchain
+        if: steps.select.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm lld meson ninja-build pkg-config python3
+
+      - name: Verify duration input
+        if: steps.select.outputs.run == 'true'
+        shell: bash
+        env:
+          SECONDS_INPUT: ${{ inputs.seconds }}
+        run: |
+          set -euo pipefail
+          case "$SECONDS_INPUT" in
+            ''|*[!0-9]*) echo "::error::seconds must be an integer"; exit 2 ;;
+          esac
+          if [ "$SECONDS_INPUT" -lt 60 ] || [ "$SECONDS_INPUT" -gt 3600 ]; then
+            echo "::error::seconds must be between 60 and 3600"; exit 2
+          fi
+          mkdir -p evidence
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "target=${{ matrix.target }}"
+            echo "seconds=$SECONDS_INPUT"
+            echo "clang_sha=$(clang --version | head -1)"
+            cat /etc/os-release
+          } | tee evidence/environment.txt
+
+      - name: Configure fuzz build
+        if: steps.select.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CC=clang
+          export AR=llvm-ar RANLIB=llvm-ranlib
+          # debugoptimized: libFuzzer needs inlining and -O1+ to reach the
+          # throughput where a 5-minute run means something.
+          meson setup build --buildtype=debugoptimized \
+            -Dfuzz=true -Dtests=true -Dwerror=true -Dc23=true \
+            2>&1 | tee evidence/configure.log
+
+      - name: Build fuzz target
+        if: steps.select.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson compile -C build -j"$(nproc)" \
+            2>&1 | tee evidence/build.log
+          test -x "build/tests/fuzz/fuzz-${{ matrix.target }}"
+
+      - name: Restore corpus
+        if: steps.select.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz
+        if: steps.select.outputs.run == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_INPUT: ${{ inputs.seconds }}
+        run: |
+          set -euo pipefail
+          mkdir -p "corpus/$TARGET" "artifacts/$TARGET"
+          seeds="tests/fuzz/seeds/$TARGET"
+          args=(
+            "-max_total_time=$SECONDS_INPUT"
+            "-timeout=10"
+            "-rss_limit_mb=2048"
+            "-print_final_stats=1"
+            "-artifact_prefix=artifacts/$TARGET/"
+            "corpus/$TARGET"
+          )
+          if [ -d "$seeds" ]; then
+            args+=("$seeds")
+          fi
+
+          status=0
+          "build/tests/fuzz/fuzz-$TARGET" "${args[@]}" \
+            2>&1 | tee "evidence/fuzz-$TARGET.log" || status=$?
+
+          {
+            echo "## fuzz: $TARGET"
+            echo ""
+            echo '```'
+            tail -20 "evidence/fuzz-$TARGET.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$status" -ne 0 ]; then
+            echo "--- artifacts ---" >&2
+            ls -l "artifacts/$TARGET" >&2 || true
+            for crash in artifacts/$TARGET/crash-* artifacts/$TARGET/leak-* \
+                         artifacts/$TARGET/timeout-*; do
+              [ -e "$crash" ] || continue
+              echo "=== $crash" >&2
+              base64 -w0 "$crash" >&2 || true
+              echo >&2
+            done
+            echo "::error::fuzzer exited $status: input saved under artifacts/$TARGET"
+          fi
+          exit "$status"
+
+      - name: Upload fuzz evidence
+        if: always() && steps.select.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          path: |
+            evidence/
+            artifacts/
+          if-no-files-found: warn
