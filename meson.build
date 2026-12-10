@@ -71,6 +71,14 @@ add_project_arguments('-D_POSIX_C_SOURCE=200809L', language: 'c')
 # compat.h is force-included: a file that forgets the include still builds.
 add_project_arguments('-include', 'helmsman/compat.h', language: 'c')
 
+# Fault injection replaces calloc at link time (-Wl,--wrap=calloc). An optimiser
+# is free to fold a small constant-size calloc into malloc+memset, which would
+# bypass the wrapper silently and make the allocation-failure tests pass without
+# testing anything. Seen for real: only -O2/-O3 builds failed on CI.
+if get_option('tests')
+  add_project_arguments('-fno-builtin-calloc', language: 'c')
+endif
+
 inc = include_directories('include', 'src')
 
 conf = configuration_data()
