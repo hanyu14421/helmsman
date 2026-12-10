@@ -1,0 +1,238 @@
+name: distro-ci
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA to verify"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distro-ci-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  distro:
+    name: ${{ matrix.distro }} / ${{ matrix.arch }} / ${{ matrix.libc }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # glibc: Ubuntu and Arch
+          - { distro: ubuntu, image: "ubuntu:24.04",              arch: x86_64,  libc: glibc, runner: ubuntu-24.04 }
+          - { distro: ubuntu, image: "ubuntu:24.04",              arch: aarch64, libc: glibc, runner: ubuntu-24.04-arm }
+          - { distro: arch,   image: "archlinux:base-devel",      arch: x86_64,  libc: glibc, keyring: archlinux,    runner: ubuntu-24.04 }
+          - { distro: arch,   image: "menci/archlinuxarm:base-devel", arch: aarch64, libc: glibc, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
+          # musl: Alpine is the real target for the static build
+          - { distro: alpine, image: "alpine:edge",               arch: x86_64,  libc: musl, runner: ubuntu-24.04 }
+          - { distro: alpine, image: "alpine:edge",               arch: aarch64, libc: musl, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Record requested source
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            echo "requested_ref=$REQUESTED_REF"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "runner_arch=$(uname -m)"
+            echo "target_libc=${{ matrix.libc }}"
+            uname -a
+          } | tee evidence/environment.txt
+
+      - name: Start target distribution container
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCH"
+          if [[ "$ARCH" == x86_64 ]]; then
+            platform=linux/amd64
+          else
+            platform=linux/arm64
+          fi
+          container="helmsman-distro-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "DISTRO_CONTAINER=$container" >> "$GITHUB_ENV"
+          docker create --name "$container" --platform "$platform" \
+            --privileged \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "$IMAGE" sh -c 'while :; do sleep 3600; done'
+          docker start "$container"
+
+      - name: Install distribution build dependencies
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          KEYRING: ${{ matrix.keyring }}
+        run: |
+          set -euo pipefail
+          docker exec -e DISTRO="$DISTRO" -e KEYRING="$KEYRING" \
+            "$DISTRO_CONTAINER" sh -euc '
+              case "$DISTRO" in
+                ubuntu)
+                  export DEBIAN_FRONTEND=noninteractive
+                  apt-get update
+                  apt-get install -y --no-install-recommends \
+                    gcc-13 clang lld llvm meson ninja-build \
+                    pkg-config python3 ca-certificates
+                  ;;
+                alpine)
+                  apk update
+                  apk add build-base clang lld llvm meson ninja bash \
+                    coreutils linux-headers pkgconf
+                  ;;
+                arch)
+                  sed -i "s/^#DisableSandbox/DisableSandbox/" /etc/pacman.conf
+                  pacman-key --init
+                  pacman-key --populate "$KEYRING"
+                  pacman -Syu --noconfirm --needed \
+                    gcc clang llvm lld meson ninja pkgconf
+                  ;;
+                *) echo "unsupported distro: $DISTRO" >&2; exit 2 ;;
+              esac
+              echo "Installed toolchain:"
+              meson --version
+              ninja --version
+              gcc --version 2>/dev/null || true
+              clang --version
+            ' 2>&1 | tee evidence/install.log
+
+      - name: Confirm target libc
+        shell: bash
+        env:
+          LIBC: ${{ matrix.libc }}
+        run: |
+          set -euo pipefail
+          docker exec "$DISTRO_CONTAINER" sh -euc '
+            if ldd /bin/sh 2>/dev/null | grep -q musl; then actual=musl; else actual=glibc; fi
+            echo "detected_libc=$actual"
+            test "$actual" = "'"$LIBC"'"
+          ' 2>&1 | tee evidence/libc.log
+
+      - name: Configure, compile, and test
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+          LIBC: ${{ matrix.libc }}
+        run: |
+          set -euo pipefail
+          docker exec -e DISTRO="$DISTRO" -e EXPECTED_ARCH="$ARCH" -e LIBC="$LIBC" \
+            "$DISTRO_CONTAINER" sh -euc '
+              actual="$(uname -m)"
+              test "$actual" = "$EXPECTED_ARCH"
+              echo "target_arch=$actual libc=$LIBC"
+
+              run_config() {
+                compiler="$1"
+                buildtype="$2"
+                build_dir="bdir/$DISTRO-$EXPECTED_ARCH-$compiler-$buildtype"
+                echo "::group::$DISTRO / $EXPECTED_ARCH / $compiler / $buildtype"
+
+                if [ "$compiler" = gcc ]; then
+                  export CC=gcc
+                  unset AR RANLIB LDFLAGS
+                else
+                  export CC=clang
+                  if command -v llvm-ar >/dev/null 2>&1; then
+                    export AR=llvm-ar RANLIB=llvm-ranlib
+                  fi
+                  if command -v ld.lld >/dev/null 2>&1; then
+                    export LDFLAGS=-fuse-ld=lld
+                  fi
+                fi
+
+                # musl builds statically: the initramfs and container targets
+                # must not depend on a shared loader.
+                if [ "$LIBC" = musl ]; then
+                  extra="-Dstatic_link=true"
+                else
+                  extra="-Dstatic_link=false"
+                fi
+
+                if [ "$buildtype" = release ]; then
+                  meson setup "$build_dir" --buildtype=release \
+                    -Doptimization=2 -Db_lto=true \
+                    -Dtests=true -Dwerror=true -Dc23=false $extra
+                else
+                  meson setup "$build_dir" --buildtype=debug \
+                    -Db_lto=false -Dtests=true -Dwerror=true -Dc23=false $extra
+                fi
+
+                meson compile -C "$build_dir" -j2
+                meson test -C "$build_dir" --print-errorlogs --num-processes 2
+                echo "::endgroup::"
+              }
+
+              case "$DISTRO" in
+                ubuntu)
+                  run_config gcc release
+                  run_config clang release
+                  ;;
+                alpine)
+                  run_config gcc debug
+                  run_config gcc release
+                  run_config clang debug
+                  run_config clang release
+                  ;;
+                arch)
+                  run_config gcc debug
+                  run_config gcc release
+                  run_config clang debug
+                  run_config clang release
+                  ;;
+                *) echo "unsupported distro: $DISTRO" >&2; exit 2 ;;
+              esac
+            ' 2>&1 | tee "evidence/$DISTRO-$ARCH-build.log"
+
+      - name: Verify static binary on musl
+        if: matrix.libc == 'musl'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec "$DISTRO_CONTAINER" sh -euc '
+            bin="$(find bdir -type f -name helmsman -perm -u+x | head -1)"
+            test -n "$bin"
+            if ldd "$bin" 2>&1 | grep -q "Not a valid dynamic program\|not a dynamic executable"; then
+              echo "static: $bin"
+            else
+              echo "expected a static binary, got:" >&2
+              ldd "$bin" >&2
+              exit 1
+            fi
+          ' 2>&1 | tee evidence/static.log
+
+      - name: Upload distribution evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: distro-${{ matrix.distro }}-${{ matrix.arch }}-${{ matrix.libc }}
+          path: evidence/
+          if-no-files-found: warn
+
+      - name: Remove target distribution container
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${DISTRO_CONTAINER:-}" ]]; then
+            docker rm -f "$DISTRO_CONTAINER" || true
+          fi
