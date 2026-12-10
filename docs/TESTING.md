@@ -32,7 +32,7 @@
 
 ## 覆盖率
 
-- `gcovr --filter src/`，行覆盖率门槛 **85%**，当前实测 88.9%（函数 97.0%，分支 66.6%）。
+- `gcovr --filter src/`，行覆盖率门槛 **85%**，当前实测 88.3%（函数 97.4%，分支 64.9%）。
 - 门槛只升不降。为让某次改动通过而下调门槛，等于把测试当装饰。
 
 ## 与 dinit 的对照
@@ -45,7 +45,7 @@ helmsman 当前（M3 前三块完成）：
 
 | 维度 | dinit | helmsman |
 |---|---|---|
-| 测试代码量 | ~8000 行 | ~5100 行（测试:产品 ≈ 1.05:1） |
+| 测试代码量 | ~8000 行 | ~6000 行（测试:产品 ≈ 0.72:1） |
 | 真实子进程 | `proctests` 直接 fork | `supervise.sh`：真 fork、真信号、真收尸 |
 | 控制协议 | `cptests` 起真 dinit 走 socket | `test-control`（9 例）+ `integration/control.sh`（真 socket、真进程：list/status/start/stop/signal/setenv/env/shutdown）|
 | 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（10 例）+ `test-graph`（7 例）+ `boot.sh`（真多单元） |
@@ -53,6 +53,8 @@ helmsman 当前（M3 前三块完成）：
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |
 | 运行时加载 | 无（dinit 只有启动期加载） | `test-loading`（4 例：加载不启动、重名拒绝、解析拒绝带行号、卸载的三类拒绝） |
+| 安装（enable/mask） | 无 | `test-install`（10 例，全部在临时目录里：`/etc` 覆盖 `/usr/lib`、相对/绝对链接目标、重复 enable 幂等、`WantedBy=` 缺失拒绝、mask 拒绝真文件、unmask 只删自己的链接、扫描去重排序）+ `integration/units-dir.sh`（真管理器：`.wants` 链接拉起单元、mask 的单元不加载、控制面 enable/disable/mask 真改磁盘） |
+| `ExecStop=` | 无 | `test-load` 的 `exec-stop`（与 `ExecStart` 同一套引号、相对路径拒绝、未闭合引号在加载期报、internal 只警告）+ `integration/exec-stop.sh`（顺序：写入文件是 `stop` 在前 `term` 在后，即命令确实跑在信号之前） |
 | ExecStart 切分 | 只按空白、拒绝引号 | `test-cmdline`（11 例：分组、半个词引号、单引号字面、`\"` 与 `\\`、未知转义保留反斜杠、空参数、未闭合拒绝、参数上限） |
 | 依赖停止边 | `depends-on` 连带停 | `test-deps` 拆成三例：`BindsTo=` 连带停、`Requires=` 停依赖不停自己、`PartOf=` 只停不拉 |
 | 环境层叠 | 无独立用例 | `test-mgenv`（3 例）+ `integration/control.sh` 两个 oneshot 服务验证 `setenv` 生效与 `Environment=` 覆盖 |

@@ -123,6 +123,7 @@ Type=simple
 ExecStart=/usr/sbin/sshd -D -e "LogLevel VERBOSE"
 Environment=PATH=/usr/sbin:/bin
 Restart=on-failure
+ExecStop=/usr/sbin/sshd -T -t
 RestartSec=1s
 TimeoutStopSec=10s
 StandardOutput=append:/var/log/sshd.log
@@ -133,9 +134,39 @@ WantedBy=multi-user
 
 `Requires=` is a start gate: if the dependency stops, this service keeps
 running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.
-`ExecStart` quotes group arguments the way systemd's do (`"..."`, `'...'`,
+`ExecStop=` runs first when the service is asked to stop, and the process is
+signalled only after it exits; it takes the same quoting as `ExecStart=` (the
+two keys are split by the same code, so they cannot drift apart). `ExecStart`
+quotes group arguments the way systemd's do (`"..."`, `'...'`,
 `\` before a quote, a backslash or a space); an unclosed quote is a load-time
 error.
+
+## Installing units
+
+Units live in `/etc/helmsman` (yours) and `/usr/lib/helmsman` (packages'); a
+name in `/etc` shadows the same name in `/usr/lib`.
+
+```sh
+helmsmanctl enable sshd     # link it into every WantedBy= directory
+helmsmanctl disable sshd    # remove those links
+helmsmanctl mask sshd       # switch it off: /etc/helmsman/sshd.service -> /dev/null
+helmsmanctl unmask sshd
+```
+
+`enable` writes nothing into the unit: it creates
+`/etc/helmsman/<owner>.wants/<unit>` (a relative link for a unit in `/etc`, an
+absolute one for a vendor unit), and the boot loader reads those directories as
+`Wants=` entries. Masking creates the one file that shadows a vendor unit
+without touching it, and a unit that is a real file in `/etc` is refused rather
+than replaced. These verbs change the tree on disk; the running graph changes
+at the next load, the same as systemd needs a `daemon-reload` for this.
+
+The manager loads both directories at boot. `--unit-dir=DIR` does the same
+against one directory, which is what the tests use:
+
+```sh
+./build/src/helmsman --allow-non-pid1 --unit-dir=/tmp/tree --once
+```
 
 ## Checking unit files
 

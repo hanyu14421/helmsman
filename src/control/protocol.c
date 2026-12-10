@@ -44,6 +44,10 @@ static const struct {
     { "env", HS_CTL_ENV, false, false },
     { "load", HS_CTL_LOAD, true, false },
     { "unload", HS_CTL_UNLOAD, true, false },
+    { "enable", HS_CTL_ENABLE, true, false },
+    { "disable", HS_CTL_DISABLE, true, false },
+    { "mask", HS_CTL_MASK, true, false },
+    { "unmask", HS_CTL_UNMASK, true, false },
     { "shutdown", HS_CTL_SHUTDOWN, false, false },
     { "version", HS_CTL_VERSION, false, false },
 };

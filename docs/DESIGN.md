@@ -116,7 +116,7 @@ helmsman/
 │   ├── env/                    环境变量块与替换
 │   ├── graph/                  依赖图、拓扑排序、环检测
 │   ├── service/                服务记录、状态机、监督、重启决策
-│   ├── unit/                   单元加载器（INI 解析、字段表、语义检查）
+│   ├── unit/                   单元加载器（INI 解析、字段表、语义检查、安装：enable/mask）
 │   ├── mount/                  fstab 导入、挂载单元、挂载探测
 │   ├── boot/                   早期启动阶段机
 │   ├── ipc/                    控制协议、通知协议
@@ -210,12 +210,40 @@ struct hs_field {
   - 空引号 `""` 是一个长度为 0 的参数，`argv[0]` 为空则拒绝
   - 引号未闭合 = 加载期错误，报"the command line ends inside \"...\""，不是等到第一次启动
   - 切分结果放在 `cfg->cmd`（一块内存 + NULL 结尾的 `argv`），子进程直接 `execv`，不在 fork 之后重新解析
+  - **`ExecStop=` 走同一个函数、同一套规则**，结果放 `cfg->cmd_stop`。两把键一条规则，不是两份实现：写 `ExecStop=` 的人能用 `ExecStart=` 能用的每一种引号，检查器报的也是同一句话
 
 **明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值、引号内的变量展开与管道。`Type=` 目前只认 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 是路线图，不是现状。
 
 ### 5.3 未知键
 
 **默认报错**，并给出"你是不是想写 `xxx`"（编辑距离）。`--lenient` 才降级为警告。
+
+### 5.4 安装：enable / disable / mask / unmask
+
+两个目录，一条优先级规则：`/etc/helmsman` 是管理员的，`/usr/lib/helmsman` 是包的；同名时 `/etc` 赢。`mask` 之所以能不碰包里的文件，全靠这一条。
+
+```c
+struct hs_unit_dirs { const char *etc; const char *lib; };
+```
+
+四个动词只做文件系统的事（`src/unit/install.c`），不碰监督器，所以每个规则都能在临时目录里测：
+
+| 动词 | 做什么 | 拒绝什么 |
+|---|---|---|
+| `enable` | 对每个 `WantedBy=W` 建 `<etc>/W.wants/<unit>` | 单元不存在、被 mask、没有 `WantedBy=`、`W` 里有 `/` |
+| `disable` | 删掉 `<etc>/*.wants/<unit>` | 名字里有 `/`；"本来就没启用"是成功，不是错误 |
+| `mask` | `<etc>/<unit>` → `/dev/null` | 该位置是**真文件**时报 `real file` 并保持原样 |
+| `unmask` | 删掉指向 `/dev/null` 的链接 | 没被 mask 时返回成功 |
+
+三条落地细节：
+
+- **链接目标**：单元在 `/etc` 里用相对目标 `../<unit>`（整棵树拷走仍然对）；在 `/usr/lib` 里用绝对路径（`/etc` 里的链接不该指向一个"相对于它自己"的位置去猜）。和 systemd 的做法一致。
+- **`WantedBy=` 的值原样当目录名**，`W` 后面只加 `.wants`：`WantedBy=local-fs.service` 建 `local-fs.service.wants`。代码里没有任何一处给名字补 `.service` 后缀（读取端 `hs_unit_wants_links()` 用同一份拼法），所以不存在"写的时候加、读的时候不加"的错位。
+- **启用链接在加载期变成 `Wants=`**（`src/service/units.c`）：扫描目录后，对每个单元读它自己的 `<unit>.wants/`，把里面存在的单元名追加进 `cfg.wants`。链接指向一个还没加载的单元时打一行警告，不替它编一个单元出来。
+
+**mask 在加载期的含义**：`<etc>/<unit>` 是指向 `/dev/null` 的符号链接 = 运维明确关掉了它。扫描时记为 masked 并**跳过**，而不是当成坏文件报语法错——把明确关掉的东西读成"文件坏了"，是把运维的决定变成噪音。
+
+**这条边界要说清**：控制面的 `enable`/`disable`/`mask` **只改磁盘**，运行中的依赖图不变（和 systemd 要 `daemon-reload` 同理）。下次加载（重启，或 `load`/`unload` 触发重连）才生效。改内存图而不改磁盘、或反过来，都会让"看到的状态"和"文件里的状态"分叉，那是比"要 reload"更糟的毛病。
 
 ---
 
@@ -306,6 +334,12 @@ static inline bool is_failure(stopped_reason_t r) {
 
 ---
 
+### 8.0 落地的触发源（现状）
+
+已经能触发的只有第 3 条的"显式请求"：控制面 `start`/`restart`、`enable` 生成的 `Wants=` 边、以及开机扫描时 `AutoStart=yes` 的单元。socket/timer 两种被动激活、RT 信号入口都还没有代码。`WantedBy=` 的消费在 §5.4。
+
+---
+
 ## 9. 控制协议
 
 ### 9.1 控制面（客户端 → 管理器）
@@ -324,7 +358,8 @@ static inline bool is_failure(stopped_reason_t r) {
 - **线路格式**：`HELMSMAN <版本>` 握手 → `OK <版本>`；命令 `<id> <verb> [arg]`（id 可省，省时为 0）；应答 `DONE <id> <payload>` / `FAILED <id> <reason>`。一行一条，payload 里没有换行，客户端按行读即可。
 - **本期全部同步**：命令回 `DONE` 时结果已确定。`ACCEPTED` 留给将来真正异步的命令（`catlog`、`subscribe`），现在不做，是因为没有异步工作却先发 `ACCEPTED` 是空头承诺。
 - **`<id>` 现在就存在**：客户端不必解析自己的 id 回来，格式已经定型，加异步时不用改协议。
-- **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `enable <unit>` / `disable <unit>` / `mask <unit>` / `unmask <unit>` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **安装类动词（`enable` / `disable` / `mask` / `unmask`）只改磁盘**（§5.4）：`enable` 要先知道 `WantedBy=`，所以它要求单元已加载，没加载回 `no such unit (load it first)`；`disable` / `mask` / `unmask` 只认名字，允许 mask 一个"还没装上来"的单元名。`status` 的 payload 末尾带 `install=enabled|disabled|masked|unknown`，状态和磁盘对得上。
 - **第二字段是"行的余下部分"**：`signal` 与 `setenv` 需要两个字段，第二个字段从第一个字段之后一直取到行尾并去空白。这样 `setenv A=two words` 不需要任何引号方案，而 `signal` 校验该字段不含空白。缺字段、空字段、超长字段都是拒绝，不是猜测。
 - **信号只认表内的名字**：短名（`TERM`）、长名（`SIGTERM`）、小写与 1..64 的十进制都接受；`SEGV`/`BUS`/`FPE` 这类"事故型"信号不在表内，`0` 与 `64` 之外的值也不接受，所以打错一个字母得到的是拒绝，而不是把 0 号信号（存活探测）发给进程。
 - **对未运行的服务发信号回 `not running`**：pid 已回收后发信号等于赌 pid 没被重用，宁可不做。
@@ -382,6 +417,27 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 ---
 
 ## 10. 进程监督
+
+### 10.0 停止顺序（含 `ExecStop=`）
+
+`stop` 的完整顺序，写下来是因为每一步都有"不做会怎样"的理由：
+
+1. 先停硬依赖它的服务（`hs_supervisor_stop_dependents`），它们不能活得比依赖久
+2. 状态机 `STOPPED → STOPPING`（非法转移仍然报警，不静默折叠）
+3. **有 `ExecStop=` 就先跑它**，记在 `svc->stop_pid`；这段不占用主进程的 pid 格
+4. `ExecStop=` 退出（被 reap 到 `stop_pid` 匹配）→ 才给主进程 `SIGTERM`
+5. `TimeoutStopSec=` 到点：`ExecStop=` 还活着就 `SIGKILL` 它，并照样给主进程 `SIGTERM`；主进程还活着就 `SIGKILL`
+6. 主进程被 reap → `STOPPING → STOPPED`，然后才做重启判定
+
+三条"不做会怎样"：
+
+- **`ExecStop=` 的预算就是 `TimeoutStopSec=`**：一个挂住的关闭脚本不能把整台机器的关机卡住，也不能因为它是"我们自己写的"就给它无限时间。
+- **主进程在 `ExecStop=` 还没跑完时自己退出了**：停止照常完成，剩下的只是等那个子进程被 reap；如果重启策略要重启，**等它退出再重启**（`start_pending`），不把两代进程同时交给一个关闭脚本。
+- **`ExecStop=` 起不来**（exec 失败）：打一行警告，退回直接 `SIGTERM`。关闭流程不能因为"优雅的那一半"失败而完全不做。
+
+`ExecStop=` 继承服务的 `Environment=`、`WorkingDirectory=` 和 `StandardOutput=`：它跑在服务跑过的那个世界里，不是跑在管理器的默认世界里。
+
+### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 待做（`dbus` 预留，见 §9.2）
 - 就绪判定三种语义必须分清：管道关闭但无字节、管道有字节、环境变量持 fd 号——三条路径的失败处理各不相同
@@ -719,7 +775,7 @@ CI 里出现的选项就是全部选项，不多不少：
 | M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
 | | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
 | M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 systemd 键名对齐、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
-| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 前三块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层；`load`/`unload` 与运行时依赖图重算）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、7 个协议用例 + `fuzz-ctl` + `integration/control.sh`；待办：`catlog` / `subscribe` / `reload` / `enable` / `mask` 与异步应答 |
+| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 四块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层；`load`/`unload` 与运行时依赖图重算；`enable`/`disable`/`mask`/`unmask` 与 `/etc` + `/usr/lib` 双目录加载）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、`--unit-dir=`、7 个协议用例 + `test-install` + `fuzz-ctl` + `integration/{control,units-dir,exec-stop}.sh`；待办：`catlog` / `subscribe` / `reload` 与异步应答 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |
 | M5 | socket / timer / mount 单元 | 三类激活用例 |
 | M6 | 容器模式 + cgroup + capabilities | 容器判定链、`cgroup.kill` |

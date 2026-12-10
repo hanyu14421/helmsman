@@ -44,6 +44,10 @@ enum hs_ctl_verb {
     HS_CTL_ENV,
     HS_CTL_LOAD,
     HS_CTL_UNLOAD,
+    HS_CTL_ENABLE,
+    HS_CTL_DISABLE,
+    HS_CTL_MASK,
+    HS_CTL_UNMASK,
     HS_CTL_SHUTDOWN,
     HS_CTL_VERSION,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */
@@ -87,6 +91,7 @@ int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *rea
 
 struct hs_control;
 struct hs_loop;
+struct hs_unit_dirs;
 struct hs_supervisor;
 
 #define HS_CTL_DEFAULT_PATH "/run/helmsman/control"
@@ -100,5 +105,13 @@ struct hs_supervisor;
 int hs_control_open(struct hs_loop *loop, struct hs_supervisor *sup,
                     const char *path, struct hs_control **out);
 void hs_control_close(struct hs_control *ctl);
+
+/*
+ * Directories the enable/disable/mask verbs operate on. Defaults are
+ * /etc/helmsman and /usr/lib/helmsman; a test (or a --unit-dir run) points
+ * them at a temporary tree instead.
+ */
+void hs_control_set_unit_dirs(struct hs_control *ctl, const char *etc,
+                              const char *lib);
 
 #endif /* HELMSMAN_CONTROL_H */

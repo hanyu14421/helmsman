@@ -35,7 +35,8 @@ struct hs_service {
     char name[HS_SERVICE_NAME_MAX];
     struct hs_service_config cfg;
     struct hs_svc_runtime rt;
-    pid_t pid; /* -1 when nothing is running */
+    pid_t pid;      /* -1 when nothing is running */
+    pid_t stop_pid; /* -1, or the ExecStop= child we are waiting for */
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
     struct hs_supervisor *sup;
@@ -100,6 +101,16 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
                             struct hs_diag_list *diags, char *err, size_t cap);
 int hs_supervisor_load_file(struct hs_supervisor *sup, const char *path,
                             struct hs_diag_list *diags, char *err, size_t cap);
+
+/*
+ * Load every unit in the two install directories, honouring mask and enable
+ * links. One bad unit is logged and skipped, never fatal: the machine still
+ * boots. `err` gets a one-line summary ("3 loaded, 1 masked, 0 rejected").
+ */
+struct hs_unit_dirs;
+int hs_supervisor_load_dirs(struct hs_supervisor *sup,
+                            const struct hs_unit_dirs *dirs,
+                            char *err, size_t cap);
 
 /*
  * Remove a unit. Refused with -EBUSY when it is not quiescent or when another

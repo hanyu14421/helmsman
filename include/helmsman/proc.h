@@ -27,4 +27,12 @@
  */
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
                   const struct hs_strvec *manager_env, pid_t *pid_out);
+
+/*
+ * Same contract for the unit's ExecStop= command. The environment, working
+ * directory and StandardOutput= are the service's: a shutdown command runs in
+ * the same world the service ran in. -EINVAL when the unit has no ExecStop=.
+ */
+int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
+                       const struct hs_strvec *manager_env, pid_t *pid_out);
 #endif /* HELMSMAN_PROC_H */

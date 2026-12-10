@@ -453,6 +453,29 @@ static bool already_seen(const struct hs_field *const *seen, size_t n,
     return false;
 }
 
+/* One command line, two keys: the checks and the quoting are identical, and a
+ * unit that wrote ExecStop= must be able to use every quote ExecStart= can. */
+static void check_command(const char *key, const char *line,
+                          struct hs_cmdline *cmd, struct hs_diag_list *diags)
+{
+    char msg[160];
+    char why[96];
+
+    if (!line)
+        return;
+    if (line[0] != '/') {
+        (void)snprintf(msg, sizeof(msg), "%s must be an absolute path", key);
+        hs_diag_add(diags, 0, HS_DIAG_ERROR, msg,
+                    "there is no shell and no PATH search");
+    }
+    if (hs_cmdline_split(line, cmd, why, sizeof(why)) != 0) {
+        (void)snprintf(msg, sizeof(msg), "%s: %s", key, why);
+        hs_diag_add(diags, 0, HS_DIAG_ERROR, msg,
+                    "quote an argument to keep its spaces: "
+                    "ExecStart=/bin/echo \"a b\"");
+    }
+}
+
 static void check_required(struct hs_service_config *cfg,
                            struct hs_diag_list *diags)
 {
@@ -464,19 +487,15 @@ static void check_required(struct hs_service_config *cfg,
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "Type=internal ignores ExecStart", NULL);
     }
-    if (cfg->exec_start && cfg->exec_start[0] != '/' &&
-        cfg->type != HS_SVC_TYPE_INTERNAL) {
-        hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                    "ExecStart must be an absolute path",
-                    "there is no shell and no PATH search");
-    }
-    if (cfg->exec_start) {
-        char why[96];
-
-        if (hs_cmdline_split(cfg->exec_start, &cfg->cmd, why, sizeof(why)) != 0)
-            hs_diag_add(diags, 0, HS_DIAG_ERROR, why,
-                        "quote an argument to keep its spaces: ExecStart=/bin/echo \"a b\"");
-    }
+    if (cfg->exec_stop && !needs_exec)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "Type=internal has no process: ExecStop will never run",
+                    NULL);
+    /* Type=internal never runs ExecStart, so its spelling is not checked
+     * either: warning about a line we documented as ignored is enough. */
+    check_command("ExecStart", needs_exec ? cfg->exec_start : NULL, &cfg->cmd,
+                  diags);
+    check_command("ExecStop", cfg->exec_stop, &cfg->cmd_stop, diags);
     if ((cfg->log_type == HS_LOG_FILE || cfg->log_type == HS_LOG_FILE_TRUNC) &&
         !cfg->log_file) {
         /* Cannot happen through the loader (the path is parsed with the

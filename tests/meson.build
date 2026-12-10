@@ -84,6 +84,18 @@ test('control',
   timeout: 60,
   suite: 'integration')
 
+test('exec-stop',
+  find_program('integration/exec-stop.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+test('units-dir',
+  find_program('integration/units-dir.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('boot',
   find_program('integration/boot.sh'),
   args: [helmsman.full_path()],

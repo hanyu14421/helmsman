@@ -14,6 +14,7 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/control.h"
+#include "helmsman/install.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
@@ -52,6 +53,7 @@ struct hs_control {
     struct conn *conns[HS_CTL_MAX_CONNS];
     size_t nconns;
     char path[108];
+    struct hs_unit_dirs dirs;
 };
 
 static void on_client(struct hs_loop *loop, int fd, uint32_t events, void *user);
@@ -220,10 +222,13 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "no such unit");
             break;
         }
-        (void)snprintf(payload, sizeof(payload), "%s %s %s pid=%ld restarts=%u",
-                       svc->name, state_word(svc),
-                       hs_stop_reason_name(svc->rt.reason), (long)svc->pid,
-                       svc->rt.restarts);
+        char install[16];
+
+        hs_unit_install_state(&ctl->dirs, svc->name, install, sizeof(install));
+        (void)snprintf(payload, sizeof(payload),
+                       "%s %s %s pid=%ld restarts=%u install=%s", svc->name,
+                       state_word(svc), hs_stop_reason_name(svc->rt.reason),
+                       (long)svc->pid, svc->rt.restarts, install);
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;
     }
@@ -328,6 +333,39 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
             break;
         }
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
+        break;
+    }
+    case HS_CTL_ENABLE: {
+        struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+        int src;
+
+        if (!svc) {
+            /* Enable reads WantedBy= from the unit, so the unit has to be
+             * loaded: a name we do not know is not an install request we can
+             * fulfil half way. */
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "no such unit (load it first)");
+            break;
+        }
+        src = hs_unit_enable(&ctl->dirs, svc->name, &svc->cfg.wanted_by, payload,
+                             sizeof(payload));
+        n = src == 0 ? hs_ctl_reply_done(reply, sizeof(reply), req.id, payload)
+                     : hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+        break;
+    }
+    case HS_CTL_DISABLE:
+    case HS_CTL_MASK:
+    case HS_CTL_UNMASK: {
+        int src;
+
+        if (req.verb == HS_CTL_DISABLE)
+            src = hs_unit_disable(&ctl->dirs, req.arg, payload, sizeof(payload));
+        else if (req.verb == HS_CTL_MASK)
+            src = hs_unit_mask(&ctl->dirs, req.arg, payload, sizeof(payload));
+        else
+            src = hs_unit_unmask(&ctl->dirs, req.arg, payload, sizeof(payload));
+        n = src == 0 ? hs_ctl_reply_done(reply, sizeof(reply), req.id, payload)
+                     : hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
         break;
     }
     case HS_CTL_VERSION:
@@ -495,6 +533,7 @@ int hs_control_open(struct hs_loop *loop, struct hs_supervisor *sup,
     ctl->sup = sup;
     ctl->listen_fd = -1;
     ctl->nconns = 0;
+    hs_unit_dirs_default(&ctl->dirs);
     (void)snprintf(ctl->path, sizeof(ctl->path), "%s", path);
 
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -543,4 +582,13 @@ void hs_control_close(struct hs_control *ctl)
         (void)unlink(ctl->path);
     }
     free(ctl);
+}
+
+void hs_control_set_unit_dirs(struct hs_control *ctl, const char *etc,
+                              const char *lib)
+{
+    if (!ctl)
+        return;
+    ctl->dirs.etc = etc ? etc : HS_UNIT_DIR_ETC;
+    ctl->dirs.lib = lib ? lib : HS_UNIT_DIR_LIB;
 }

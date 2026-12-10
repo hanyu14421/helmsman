@@ -9,6 +9,7 @@
 #include "helmsman/clock.h"
 #include "helmsman/control.h"
 #include "helmsman/file.h"
+#include "helmsman/install.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
 #include "helmsman/strerror.h"
@@ -27,6 +28,7 @@
 #include <sys/signalfd.h>
 
 #define HS_UNIT_ARGS_MAX 32
+#define HS_UNIT_DIR_ARGS_MAX 4
 
 struct options {
     enum hs_log_level level;
@@ -37,6 +39,8 @@ struct options {
     const char *control_path;
     const char *unit_paths[HS_UNIT_ARGS_MAX];
     size_t unit_count;
+    const char *unit_dir_args[HS_UNIT_DIR_ARGS_MAX];
+    size_t unit_dir_count;
 };
 
 struct runtime {
@@ -56,6 +60,8 @@ static void usage(FILE *out)
         "  --log-level=err|warn|notice|info|debug  console verbosity (default: info)\n"
         "  --allow-non-pid1                        run outside PID 1 (development only)\n"
         "  --unit=FILE                             load a unit; may repeat (development only)\n"
+        "  --unit-dir=DIR                          load every unit in DIR, honouring mask and\n"
+        "                                          enable links; may repeat\n"
         "  --once                                  exit once startup has settled\n"
         "  --early-boot                            run the S0..S4 stage machine, then continue\n"
         "  --root=PATH                             treat PATH as / for --early-boot (testing)\n"
@@ -126,6 +132,14 @@ static int parse_args(int argc, char **argv, struct options *opts)
         }
         if (strncmp(arg, "--control=", 10) == 0) {
             opts->control_path = arg + 10;
+            continue;
+        }
+        if (strncmp(arg, "--unit-dir=", 11) == 0) {
+            if (opts->unit_dir_count >= HS_UNIT_DIR_ARGS_MAX) {
+                (void)fprintf(stderr, "helmsman: too many --unit-dir options\n");
+                return 2;
+            }
+            opts->unit_dir_args[opts->unit_dir_count++] = arg + 11;
             continue;
         }
         if (strncmp(arg, "--unit=", 7) == 0) {
@@ -249,6 +263,28 @@ static int load_unit(struct runtime *rt, const char *path)
         return diags.count == 0 ? 1 : 2;
     }
     return 0;
+}
+
+/* Load every unit of every --unit-dir. A directory plays both roles (etc and
+ * lib) so one flag is enough: a tree is a tree, and duplicate names are
+ * deduplicated by the scanner anyway. */
+static void load_unit_dirs(struct runtime *rt, const struct options *opts)
+{
+    size_t i;
+
+    if (!rt->sup && hs_supervisor_new(rt->loop, &rt->sup) != 0) {
+        hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
+        return;
+    }
+    for (i = 0; i < opts->unit_dir_count; i++) {
+        struct hs_unit_dirs dirs = { opts->unit_dir_args[i],
+                                     opts->unit_dir_args[i] };
+        char summary[128] = "";
+
+        (void)hs_supervisor_load_dirs(rt->sup, &dirs, summary, sizeof(summary));
+        hs_log(HS_LOG_NOTICE, "units in %s: %s", opts->unit_dir_args[i],
+               summary);
+    }
 }
 
 static int run_units(struct runtime *rt, bool once, bool serve_control)
@@ -380,6 +416,20 @@ int main(int argc, char **argv)
         (void)run_units(&rt, opts.once, opts.control_path != NULL);
     }
 
+    if (opts.unit_dir_count > 0) {
+        load_unit_dirs(&rt, &opts);
+        (void)run_units(&rt, opts.once, opts.control_path != NULL);
+    } else if (getpid() == 1 && opts.unit_count == 0) {
+        /* The real boot: read the two install directories. A machine with no
+         * units at all is not an error, it is an empty one. */
+        struct options defaults = { 0 };
+
+        defaults.unit_dir_args[0] = HS_UNIT_DIR_ETC;
+        defaults.unit_dir_count = 1;
+        load_unit_dirs(&rt, &defaults);
+        (void)run_units(&rt, opts.once, opts.control_path != NULL);
+    }
+
     if (opts.control_path) {
         /* Loaded units are optional here: a manager with nothing loaded yet is
          * exactly the one a client wants to `load` into. */
@@ -390,9 +440,13 @@ int main(int argc, char **argv)
         if (rc < 0)
             hs_log(HS_LOG_WARN, "control socket %s not available (%s)",
                    opts.control_path, hs_strerror(-rc, buf, sizeof(buf)));
-        else
+        else {
+            if (opts.unit_dir_count > 0)
+                hs_control_set_unit_dirs(rt.ctl, opts.unit_dir_args[0],
+                                         opts.unit_dir_args[0]);
             hs_log(HS_LOG_NOTICE, "control socket listening on %s",
                    opts.control_path);
+        }
     }
 
     /* --once with nothing to supervise and nobody to serve has nothing to

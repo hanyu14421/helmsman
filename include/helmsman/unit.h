@@ -95,6 +95,8 @@ struct hs_service_config {
     enum hs_service_type type;
     char *exec_start;      /* the line as written, for status */
     struct hs_cmdline cmd; /* exec_start split, built at load time */
+    char *exec_stop;       /* optional; run before the process is signalled */
+    struct hs_cmdline cmd_stop;
     char *working_directory;
     char *log_file;
     struct hs_strvec environment;

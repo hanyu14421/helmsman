@@ -38,6 +38,10 @@ static void usage(FILE *out)
         "  env                  list them\n"
         "  load <path>          add a unit from a file, do not start it\n"
         "  unload <unit>        remove a stopped unit nothing depends on\n"
+        "  enable <unit>        link it into each WantedBy= directory\n"
+        "  disable <unit>       remove those links\n"
+        "  mask <unit>          switch a unit off with a link to /dev/null\n"
+        "  unmask <unit>        undo mask\n"
         "  shutdown             stop everything and exit\n"
         "  version              protocol and version\n");
 }

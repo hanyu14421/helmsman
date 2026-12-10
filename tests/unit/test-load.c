@@ -389,6 +389,59 @@ static void test_exec_quoting(void)
     hs_service_config_free(&cfg);
 }
 
+/* ExecStop= is the same command line as ExecStart=, split the same way, with
+ * the same refusal for a relative path. Two keys, one set of rules. */
+static void test_exec_stop(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"
+                   "ExecStop=/bin/sh -c \"echo 'a b'\"\n"),
+              0);
+    HS_EQ_U64(cfg.cmd_stop.argc, 3);
+    HS_EQ_STR(cfg.cmd_stop.argv[1], "-c");
+    HS_EQ_STR(cfg.cmd_stop.argv[2], "echo 'a b'");
+    hs_service_config_free(&cfg);
+
+    /* No ExecStop= at all: cmd_stop is empty, not half-built. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"),
+              0);
+    HS_EQ_U64(cfg.cmd_stop.argc, 0);
+    HS_EQ_PTR(cfg.cmd_stop.buf, NULL);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"
+                   "ExecStop=stop-now\n"),
+              -EINVAL);
+    HS_CHECK(diags.errors >= 1);
+    hs_service_config_free(&cfg);
+
+    /* An unterminated quote in ExecStop is refused at load time, not at the
+     * first stop -- which might be the only stop the machine ever does. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"
+                   "ExecStop=/bin/echo \"open\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+
+    /* internal has no process, so ExecStop can never run: a warning, not a
+     * refusal, and the unit still loads. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nExecStop=/bin/true\n"),
+              0);
+    HS_CHECK(diags.warnings >= 1);
+    hs_service_config_free(&cfg);
+}
+
 static void test_hints_point_at_the_fix(void)
 {
     struct hs_service_config cfg;
@@ -534,6 +587,7 @@ int main(int argc, char **argv)
         { "syntax-error-line", test_syntax_error_reports_line },
         { "diag-cap", test_diag_cap_does_not_change_verdict },
         { "exec-quoting", test_exec_quoting },
+        { "exec-stop", test_exec_stop },
         { "hints", test_hints_point_at_the_fix },
         { "dependency-keys", test_dependency_keys },
         { "dependency-names", test_dependency_names_are_checked },

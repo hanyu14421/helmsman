@@ -138,8 +138,10 @@ static void child_env(const struct hs_service_config *cfg,
 }
 
 /* GCOVR_EXCL_STOP */
-int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
-                  const struct hs_strvec *manager_env, pid_t *pid_out)
+static int spawn_cmd(const struct hs_service_config *cfg,
+                     const struct hs_cmdline *declared, const char *line,
+                     const char *name, const struct hs_strvec *manager_env,
+                     pid_t *pid_out)
 {
     struct hs_cmdline local;
     const struct hs_cmdline *cmd;
@@ -148,16 +150,16 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
     ssize_t got;
     int child_errno = 0;
 
-    if (!cfg || !cfg->exec_start || !pid_out)
+    if (!cfg || !line || !pid_out)
         return -EINVAL;
 
     /* The loader splits the command line while it still has line numbers to
      * report against. A config built in code (tests, and any future caller)
      * has not been through the loader, so split here rather than exec with an
      * empty argv and blame the program. */
-    cmd = &cfg->cmd;
-    if (!cfg->cmd.buf) {
-        if (hs_cmdline_split(cfg->exec_start, &local, NULL, 0) != 0)
+    cmd = declared;
+    if (!declared->buf) {
+        if (hs_cmdline_split(line, &local, NULL, 0) != 0)
             return -EINVAL;
         cmd = &local;
     }
@@ -215,7 +217,7 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
 
         (void)waitpid(pid, &status, 0);
         hs_log_errno(HS_LOG_ERR, child_errno, "service %s: exec failed: %s",
-                     name ? name : "?", cfg->exec_start);
+                     name ? name : "?", line);
         return -child_errno;
     }
     if (got < 0) {
@@ -228,4 +230,22 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
 
     *pid_out = pid;
     return 0;
+}
+
+int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
+                  const struct hs_strvec *manager_env, pid_t *pid_out)
+{
+    if (!cfg)
+        return -EINVAL;
+    return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
+                     pid_out);
+}
+
+int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
+                       const struct hs_strvec *manager_env, pid_t *pid_out)
+{
+    if (!cfg || !cfg->exec_stop)
+        return -EINVAL;
+    return spawn_cmd(cfg, &cfg->cmd_stop, cfg->exec_stop, name, manager_env,
+                     pid_out);
 }

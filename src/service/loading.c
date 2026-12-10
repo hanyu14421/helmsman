@@ -138,7 +138,7 @@ static bool referenced_by_other(const struct hs_supervisor *sup,
 static bool is_quiescent(const struct hs_service *svc)
 {
     return svc->rt.state == HS_SVC_STOPPED && svc->pid <= 0 &&
-           !svc->start_pending && !svc->waiting_deps && !svc->restart_timer &&
+           svc->stop_pid <= 0 && !svc->start_pending && !svc->waiting_deps && !svc->restart_timer &&
            !svc->deadline;
 }
 

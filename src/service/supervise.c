@@ -133,6 +133,7 @@ struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name
     hs_service_config_init(&svc->cfg);
     hs_svc_runtime_init(&svc->rt);
     svc->pid = -1;
+    svc->stop_pid = -1;
     svc->sup = sup;
     sup->services[sup->count++] = svc;
     return svc;
@@ -177,7 +178,8 @@ bool hs_supervisor_settled(const struct hs_supervisor *sup)
     for (i = 0; i < sup->count; i++) {
         const struct hs_service *svc = sup->services[i];
 
-        if (svc->waiting_deps || svc->restart_timer != NULL)
+        if (svc->waiting_deps || svc->restart_timer != NULL ||
+            svc->stop_pid > 0)
             return false;
         if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STOPPING)
             return false;
@@ -210,8 +212,8 @@ bool hs_supervisor_idle(const struct hs_supervisor *sup)
     for (i = 0; i < sup->count; i++) {
         const struct hs_service *svc = sup->services[i];
 
-        if (svc->pid >= 0 || svc->restart_timer != NULL ||
-            svc->rt.state != HS_SVC_STOPPED)
+        if (svc->pid >= 0 || svc->stop_pid > 0 ||
+            svc->restart_timer != NULL || svc->rt.state != HS_SVC_STOPPED)
             return false;
     }
     return true;
@@ -268,6 +270,14 @@ static void after_stop(struct hs_service *svc)
         return;
 
     action = hs_state_restart_decision(&svc->rt, &svc->cfg);
+    if (action == HS_RESTART_NOW && svc->stop_pid > 0) {
+        /* The process died while its ExecStop= was still running. Restarting
+         * now would put two generations of the service in one stop command's
+         * hands; wait for it to be reaped. */
+        svc->rt.restarts++;
+        svc->start_pending = true;
+        return;
+    }
     if (action == HS_RESTART_GIVE_UP)
         hs_log(HS_LOG_WARN, "service %s: giving up after %u restart(s)",
                svc->name, svc->rt.restarts);
@@ -305,6 +315,20 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
     }
     if (svc->rt.state != HS_SVC_STOPPING)
         return;
+    if (svc->stop_pid > 0) {
+        /* ExecStop= is a shutdown step, not a hostage situation. Its budget is
+         * the same stop timeout; when it runs out the command dies, the
+         * service gets its SIGTERM anyway, and the stop proceeds. */
+        hs_log(HS_LOG_WARN,
+               "service %s: ExecStop still running after %llu ms, killing it",
+               svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
+        (void)kill(svc->stop_pid, SIGKILL);
+        if (svc->pid > 0 && kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
+                         svc->name);
+        arm_deadline(svc, HS_STOP_KILL_WAIT_MS, on_stop_deadline);
+        return;
+    }
     if (!svc->rt.stop_escalated) {
         hs_log(HS_LOG_WARN, "service %s: ignored SIGTERM for %llu ms, killing",
                svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
@@ -331,6 +355,45 @@ static struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid)
     return NULL;
 }
 
+static struct hs_service *service_by_stop_pid(struct hs_supervisor *sup,
+                                              pid_t pid)
+{
+    size_t i;
+
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->stop_pid == pid)
+            return sup->services[i];
+    }
+    return NULL;
+}
+
+/*
+ * ExecStop= has exited: now the service itself is asked to stop. Nothing here
+ * decides state -- if the main process went away while the stop command was
+ * running, the reap path has already finished the stop, and this only has to
+ * notice that there is nobody left to signal.
+ */
+static void on_stop_command_done(struct hs_service *svc, int status)
+{
+    hs_log(HS_LOG_DEBUG, "service %s: ExecStop exited (%d)", svc->name, status);
+    if (svc->rt.state != HS_SVC_STOPPING) {
+        /* The stop already finished while the command ran; a restart that was
+         * waiting for it can go now. */
+        if (svc->rt.state == HS_SVC_STOPPED && svc->start_pending &&
+            !svc->sup->shutting_down) {
+            svc->start_pending = false;
+            (void)hs_supervisor_start(svc->sup, svc);
+        }
+        return;
+    }
+    if (svc->pid <= 0)
+        return;
+    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
+                     svc->name);
+    arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+}
+
 static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
 {
     struct hs_supervisor *sup = user;
@@ -352,6 +415,12 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             return;
         svc = service_by_pid(sup, pid);
         if (!svc) {
+            svc = service_by_stop_pid(sup, pid);
+            if (svc) {
+                svc->stop_pid = -1;
+                on_stop_command_done(svc, status);
+                continue;
+            }
             /* Not ours (or already reaped): report, do not guess. */
             hs_log(HS_LOG_WARN, "reaped unknown child %ld (status %d)",
                    (long)pid, status);
@@ -425,6 +494,26 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     return 0;
 }
 
+/* The last step of a stop request: run ExecStop= first when the unit has one,
+ * then ask the process to leave. */
+static void begin_stop(struct hs_service *svc)
+{
+    pid_t sp = -1;
+
+    if (svc->cfg.exec_stop &&
+        hs_proc_spawn_stop(&svc->cfg, svc->name, &svc->sup->env, &sp) == 0) {
+        svc->stop_pid = sp;
+        arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+        return;
+    }
+    if (svc->cfg.exec_stop)
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: ExecStop did not start",
+                     svc->name);
+    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed", svc->name);
+    arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+}
+
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 {
     if (!sup || !svc)
@@ -450,9 +539,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         maybe_quit(sup);
         return 0;
     }
-    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
-        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed", svc->name);
-    arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+    begin_stop(svc);
     return 0;
 }
 

@@ -23,6 +23,7 @@ unit_tests = {
   'control': {'src': files('test-control.c')},
   'mgenv': {'src': files('test-mgenv.c')},
   'loading': {'src': files('test-loading.c')},
+  'install': {'src': files('test-install.c')},
 }
 
 foreach name, spec : unit_tests

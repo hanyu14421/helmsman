@@ -56,6 +56,9 @@ const struct hs_field hs_service_fields[] = {
       "internal: no process, state only (our own type, a barrier node)."),
     F("Service", "ExecStart", HS_FIELD_STRING, exec_start, NULL,
       "Absolute path to the program, followed by its arguments."),
+    F("Service", "ExecStop", HS_FIELD_STRING, exec_stop, NULL,
+      "Command run when the service is asked to stop, before any signal is "
+      "sent. Same quoting rules as ExecStart=."),
     F("Service", "WorkingDirectory", HS_FIELD_STRING, working_directory, NULL,
       "Directory the program starts in. Empty means /."),
     F("Service", "Environment", HS_FIELD_STRVEC, environment, NULL,
@@ -72,14 +75,16 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
       "none, console, file:PATH (truncate) or append:PATH."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
-      "Start this service when the manager starts. Default yes. "
-      "Our own key until enable/disable exists."),
+      "Start this service when the manager starts, whether or not anything "
+      "wants it. Default yes. Our own key: systemd's boot is driven by "
+      "targets and enable links, ours also has a plain start flag."),
     F("Service", "RunAsConsole", HS_FIELD_BOOL, run_as_console, NULL,
       "Attach the service to the console for interactive input. "
       "Our own key: systemd spells this StandardInput=tty."),
 
     F("Install", "WantedBy", HS_FIELD_STRVEC, wanted_by, NULL,
-      "Services that should start this one. Not yet consumed."),
+      "Services that should start this one: `enable` links this unit into "
+      "each one's .wants/ directory, which is read at boot as Wants=."),
 };
 
 const size_t hs_service_field_count =
