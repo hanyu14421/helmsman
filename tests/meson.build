@@ -17,6 +17,8 @@ test_sources = files(
   'unit/test-ini.c',
   'unit/test-load.c',
   'unit/test-str.c',
+  'unit/test-ring.c',
+  'unit/test-catlog.c',
   'unit/test-state.c',
 
   'unit/test-file.c',
@@ -92,6 +94,18 @@ test('exec-stop',
 
 test('units-dir',
   find_program('integration/units-dir.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+test('reload',
+  find_program('integration/reload.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+test('catlog',
+  find_program('integration/catlog.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
   suite: 'integration')

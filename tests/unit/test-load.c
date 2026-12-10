@@ -347,7 +347,15 @@ static void test_stdout_values(void)
                    "[Service]\nType=internal\nStandardOutput=file\n"),
               -EINVAL);
     HS_EQ_STR(diags.items[0].hint,
-              "expected one of: none, console, file:PATH, append:PATH");
+              "expected one of: none, console, pipe, file:PATH, append:PATH");
+    hs_service_config_free(&cfg);
+
+    /* pipe: captured by the manager, read back with `catlog`. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags, "[Service]\nType=internal\n"
+                                 "StandardOutput=pipe\n"), 0);
+    HS_EQ_I64(cfg.log_type, HS_LOG_PIPE);
+    HS_CHECK(cfg.log_file == NULL);
     hs_service_config_free(&cfg);
 
     /* The last statement wins, and the old path must not leak. */

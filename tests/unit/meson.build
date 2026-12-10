@@ -11,6 +11,8 @@ unit_tests = {
   'ini': {'src': files('test-ini.c')},
   'load': {'src': files('test-load.c')},
   'str': {'src': files('test-str.c')},
+  'ring': {'src': files('test-ring.c')},
+  'catlog': {'src': files('test-catlog.c')},
   'state': {'src': files('test-state.c')},
   'cmdline': {'src': files('test-cmdline.c')},
   'virt': {'src': files('test-virt.c')},

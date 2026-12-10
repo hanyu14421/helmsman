@@ -180,6 +180,98 @@ static void test_replies(void)
     HS_EQ_ERR(hs_ctl_reply_done(buf, 10, 7, "ok"), ENOSPC);
 }
 
+/* The two control verbs that came with the log and reload work: one takes a
+ * unit and an optional count, the other takes nothing. */
+static void test_reload_and_catlog(void)
+{
+    struct hs_ctl_request req;
+
+    HS_EQ_ERR(parse("3 reload", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_RELOAD);
+    HS_EQ_STR(req.arg, "");
+    HS_EQ_STR(req.rest, "");
+    HS_EQ_STR(hs_ctl_verb_name(HS_CTL_RELOAD), "reload");
+
+    HS_EQ_ERR(parse("4 catlog sshd.service", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_CATLOG);
+    HS_EQ_STR(req.arg, "sshd.service");
+    HS_CHECK(hs_ctl_verb_needs_arg(HS_CTL_CATLOG));
+
+    HS_EQ_ERR(parse("5 catlog sshd.service 2048", &req), 0);
+    HS_EQ_STR(req.arg, "sshd.service");
+    HS_EQ_STR(req.rest, "2048");
+
+    HS_EQ_ERR(parse("6 catlog", &req), EINVAL);
+}
+
+/* A DATA chunk carries arbitrary bytes: the escape has to survive every one of
+ * them and give back exactly what went in. */
+static void test_escape_round_trip(void)
+{
+    char plain[64];
+    char esc[256];
+    char back[64];
+    size_t i;
+    size_t n;
+    size_t m;
+
+    /* Every byte value, in order: control characters, backslashes, spaces. */
+    for (i = 0; i < sizeof(plain); i++)
+        plain[i] = (char)(i * 3 + 1);
+    n = hs_ctl_escape(esc, sizeof(esc), plain, sizeof(plain));
+    HS_CHECK(n > sizeof(plain));
+    /* One byte short of the buffer: the decode keeps a terminator. */
+    m = hs_ctl_unescape(back, sizeof(back), esc, n);
+    HS_EQ_U64(m, sizeof(plain) - 1);
+    HS_CHECK(memcmp(back, plain, m) == 0);
+
+    /* A space survives, so a chunk can hold one without confusing the client. */
+    n = hs_ctl_escape(esc, sizeof(esc), "a b\nc", 5);
+    HS_EQ_STR(esc, "a b\\nc");
+    HS_EQ_U64(hs_ctl_unescape(back, sizeof(back), esc, n), 5);
+    HS_CHECK(memcmp(back, "a b\nc", 5) == 0);
+}
+
+/* Bad input on the unescape side is refused by count, not by guess. */
+static void test_escape_rejects(void)
+{
+    char out[16];
+
+    HS_EQ_U64(hs_ctl_escape(out, 0, "x", 1), 0);
+    HS_EQ_U64(hs_ctl_escape(out, sizeof(out), NULL, 3), 0);
+    HS_EQ_U64(hs_ctl_escape(out, 2, "abc", 3), 0);
+
+    /* A malformed escape is not a reason to lose bytes: the backslash is kept
+     * and decoding continues, so a corrupt chunk still comes out whole. */
+    HS_EQ_U64(hs_ctl_unescape(out, sizeof(out), "abc\\", 4), 4);
+    HS_EQ_STR(out, "abc\\");
+    HS_EQ_U64(hs_ctl_unescape(out, sizeof(out), "abc\\x4", 6), 6);
+    HS_EQ_STR(out, "abc\\x4");
+    HS_EQ_U64(hs_ctl_unescape(out, sizeof(out), "abc\\q", 5), 5);
+    HS_EQ_STR(out, "abc\\q");
+    HS_EQ_U64(hs_ctl_unescape(out, sizeof(out), "ab\\x41", 6), 3);
+    HS_EQ_STR(out, "abA");
+    /* Room for three bytes and a terminator, but not the fourth. */
+    HS_EQ_U64(hs_ctl_unescape(out, 4, "abcdef", 6), 3);
+    HS_EQ_STR(out, "abc");
+}
+
+static void test_data_reply(void)
+{
+    char buf[64];
+    char esc[64];
+    size_t n;
+    int len;
+
+    n = hs_ctl_escape(esc, sizeof(esc), "hi\nthere", 8);
+    HS_CHECK(n > 0);
+    len = hs_ctl_reply_data(buf, sizeof(buf), 9, esc);
+    HS_CHECK(len > 0);
+    HS_EQ_STR(buf, "DATA 9 hi\\nthere\n");
+
+    HS_EQ_ERR(hs_ctl_reply_data(buf, 8, 9, "x"), ENOSPC);
+}
+
 static void test_verb_names(void)
 {
     HS_EQ_STR(hs_ctl_verb_name(HS_CTL_LIST), "list");
@@ -202,6 +294,10 @@ int main(int argc, char **argv)
         { "name-too-long", test_name_too_long },
         { "explicit-length", test_explicit_length },
         { "replies", test_replies },
+        { "reload-and-catlog", test_reload_and_catlog },
+        { "escape-round-trip", test_escape_round_trip },
+        { "escape-rejects", test_escape_rejects },
+        { "data-reply", test_data_reply },
         { "verb-names", test_verb_names },
     };
 
