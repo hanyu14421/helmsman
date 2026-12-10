@@ -4,10 +4,19 @@
 #include <stdio.h>
 #include <time.h>
 
+static uint64_t (*monotonic_hook)(void);
+
+void hs_clock_set_monotonic_hook(uint64_t (*hook)(void))
+{
+    monotonic_hook = hook;
+}
+
 uint64_t hs_clock_monotonic_msec(void)
 {
     struct timespec ts;
 
+    if (monotonic_hook)
+        return monotonic_hook();
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return 0;
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;

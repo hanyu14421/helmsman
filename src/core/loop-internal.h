@@ -36,6 +36,7 @@ struct hs_loop_defer {
     hs_loop_defer_handler handler;
     void *user;
     bool queued;
+    bool cancelled;
     struct hs_loop_defer *next;
 };
 

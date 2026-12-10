@@ -69,6 +69,14 @@ void hs_loop_defer_cancel(struct hs_loop_defer *defer);
 int hs_loop_run(struct hs_loop *loop);
 void hs_loop_quit(struct hs_loop *loop);
 
+/*
+ * One iteration: wait for readiness or the earliest timer, dispatch, run due
+ * timers, run deferred work. Exposed so tests can drive the loop step by step
+ * against a virtual clock, and so a future status/debug path can pump the
+ * loop without owning it.
+ */
+int hs_loop_run_once(struct hs_loop *loop);
+
 /* Statistics, mainly for tests and the status line. */
 uint64_t hs_loop_iterations(const struct hs_loop *loop);
 size_t hs_loop_source_count(const struct hs_loop *loop);

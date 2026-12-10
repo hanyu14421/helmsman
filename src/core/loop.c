@@ -208,11 +208,17 @@ void hs_loop_defer_cancel(struct hs_loop_defer *defer)
             *slot = defer->next;
             if (loop->defer_tail == defer)
                 loop->defer_tail = defer->next;
-            break;
+            /* Still in the queue: nobody is iterating it, so free now. */
+            defer->queued = false;
+            free(defer);
+            return;
         }
     }
-    defer->queued = false;
-    free(defer);
+
+    /* Not in the queue: the batch has been detached and is being drained.
+     * Mark it and let the drain free it, otherwise a callback that cancels
+     * a sibling would free a node the drain still walks. */
+    defer->cancelled = true;
 }
 
 static void run_deferred(struct hs_loop *loop)
@@ -227,7 +233,8 @@ static void run_deferred(struct hs_loop *loop)
 
         defer->next = NULL;
         defer->queued = false;
-        defer->handler(loop, defer->user);
+        if (!defer->cancelled)
+            defer->handler(loop, defer->user);
         free(defer);
         defer = next;
     }
@@ -249,9 +256,40 @@ static void dispatch(struct hs_loop *loop, struct epoll_event *events, int count
     }
 }
 
-int hs_loop_run(struct hs_loop *loop)
+int hs_loop_run_once(struct hs_loop *loop)
 {
     struct epoll_event events[HS_LOOP_MAX_EVENTS];
+    int timeout;
+    int n;
+
+    if (!loop)
+        return -EINVAL;
+
+    timeout = hs_timer_next_timeout(loop);
+    /* Pending deferred work is due this iteration: never block for it. */
+    if (loop->defer_head)
+        timeout = 0;
+    n = epoll_wait(loop->epoll_fd, events, HS_LOOP_MAX_EVENTS, timeout);
+    if (n < 0) {
+        if (errno != EINTR)
+            return -errno;
+        n = 0;
+    }
+
+    if (n > 0)
+        dispatch(loop, events, n);
+    reap_dead_sources(loop);
+
+    (void)hs_timer_run_expired(loop);
+    run_deferred(loop);
+
+    loop->iterations++;
+    return 0;
+}
+
+int hs_loop_run(struct hs_loop *loop)
+{
+    int rc;
 
     if (!loop)
         return -EINVAL;
@@ -262,28 +300,11 @@ int hs_loop_run(struct hs_loop *loop)
     loop->quit = false;
 
     while (!loop->quit) {
-        int timeout = hs_timer_next_timeout(loop);
-        int n = epoll_wait(loop->epoll_fd, events, HS_LOOP_MAX_EVENTS, timeout);
-
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            {
-                int err = errno;
-
-                loop->running = false;
-                return -err;
-            }
+        rc = hs_loop_run_once(loop);
+        if (rc < 0) {
+            loop->running = false;
+            return rc;
         }
-
-        if (n > 0)
-            dispatch(loop, events, n);
-        reap_dead_sources(loop);
-
-        (void)hs_timer_run_expired(loop);
-        run_deferred(loop);
-
-        loop->iterations++;
     }
 
     loop->running = false;

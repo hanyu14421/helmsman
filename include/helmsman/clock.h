@@ -18,6 +18,14 @@ uint64_t hs_clock_realtime_usec(void);
 #define HS_CLOCK_STAMP_SIZE 40
 size_t hs_clock_format_realtime(uint64_t usec, char *buf, size_t cap);
 
+/*
+ * Test seam. Tests install a virtual clock so timer behaviour is asserted
+ * without sleeping and without flakiness. NULL restores CLOCK_MONOTONIC.
+ * This exists because a PID 1 whose scheduling can only be verified by
+ * sleeping is a PID 1 nobody can verify.
+ */
+void hs_clock_set_monotonic_hook(uint64_t (*hook)(void));
+
 /* Convert a struct tm to days since 1970-01-01, proleptic Gregorian. */
 long long hs_clock_days_from_civil(int year, unsigned month, unsigned day);
 
