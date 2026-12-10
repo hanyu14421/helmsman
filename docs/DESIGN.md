@@ -145,6 +145,22 @@ main/daemon ─► ipc(srv) ┘        │                        ▲
 
 `core` 不认识"服务"；`service` 不认识"协议"；`boot` 不依赖 `service`（早期启动时服务模型尚未初始化）。
 
+### 可执行文件
+
+数量对齐 dinit：**核心四个 + 关机执行器一个**，安装目录里只有五个实体文件。
+
+| 可执行 | 对应 dinit | 职责 |
+|---|---|---|
+| `helmsman` | `dinit` | 管理器本体；`--supervise` 为用户实例，无参为 PID 1 |
+| `helmsmanctl` | `dinitctl` | 控制客户端 |
+| `helmsman-check` | `dinit-check` | 离线/在线配置检查 |
+| `helmsman-monitor` | `dinit-monitor` | 事件订阅输出 |
+| `helmsman-shutdown` | `shutdown` | 关机脚本执行器；PID 1 做完收尾后 `exec` 它运行发行版脚本 |
+
+`helmsman-notify`（约 30 行，往 `$NOTIFY_SOCKET` 发 `READY=1` 之类）**以硬链接形式挂在 `helmsmanctl` 上**，通过 `argv[0]` 分派。这样既保证 shell 脚本能一行调用，又不在安装目录里多出一个文件——实体文件仍是五个。
+
+关机执行器单独存在的理由与 dinit 相同：`reboot(2)` 前后的收尾逻辑、发行版脚本、错误上报都发生在 PID 1 之外，塞进主程序只会让"能重启的东西"和"不能死的东西"混在一起。
+
 ---
 
 ## 5. unit 模型
@@ -433,12 +449,44 @@ static const boot_stage_t stages[] = {
 
 ## 14. 日志
 
-- 文本为主，一行一条，结构固定：时间戳、级别、来源、正文
+**功能对齐 journald，存储不采用 journald 的二进制格式。**
+
+### 14.1 要 journald 的哪些能力
+
+| 能力 | 我们的做法 |
+|---|---|
+| 结构化字段 | 每条记录带 `PRIORITY` / `UNIT` / `INVOCATION_ID` / `PID` / `UID` / `SYSLOG_IDENTIFIER` / `MESSAGE` |
+| 双时间戳 | 真实时间（给人看）与单调时间（算间隔，不受改时钟影响）都记 |
+| 限流 | `LogRateLimitIntervalSec` / `LogRateLimitBurst`；超限记一条"已丢弃 N 条"，**不是静默丢** |
+| 按服务分流 | 每个服务的输出落到 `log-type=` 指定位置，`helmsmanctl catlog <svc>` 回读 |
+| 级别过滤 | 记录级别与 console 级别分开设，console 默认 `WARN` |
+| 转发 | 可选转发到 `/dev/log`（RFC3164 文本），让 syslog 生态能收 |
+| 标签关联 | `$JOURNAL_STREAM` / `$INVOCATION_ID` 让服务自己的输出与被管理的记录能对上 |
+
+限流对 PID 1 是必需品，不是可选项：一个 `restart=always` 的服务每 100ms 崩一次，没有限流就会在几分钟内写满磁盘，把系统拖死。
+
+### 14.2 格式
+
+文件里一行一条，人类优先、可 grep：
+
+```
+2026-12-10T17:43:02.123456+08:00 [  6] foo.service[1234]: started
+2026-12-10T17:43:02.198001+08:00 [  3] foo.service[1234]: exited status 1
+```
+
+**结构化字段不进日志文件，走控制协议。** `helmsmanctl catlog --json <svc>` 或订阅事件时拿到的是完整字段集合。
+
+这是放弃二进制格式后唯一诚实的做法：文本文件没法按任意字段建索引，硬把字段塞进行里只会让 grep 变难、解析变脆。**给人看的写文件，给工具拿的走 IPC**——两边各自干净。
+
+代价要认：没有 `journalctl -u foo --since 1h` 那种索引查询，只能 `grep` + 按时间戳过滤。换来的是 `tail -f`、`grep`、`awk`、`logrotate` 全部直接可用，以及日志文件在系统崩了之后还能被别的机器读懂。
+
+### 14.3 分流规则
+
 - **console 状态行**（`[  OK  ] svc`）与主日志句子（`service svc started.`）是两条不同的输出路径，不可混用；同一事件在主日志里只能出现一次
 - 状态行不带 `helmsman: ` 前缀（该前缀只用于主日志）
-- 日志输出格式**是对外接口**：一旦有人 grep 它，就冻结了。版本号写进控制协议，新增字段只能追加
-- 每个服务的日志落到 `log-type=` 指定的位置；默认不捕获（`none`），写了 `logfile` 才落文件，默认权限 0600
-- 服务日志通过 `$JOURNAL_STREAM` / `$INVOCATION_ID` 打标签
+- 日志输出格式**是对外接口**：一旦有人 grep 它，就冻结了。格式版本写进控制协议，新增字段只能追加
+- 默认不捕获服务输出（`log-type=none`）；写了 `logfile` 才落文件，默认权限 0600
+- 轮转：按大小上限 + 保留份数，自己实现，不依赖外部 `logrotate`（早期启动阶段它还不存在）
 
 ---
 
