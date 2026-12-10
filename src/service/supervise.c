@@ -419,6 +419,10 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             if (svc) {
                 svc->stop_pid = -1;
                 on_stop_command_done(svc, status);
+                /* The service may have finished while the command was still
+                 * running, in which case its own reap already asked whether to
+                 * quit and got "not yet". Ask again now that it is clear. */
+                maybe_quit(sup);
                 continue;
             }
             /* Not ours (or already reaped): report, do not guess. */

@@ -5,6 +5,7 @@
  * These cases fork, so they use real time; the waits are bounded by the unit's
  * own TimeoutStopSec=, not by sleeps in the test.
  */
+#include "helmsman/clock.h"
 #include "helmsman/compat.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
@@ -60,11 +61,23 @@ static struct hs_service *load(struct fixture *f, const char *name,
     return svc;
 }
 
-/* Runs the loop until nothing is left running. The supervisor quits it. */
+static void quit_now(struct hs_loop *loop, void *user)
+{
+    (void)user;
+    hs_loop_quit(loop);
+}
+
+/* Runs the loop until nothing is left running. The supervisor quits it; the
+ * timer is a backstop so a lost wake-up fails the assertion instead of
+ * hanging the whole suite. */
 static void run_to_idle(struct fixture *f)
 {
+    if (hs_loop_timer_add(f->loop, hs_clock_monotonic_msec() + 5000, quit_now,
+                          NULL, NULL) != 0)
+        HS_CHECK(false);
     hs_supervisor_set_quit_when_idle(f->sup, true);
     HS_CHECK(hs_loop_run(f->loop) >= 0);
+    HS_CHECK(hs_supervisor_settled(f->sup));
 }
 
 static void test_exec_stop_before_signal(void)
@@ -141,12 +154,38 @@ static void test_exec_stop_missing_program(void)
     fixture_close(&f);
 }
 
+/* The service can finish before its ExecStop= does: the command outlives the
+ * process it was stopping. That must not leave the supervisor waiting for a
+ * quit that never comes. */
+static void test_exec_stop_outlives_service(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = load(&f, "short.service",
+               "[Service]\nType=simple\nAutoStart=false\n"
+               "ExecStart=/bin/sleep 0.05\n"
+               "ExecStop=/bin/sh -c \"sleep 0.15\"\n"
+               "TimeoutStopSec=2s\n");
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+    HS_CHECK(svc->stop_pid > 0);
+
+    run_to_idle(&f);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(svc->stop_pid, -1);
+    HS_EQ_I64(svc->pid, -1);
+    fixture_close(&f);
+}
+
 int main(void)
 {
     static const struct hs_test_case cases[] = {
         { "exec-stop-first", test_exec_stop_before_signal },
         { "exec-stop-killed", test_exec_stop_is_killed },
         { "exec-stop-missing", test_exec_stop_missing_program },
+        { "exec-stop-outlives", test_exec_stop_outlives_service },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), 0, NULL);
