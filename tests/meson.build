@@ -1,3 +1,26 @@
+tests_inc = include_directories('.')
+
+# Every file under tests/ that carries code, so the 700-line rule covers the
+# test suite exactly like it covers src/.
+test_sources = files(
+  'framework/hs_test.c',
+  'framework/vclock.c',
+  'framework/fault.c',
+  'unit/test-loop-timer.c',
+  'unit/test-loop-fd.c',
+  'unit/test-loop-defer.c',
+  'unit/test-loop-lifecycle.c',
+  'unit/test-clock.c',
+  'unit/test-log.c',
+  'unit/test-strerror.c',
+)
+
+line_limit_tests = custom_target('line-limit-tests',
+  input: test_sources,
+  output: 'line-limit-tests.stamp',
+  command: [check_line_limit, files('../tools/check-line-limit.py'), '@OUTPUT@', '@INPUT@'])
+
+subdir('framework')
 subdir('unit')
 
 integration_env = environment()

@@ -598,6 +598,28 @@ CI 里出现的选项就是全部选项，不多不少：
 - **chimera 单列一格**：它没有 gcc，整套构建只有 clang。这一格若绿，说明"Clang-only + musl"这条路独立成立，不是被 gcc 那条路掩护过去的。
 - **`unshare -Urm` 前置开关**：Ubuntu 24.04 默认禁非特权 user namespace，集成测试在 CI 里会全红。工作流显式放开 `apparmor_restrict_unprivileged_userns` 并先跑一次 `unshare -Urm true` 自检，避免把环境问题误判成代码问题。
 
+### 16.3 测试框架与生产代码同等级
+
+测试是被测模块的第一个用户，因此它有权要求生产代码留下接缝，但接缝必须小到不改变设计：
+
+| 接缝 | 位置 | 为什么必须是生产代码的一部分 |
+|---|---|---|
+| `hs_clock_set_monotonic_hook()` | `clock.h` | 没有它，定时器用例只能真睡；有了它，整个 timer 套件在微秒内跑完，且不会在慢 CI 上抖 |
+| `hs_loop_run_once()` | `loop.h` | 一次迭代一个断言对象。`hs_loop_run()` 只是循环调用它，测试与生产走同一条路径 |
+| `__wrap_calloc` | 链接期，`-Wl,--wrap=calloc` | 分配失败路径不注入就永远跑不到；只对需要的那个目标开，不污染全局 |
+
+框架本身的规矩：
+
+- **断言为零的用例算失败**：一个没断言的测试什么也没证明，不能给它 PASS。
+- **宏参数只求值一次**：`HS_EQ_*` / `HS_CHECK` 把参数存进临时变量再比较。这条不是洁癖——早期版本重复求值，`HS_EQ_ERR(hs_loop_timer_add(...), 0)` 真的加了两个定时器，计数翻倍、trace 翻倍，看起来像库 bug。
+- **失败信息自带现场**：文件、行号、表达式、两个值；字符串比较额外打印两边的原文（转义后）。
+- **`HS_SKIP` 显式**：环境缺能力时输出 `SKIP 原因`，不静默通过，也不假装失败。
+- **用例名写症状**：`cancel_sibling_in_detached_batch` 而不是 `test_17`。
+
+`tests/` 与 `src/` 受同一条 700 行约束：行数检查在 Meson 里跑（`line-limit` + `line-limit-tests`），CI 的 hygiene 也把 `tests/` 纳入扫描范围——包括 glibc 黑名单，所以测试里连 `"%m"` 字面量都不能写。
+
+虚拟时钟与真实时钟不混用：凡是依赖时间的用例必须先 `hs_vclock_reset()`，否则在同一进程里前一个用例装过的 hook 会继续生效。
+
 ---
 
 ## 17. 里程碑
