@@ -102,10 +102,10 @@ static void test_arguments(void)
     struct hs_service_config cfg;
     pid_t pid = -1;
 
+    hs_service_config_init(&cfg);
     HS_EQ_I64(hs_proc_spawn(NULL, "x", NULL, &pid), -EINVAL);
     HS_EQ_I64(hs_proc_spawn(&cfg, "x", NULL, NULL), -EINVAL);
 
-    hs_service_config_init(&cfg);
     /* An empty command line is refused by the splitter, not handed to execv. */
     cfg.exec_start = hs_strdup("");
     HS_REQUIRE(cfg.exec_start != NULL);
