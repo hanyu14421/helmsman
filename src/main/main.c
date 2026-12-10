@@ -13,6 +13,7 @@
 #include "helmsman/loop.h"
 #include "helmsman/strerror.h"
 #include "helmsman/supervise.h"
+#include "helmsman/boot.h"
 #include "helmsman/unit.h"
 #include "helmsman/version.h"
 
@@ -31,6 +32,8 @@ struct options {
     enum hs_log_level level;
     bool allow_non_pid1;
     bool once;
+    bool early_boot;
+    const char *root; /* prefix for early-boot probes; "" or a test tree */
     const char *control_path;
     const char *unit_paths[HS_UNIT_ARGS_MAX];
     size_t unit_count;
@@ -54,6 +57,8 @@ static void usage(FILE *out)
         "  --allow-non-pid1                        run outside PID 1 (development only)\n"
         "  --unit=FILE                             load a unit; may repeat (development only)\n"
         "  --once                                  exit once startup has settled\n"
+        "  --early-boot                            run the S0..S4 stage machine, then continue\n"
+        "  --root=PATH                             treat PATH as / for --early-boot (testing)\n"
         "  --control=PATH                          serve the control socket at PATH\n"
         "  --version                               print version and exit\n"
         "  --help                                  print this text and exit\n");
@@ -109,6 +114,14 @@ static int parse_args(int argc, char **argv, struct options *opts)
         }
         if (strcmp(arg, "--once") == 0) {
             opts->once = true;
+            continue;
+        }
+        if (strcmp(arg, "--early-boot") == 0) {
+            opts->early_boot = true;
+            continue;
+        }
+        if (strncmp(arg, "--root=", 7) == 0) {
+            opts->root = arg + 7;
             continue;
         }
         if (strncmp(arg, "--control=", 10) == 0) {
@@ -288,6 +301,36 @@ int main(int argc, char **argv)
 
     hs_log_set_level(opts.level);
 
+    {
+        struct hs_virt_probe probe = {
+            .root = opts.root ? opts.root : "",
+            .am_pid1 = getpid() == 1,
+            .container_env = getenv("container"),
+        };
+        struct hs_virt_info virt;
+
+        hs_virt_detect(&probe, &virt);
+        hs_log(HS_LOG_INFO, "environment: %s%s%s", hs_virt_name(virt.kind),
+               virt.in_chroot ? ", in a chroot" : "",
+               virt.in_initrd ? ", in an initrd" : "");
+
+        if (opts.early_boot) {
+            struct hs_boot boot = {
+                .root = opts.root ? opts.root : "",
+                .in_container = virt.kind != HS_VIRT_NONE,
+            };
+            size_t n = 0;
+            const struct hs_stage *stages = hs_boot_stages(&n);
+
+            if (hs_boot_run(&boot, stages, n) != 0) {
+                /* A failed stage is not a reason to skip the services: boot
+                 * without /proc is broken, but a machine that starts nothing
+                 * at all is worse. The failure is recorded and reported. */
+                (void)hs_boot_record_failure(&boot);
+            }
+        }
+    }
+
     if (getpid() != 1 && !opts.allow_non_pid1) {
         (void)fprintf(stderr,
                       "helmsman: refusing to run as pid %ld; PID 1 only "
@@ -352,7 +395,15 @@ int main(int argc, char **argv)
                    opts.control_path);
     }
 
-    rc = hs_loop_run(rt.loop);
+    /* --once with nothing to supervise and nobody to serve has nothing to
+     * wait for: --early-boot is exactly this shape, and blocking on a loop
+     * with no sources would look like a hang. */
+    if (opts.once && !rt.sup && !opts.control_path) {
+        hs_log(HS_LOG_INFO, "--once with no units: nothing to supervise");
+        rc = 0;
+    } else {
+        rc = hs_loop_run(rt.loop);
+    }
     if (rc < 0)
         hs_log_errno(HS_LOG_ERR, -rc, "event loop failed");
 

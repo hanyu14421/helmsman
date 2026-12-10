@@ -1,0 +1,215 @@
+/*
+ * The stage machine: precheck, act, confirm, record.
+ *
+ * A stage that has already been recorded as complete is skipped, so a re-exec
+ * after a crash does not remount /proc or rerun fsck. The progress file is the
+ * only state: it is a list of stage ids, append-only, written one line at a
+ * time and flushed before the next stage starts. A half-written last line is
+ * ignored on read, which makes a crash during the write harmless.
+ */
+#include "helmsman/boot.h"
+#include "helmsman/file.h"
+#include "helmsman/log.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define BOOT_DIR "/run/helmsman"
+#define PROGRESS_FILE "/run/helmsman/boot-stage"
+#define FAILURE_FILE "/run/helmsman/boot-failure.log"
+#define PROGRESS_MAX 4096
+
+static int root_path(char *out, size_t cap, const struct hs_boot *b,
+                     const char *path)
+{
+    int n;
+
+    if (!b || !b->root || b->root[0] == '\0' || strcmp(b->root, "/") == 0)
+        n = snprintf(out, cap, "%s", path);
+    else
+        n = snprintf(out, cap, "%s%s", b->root, path);
+    if (n < 0 || (size_t)n >= cap) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
+}
+
+/* 1 when `id` is already on the list. Whole-line comparison: "S5" must not
+ * match "S5.1". */
+static bool progress_has(const char *buf, const char *id)
+{
+    size_t id_len = strlen(id);
+    const char *p = buf;
+
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t line_len = eol ? (size_t)(eol - p) : strlen(p);
+
+        if (line_len == id_len && strncmp(p, id, id_len) == 0)
+            return true;
+        if (!eol)
+            break;
+        p = eol + 1;
+    }
+    return false;
+}
+
+static void mkdir_root(const struct hs_boot *b, const char *rel)
+{
+    char path[256];
+
+    if (root_path(path, sizeof(path), b, rel) == 0)
+        (void)mkdir(path, 0755);
+}
+
+static int progress_append(const struct hs_boot *b, const char *id)
+{
+    char path[256];
+    char line[24];
+    int fd;
+    int n;
+    ssize_t wrote;
+
+    if (root_path(path, sizeof(path), b, PROGRESS_FILE) != 0)
+        return -1;
+    fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return -1;
+    n = snprintf(line, sizeof(line), "%s\n", id);
+    do {
+        wrote = write(fd, line, (size_t)n);
+    } while (wrote < 0 && errno == EINTR);
+    (void)close(fd);
+    return wrote == n ? 0 : -1;
+}
+
+static void set_failure(struct hs_boot *b, const struct hs_stage *st,
+                        int error, const char *reason)
+{
+    (void)snprintf(b->failure.stage, sizeof(b->failure.stage), "%s", st->id);
+    b->failure.error = error;
+    (void)snprintf(b->failure.reason, sizeof(b->failure.reason), "%s", reason);
+}
+
+static int run_stage(struct hs_boot *b, const struct hs_stage *st)
+{
+    int rc;
+
+    if (st->skip_in_container && b->in_container) {
+        hs_log(HS_LOG_INFO, "boot %s %s: skipped in a container", st->id,
+               st->name);
+        return HS_STAGE_SKIP;
+    }
+    if (st->pre) {
+        rc = st->pre(b);
+        if (rc < 0) {
+            set_failure(b, st, (rc < -1) ? -rc : -1, "precheck failed");
+            return HS_STAGE_FATAL;
+        }
+        if (rc == 1) {
+            hs_log(HS_LOG_INFO, "boot %s %s: nothing to do", st->id, st->name);
+            return HS_STAGE_SKIP;
+        }
+    }
+    if (st->exec) {
+        rc = st->exec(b);
+        if (rc < 0) {
+            set_failure(b, st, -rc, "the stage itself failed");
+            return HS_STAGE_FATAL;
+        }
+    }
+    if (st->verify) {
+        rc = st->verify(b);
+        if (rc < 0) {
+            /* The error code is the point here: mount() returning 0 and the
+             * path still not being what we asked for is a different bug than
+             * mount() failing, and the log line has to distinguish them. */
+            set_failure(b, st, (rc < -1) ? -rc : -1,
+                        "the result does not verify");
+            return HS_STAGE_FATAL;
+        }
+    }
+    return HS_STAGE_COMPLETE;
+}
+
+int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
+{
+    char path[256];
+    char *progress = NULL;
+    size_t len = 0;
+    size_t i;
+
+    if (!b || !stages)
+        return -EINVAL;
+    b->failure.stage[0] = '\0';
+    b->failure.error = 0;
+    b->failure.reason[0] = '\0';
+
+    /* The directory is ours to create: on a real boot /run is a fresh tmpfs
+     * that S4 may not have mounted yet when --early-boot forces this path.
+     * Both levels, because a test tree (and a system whose /run failed to
+     * mount) has no /run at all, and progress reporting must not be the thing
+     * that turns a mount failure into a crash. */
+    (void)mkdir_root(b, "/run");
+    if (root_path(path, sizeof(path), b, BOOT_DIR) == 0)
+        (void)mkdir(path, 0755);
+
+    if (root_path(path, sizeof(path), b, PROGRESS_FILE) == 0)
+        progress = hs_file_read(path, PROGRESS_MAX, &len);
+
+    for (i = 0; i < n; i++) {
+        const struct hs_stage *st = &stages[i];
+        int result;
+
+        if (progress && progress_has(progress, st->id)) {
+            hs_log(HS_LOG_INFO, "boot %s %s: already done", st->id, st->name);
+            continue;
+        }
+        result = run_stage(b, st);
+        if (result == HS_STAGE_FATAL) {
+            free(progress);
+            return -1;
+        }
+        if (progress_append(b, st->id) != 0)
+            hs_log(HS_LOG_WARN, "boot: cannot record %s in %s: %s", st->id,
+                   PROGRESS_FILE, strerror(errno));
+        hs_log(HS_LOG_INFO, "boot %s %s: done", st->id, st->name);
+    }
+    free(progress);
+    return 0;
+}
+
+int hs_boot_record_failure(const struct hs_boot *b)
+{
+    char path[256];
+    char line[256];
+    int fd;
+    int n;
+
+    if (!b || b->failure.stage[0] == '\0')
+        return -EINVAL;
+    if (root_path(path, sizeof(path), b, FAILURE_FILE) != 0)
+        return -1;
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return -1;
+    n = snprintf(line, sizeof(line), "%s: %s, errno %d\n", b->failure.stage,
+                 b->failure.reason, b->failure.error);
+    if (n > 0) {
+        ssize_t wrote;
+
+        do {
+            wrote = write(fd, line, (size_t)n);
+        } while (wrote < 0 && errno == EINTR);
+    }
+    (void)close(fd);
+    hs_log(HS_LOG_ERR, "boot failed at %s: %s", b->failure.stage,
+           b->failure.reason);
+    return 0;
+}

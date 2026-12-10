@@ -1,4 +1,7 @@
 core_sources = files(
+  'boot/stage.c',
+  'boot/sys.c',
+  'boot/virt.c',
   'control/protocol.c',
   'control/server.c',
   'core/clock.c',

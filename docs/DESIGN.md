@@ -430,6 +430,14 @@ static const boot_stage_t stages[] = {
 };
 ```
 
+### 11.1.1 落地结论（M4 第一刀：S0–S4）
+
+- `src/boot/virt.c`：容器与 PID 1 判定，按 §12.1 的顺序，六个探测点各自读一个路径。全部接受 `root` 前缀，所以单测能用临时目录造出每一种组合，不需要真的进容器。`chroot` 用 `/proc/1/root` 与 `/` 的 inode 比较；`initrd` 看 `/etc/initrd-release`。
+- `src/boot/stage.c`：阶段机。`pre` 返回 1 = 跳过，`<0` = FATAL，`exec`/`verify` 同理。进度写 `/run/helmsman/boot-stage`（每行一个 id，**整行比较**，`S5` 不会让 `S5.1` 看起来已完成），重跑时按它续跑。失败写 `/run/helmsman/boot-failure.log`，一行 `阶段: 原因, errno N`。
+- `src/boot/sys.c`：S0 console、S1 proc、S2 sys、S3 dev、S3b devpts、S3c shm、S4 run。每个阶段先问内核"是不是已经这样了"（`statfs` 的 `f_type`），所以容器里自然变成 skip，不需要一个"我在容器里"的开关。挂载一律 `mount(2)`。
+- `main.c`：`--early-boot` 走一遍阶段机再继续；`--root=PATH` 把整棵树挪到临时目录，是测试入口。**阶段失败不退出**：记录、打一行、继续启动服务——没有 `/proc` 的系统是坏的，但一个什么都不启动的系统更坏。
+- 尚未做：S5 之后的阶段（root 重挂载、fsck、fstab、machine-id、hostname）、recovery 入口、console 菜单。
+
 ### 11.2 阶段
 
 | 阶段 | precheck | execute | verify |

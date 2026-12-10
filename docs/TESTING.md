@@ -56,6 +56,8 @@ helmsman 当前（M3 前三块完成）：
 | ExecStart 切分 | 只按空白、拒绝引号 | `test-cmdline`（11 例：分组、半个词引号、单引号字面、`\"` 与 `\\`、未知转义保留反斜杠、空参数、未闭合拒绝、参数上限） |
 | 依赖停止边 | `depends-on` 连带停 | `test-deps` 拆成三例：`BindsTo=` 连带停、`Requires=` 停依赖不停自己、`PartOf=` 只停不拉 |
 | 环境层叠 | 无独立用例 | `test-mgenv`（3 例）+ `integration/control.sh` 两个 oneshot 服务验证 `setenv` 生效与 `Environment=` 覆盖 |
+| 容器判定 | 无 | `test-virt`（9 例，假根目录造出六个探测点的每一种组合：宿主文件、pid 1 的空 `container`、自有标记、`/proc/1/environ`、两个 dot 文件、pid namespace inode、chroot、initrd）|
+| 阶段机 | 无 | `test-stage`（7 例：顺序、precheck 跳过、容器跳过、exec/verify 失败与记录、续跑、`S5`/`S5.1` 整行比较）+ `integration/early-boot.sh`（失败不退出、失败不记成完成、重跑不重做 S0）|
 | 环境校验 | 无 | `test-load` 的 `environment-names`：空名、带空格的名、数字开头的名、空值合法、超出 64 条，与 `setenv` 同一套规则 |
 | 覆盖率门槛 | 无 | 85%，实测 89%（行数见每次 CI 报告） |
 

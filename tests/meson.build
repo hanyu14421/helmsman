@@ -25,7 +25,10 @@ test_sources = files(
   'unit/test-deps.c',
   'unit/test-control.c',
   'unit/test-mgenv.c',
+  'unit/test-cmdline.c',
   'unit/test-loading.c',
+  'unit/test-virt.c',
+  'unit/test-stage.c',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
   'fuzz/fuzz-ini.c',
@@ -82,6 +85,12 @@ test('control',
 
 test('boot',
   find_program('integration/boot.sh'),
+  args: [helmsman.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+test('early-boot',
+  find_program('integration/early-boot.sh'),
   args: [helmsman.full_path()],
   timeout: 60,
   suite: 'integration')

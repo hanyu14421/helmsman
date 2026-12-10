@@ -1,0 +1,95 @@
+/* Early boot: who we are, and the stage machine that gets the system to the
+ * point where services can run.
+ *
+ * Everything here takes a `root` prefix so the logic can be exercised against
+ * a temporary tree instead of the machine it runs on. Real callers pass ""
+ * (or "/"), which reads the same paths the kernel would.
+ */
+#ifndef HELMSMAN_BOOT_H
+#define HELMSMAN_BOOT_H
+
+#include "helmsman/compat.h"
+
+/* ---- container and PID 1 ------------------------------------------------- */
+
+enum hs_virt {
+    HS_VIRT_NONE = 0, /* bare metal */
+    HS_VIRT_DOCKER,
+    HS_VIRT_PODMAN,
+    HS_VIRT_LXC,
+    HS_VIRT_SYSTEMD_NSPAWN,
+    HS_VIRT_OTHER,
+};
+
+struct hs_virt_info {
+    enum hs_virt kind;
+    bool am_pid1; /* getpid() == 1, passed in: the answer is not a property of / */
+    bool in_chroot;
+    bool in_initrd;
+};
+
+struct hs_virt_probe {
+    const char *root;          /* "" for the real root, or a test tree */
+    bool am_pid1;
+    const char *container_env; /* getenv("container"); NULL when unset */
+};
+
+/* Fills `out`. Never fails: an unreadable probe is simply not evidence.
+ * The order of the checks is part of the contract (DESIGN 12.1). */
+void hs_virt_detect(const struct hs_virt_probe *probe, struct hs_virt_info *out);
+
+const char *hs_virt_name(enum hs_virt kind);
+
+/* True when this process is a system manager for the machine it is in:
+ * pid 1 and not a container. The reaction is deliberately not baked in --
+ * a container with pid 1 still manages services, it just must not reboot. */
+bool hs_virt_is_bare_metal_manager(const struct hs_virt_info *info);
+
+/* ---- the stage machine --------------------------------------------------- */
+
+enum hs_stage_result {
+    HS_STAGE_COMPLETE = 0,
+    HS_STAGE_SKIP,
+    HS_STAGE_FATAL,
+};
+
+struct hs_boot;
+
+/* One stage: check, act, confirm. Any of the three may be NULL when the stage
+ * is purely sequential. Returning <0 from pre or exec is FATAL; pre returning
+ * 1 means "nothing to do here" and the stage is SKIPped. */
+struct hs_stage {
+    const char *id;   /* "S0", "S3b", ... written to the progress file */
+    const char *name; /* "console", "devpts", ... */
+    bool skip_in_container;
+    int (*pre)(struct hs_boot *b);  /* 0 run, 1 skip, <0 fatal */
+    int (*exec)(struct hs_boot *b);
+    int (*verify)(struct hs_boot *b);
+};
+
+struct hs_boot_failure {
+    char stage[16];
+    int error;          /* errno from the stage, or -1 for a failed verify */
+    char reason[160];   /* one line, for the console and the log file */
+};
+
+struct hs_boot {
+    const char *root;     /* "" or a test tree; every path below is prefixed */
+    bool in_container;
+    struct hs_boot_failure failure;
+};
+
+/* Writes "id\n" per completed stage to <root>/run/helmsman/boot-stage. Before
+ * running, the file is read back so a re-exec continues instead of redoing
+ * mounts that are already done. */
+int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n);
+
+/* The real stage table (S0..S9), for --early-boot and PID 1 boot. */
+const struct hs_stage *hs_boot_stages(size_t *n);
+
+/* The one file a failed boot leaves behind, and the line it prints. Both are
+ * best effort: a system whose /run is missing cannot be told about its own
+ * problems, and pretending otherwise would hide the first failure. */
+int hs_boot_record_failure(const struct hs_boot *b);
+
+#endif /* HELMSMAN_BOOT_H */

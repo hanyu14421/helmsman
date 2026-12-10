@@ -13,6 +13,8 @@ unit_tests = {
   'str': {'src': files('test-str.c')},
   'state': {'src': files('test-state.c')},
   'cmdline': {'src': files('test-cmdline.c')},
+  'virt': {'src': files('test-virt.c')},
+  'stage': {'src': files('test-stage.c')},
   'file': {'src': files('test-file.c')},
   'supervise': {'src': files('test-supervise.c')},
   'graph': {'src': files('test-graph.c'), 'fault': true},

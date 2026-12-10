@@ -40,6 +40,7 @@ src/log/            logging, console
 src/unit/           unit files: INI reader, field table, loader, diagnostics, graph
 src/service/        state machine, process spawning, supervisor, dependencies
 src/control/        control protocol and its Unix socket server
+src/boot/           early boot: container detection, stage machine, mounts
 src/util/           small wrappers (strings, strerror)
 src/main/           entry point, PID 1 bootstrap
 tools/              helmsman-check, build-time line-limit checker
@@ -59,6 +60,16 @@ Any source file over 700 lines fails the build.
 ```
 
 Send `SIGTERM` to exit cleanly.
+
+Run the early-boot stages (S0..S4: console, /proc, /sys, /dev, /dev/pts,
+/dev/shm, /run) without being PID 1:
+
+```sh
+./build/src/helmsman --allow-non-pid1 --early-boot --root=/tmp/tree --once
+```
+
+`--root` treats that directory as `/` for the stages, which is how the tests
+drive them without mounting anything on the machine.
 
 Supervise units (development mode; the real manager scans /etc/helmsman once
 early boot lands):
