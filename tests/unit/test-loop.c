@@ -179,12 +179,16 @@ static void test_fd_and_defer(void)
 {
     struct hs_loop *loop = hs_loop_new();
     struct pipe_state st;
-    int fds[2];
+    int fds[2] = { -1, -1 };
 
     CHECK(loop != NULL);
     if (!loop)
         return;
-    CHECK(pipe(fds) == 0);
+    if (pipe(fds) != 0) {
+        CHECK_MSG(false, "pipe() failed");
+        hs_loop_destroy(loop);
+        return;
+    }
 
     st.read_fd = fds[0];
     st.write_fd = fds[1];
@@ -246,14 +250,17 @@ static void test_delete_other_source(void)
 {
     struct hs_loop *loop = hs_loop_new();
     struct two_pipes tp = { .other = NULL, .survivor_hits = 0, .other_ran = false };
-    int a[2];
-    int b[2];
+    int a[2] = { -1, -1 };
+    int b[2] = { -1, -1 };
 
     CHECK(loop != NULL);
     if (!loop)
         return;
-    CHECK(pipe(a) == 0);
-    CHECK(pipe(b) == 0);
+    if (pipe(a) != 0 || pipe(b) != 0) {
+        CHECK_MSG(false, "pipe() failed");
+        hs_loop_destroy(loop);
+        return;
+    }
 
     CHECK(hs_loop_add_fd(loop, a[0], HS_EV_IN, survivor_cb, &tp, NULL) == 0);
     CHECK(hs_loop_add_fd(loop, b[0], HS_EV_IN, other_cb, &tp, &tp.other) == 0);

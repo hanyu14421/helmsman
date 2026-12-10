@@ -107,10 +107,13 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          for bin in helmsman helmsmanctl helmsman-check helmsman-monitor helmsman-shutdown; do
-            path="build/$bin"
-            [ -x "$path" ] || { echo "missing binary: $path" >&2; status=1; continue; }
-            echo "--- $bin ---"
+          # Extend this list as tools/ lands (helmsmanctl, -check, -monitor,
+          # -shutdown at M3). Every entry here is a real binary today.
+          for bin in helmsman; do
+            # Built binaries land in subdirectories (src/, tools/); find them.
+            path="$(find build -type f -name "$bin" -perm -u+x | head -1)"
+            [ -n "$path" ] || { echo "missing binary: $bin" >&2; status=1; continue; }
+            echo "--- $bin ($path) ---"
             ldd "$path" || true
             unexpected="$(ldd "$path" 2>/dev/null \
               | awk '{print $1}' \
