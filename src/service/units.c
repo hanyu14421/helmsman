@@ -107,6 +107,11 @@ int hs_supervisor_load_dirs(struct hs_supervisor *sup,
             masked++;
             continue;
         }
+        if (hs_supervisor_find(sup, names.items[i])) {
+            /* A second scan of the same tree (or /etc shadowing /usr/lib) must
+             * not count its own units as rejects. */
+            continue;
+        }
         hs_diag_init(&diags);
         if (hs_supervisor_load_file(sup, path, &diags, why, sizeof(why)) == 0) {
             loaded++;

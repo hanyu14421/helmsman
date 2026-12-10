@@ -136,13 +136,17 @@ static void collect(struct hs_strvec *out, const char *dir, const char *suffix,
             continue;
         if (vec_has(out, e->d_name))
             continue;
-        if (dirs_only) {
+        {
             char full[512];
             struct stat st;
 
             if (join2(full, sizeof(full), dir, e->d_name) != 0)
                 continue;
-            if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode))
+            if (stat(full, &st) != 0)
+                continue;
+            /* A directory called "foo.service" is not a unit and not an enable
+             * link; only the suffix is a hint, the type is the answer. */
+            if (S_ISDIR(st.st_mode) != dirs_only)
                 continue;
         }
         if (hs_strvec_push_dup(out, e->d_name) != 0)
