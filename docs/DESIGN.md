@@ -264,6 +264,17 @@ static inline bool is_failure(stopped_reason_t r) {
 - 依赖名非法（空、以 `.` 或 `@` 开头）直接拒绝。
 - 环用"正在加载的单元栈"检测，不做无限递归。
 
+### 7.1 落地结论（M2）
+
+- **键名两套并存**：`Requires=` / `Wants=` / `After=` / `Before=` 是规范名，`depends-on` / `waits-for` / `depends-ms` 作为别名（字段表 `alias` 列驱动，`hs_field_find` 一并匹配）。`Depends-ms=` 是自有扩展，无 systemd 对应。
+- **图在 `unit/graph.c`**，只认名字与边，不认识服务；Kahn 拓扑 + 环检测，成环时把剩余节点名字拼进诊断。自环直接拒绝。依赖名在**加载期**校验（非空、不以 `.`/`@` 开头、无 `/`），带行号。
+- **边方向永远是"from 必须先于 to"**：`Before=` 存成反向边；`Requires=` 同时是顺序边与依赖边。
+- **oneshot 完成即满足依赖**：oneshot 正常退出后落在 STOPPED，`reason == normal` 视作"已就绪"，不会被依赖方再拉起来一次。没有第五个状态，也没有 `ever_started` 标志。
+- **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 对象、没有转换队列。
+- **缺 `Requires=` 目标**不是加载错误（文件可能只是没装），但服务被标 `dep_missing`，`start` 返回 `-HS_EDEPFAILED` 并记 `dependency-failed`。缺 `Wants=` 只警告。
+- **停止传播只走硬边**：停 B 会先停所有 `Requires=B` 的服务；`Depends-ms` 一次性满足不留边，`Wants` 不传播。
+- **`--once`**：启动全部 `AutoStart` 后，等所有服务进入 started/stopped 且无等待即退出，用于开发与集成测试。它与 `quit_when_idle` 的区别是"启动完成"而不是"全部停止"。
+
 ---
 
 ## 8. 激活
@@ -664,7 +675,7 @@ CI 里出现的选项就是全部选项，不多不少：
 | M0 | 骨架：Meson、兼容层、事件循环、日志、空 main | 双 libc 构建零警告；事件循环单测 |
 | M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
 | | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
-| M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 |
+| M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 dinit 别名、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
 | M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |
 | M5 | socket / timer / mount 单元 | 三类激活用例 |

@@ -15,6 +15,8 @@ unit_tests = {
   'proc': {'src': files('test-proc.c')},
   'file': {'src': files('test-file.c')},
   'supervise': {'src': files('test-supervise.c')},
+  'graph': {'src': files('test-graph.c'), 'fault': true},
+  'deps': {'src': files('test-deps.c')},
 }
 
 foreach name, spec : unit_tests

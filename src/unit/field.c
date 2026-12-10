@@ -33,7 +33,11 @@ static const struct hs_field_choice log_targets[] = {
 };
 
 #define F(section, name, kind, member, choices, help) \
-    { section, name, kind, offsetof(struct hs_service_config, member), choices, help }
+    { section, name, NULL, kind, offsetof(struct hs_service_config, member), \
+      choices, help }
+#define FA(section, name, alias, kind, member, choices, help) \
+    { section, name, alias, kind, offsetof(struct hs_service_config, member), \
+      choices, help }
 
 const struct hs_field hs_service_fields[] = {
     F("Unit", "Description", HS_FIELD_STRING, description, NULL,
@@ -42,10 +46,15 @@ const struct hs_field hs_service_fields[] = {
       "Ordering only: start after these services. Adds no dependency."),
     F("Unit", "Before", HS_FIELD_STRVEC, before, NULL,
       "Ordering only: start before these services. Adds no dependency."),
-    F("Unit", "Requires", HS_FIELD_STRVEC, requires, NULL,
-      "Hard dependency: if it fails to start, this service is not started."),
-    F("Unit", "Wants", HS_FIELD_STRVEC, wants, NULL,
-      "Soft dependency: try to start it, ignore its failure."),
+    FA("Unit", "Requires", "depends-on", HS_FIELD_STRVEC, requires, NULL,
+       "Hard dependency: if it fails to start, this service is not started. "
+       "dinit's spelling depends-on is accepted too."),
+    FA("Unit", "Wants", "waits-for", HS_FIELD_STRVEC, wants, NULL,
+       "Soft dependency: try to start it, ignore its failure. "
+       "dinit's spelling waits-for is accepted too."),
+    FA("Unit", "Depends-ms", "depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
+       "Milestone dependency: it must reach started once, then it is "
+       "forgotten. Its later failure does not affect this service."),
 
     F("Service", "Type", HS_FIELD_ENUM, type, service_types,
       "simple: long-running process. oneshot: runs to completion. "
@@ -85,9 +94,14 @@ const struct hs_field *hs_field_find(const char *section, const char *name)
     size_t i;
 
     for (i = 0; i < hs_service_field_count; i++) {
-        if (strcmp(hs_service_fields[i].section, section) == 0 &&
-            strcmp(hs_service_fields[i].name, name) == 0)
-            return &hs_service_fields[i];
+        const struct hs_field *f = &hs_service_fields[i];
+
+        if (strcmp(f->section, section) != 0)
+            continue;
+        if (strcmp(f->name, name) == 0)
+            return f;
+        if (f->alias && strcmp(f->alias, name) == 0)
+            return f;
     }
     return NULL;
 }

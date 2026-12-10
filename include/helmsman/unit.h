@@ -73,6 +73,7 @@ struct hs_service_config {
     struct hs_strvec before;
     struct hs_strvec requires;
     struct hs_strvec wants;
+    struct hs_strvec depends_ms;
 
     /* [Service] */
     enum hs_service_type type;
@@ -114,6 +115,9 @@ struct hs_field_choice {
 struct hs_field {
     const char *section;
     const char *name;
+    /* Optional second spelling, accepted on load and reported in suggestions
+     * under the canonical name. Lets dinit's words map onto systemd's. */
+    const char *alias;
     enum hs_field_kind kind;
     size_t offset;                        /* offsetof(struct hs_service_config, x) */
     const struct hs_field_choice *choices; /* NULL-terminated, for HS_FIELD_ENUM */

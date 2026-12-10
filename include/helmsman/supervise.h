@@ -25,6 +25,7 @@
 
 #define HS_SUPERVISOR_MAX_SERVICES 32
 #define HS_SERVICE_NAME_MAX 64
+#define HS_DEPS_MAX 16
 
 struct hs_supervisor;
 
@@ -37,6 +38,19 @@ struct hs_service {
     struct hs_loop_timer *restart_timer;
     struct hs_supervisor *sup;
     bool start_pending; /* start requested while stopping */
+    bool waiting_deps;  /* start is queued behind a dependency */
+    bool dep_missing;   /* a Requires= named a unit that does not exist */
+
+    /* Resolved once by hs_supervisor_link_deps(); names never outlive a
+     * config, so these are only valid after that call. */
+    struct hs_service *req[HS_DEPS_MAX];  /* Requires=, hard */
+    size_t nreq;
+    struct hs_service *mil[HS_DEPS_MAX];  /* Depends-ms=, must start once */
+    size_t nmil;
+    struct hs_service *want[HS_DEPS_MAX]; /* Wants=, best effort */
+    size_t nwant;
+    struct hs_service *rdep[HS_DEPS_MAX]; /* hard dependents, for stop order */
+    size_t nrdep;
 };
 
 int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out);
@@ -49,6 +63,31 @@ void hs_service_destroy(struct hs_service *svc);
 int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc);
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc);
 
+/*
+ * Resolve dependency names into service pointers. Call once, after every unit
+ * is created. A missing hard requirement is not a load error here (the unit
+ * file may be fine and the file simply absent), but the dependent services are
+ * marked dependency-failed so they never start silently.
+ * Returns 0, -ENOENT when something named was missing, -ENOSPC when a unit
+ * declares more dependencies than HS_DEPS_MAX.
+ */
+int hs_supervisor_link_deps(struct hs_supervisor *sup);
+
+/* Start `svc` and everything it hard-requires, in order. Same return contract
+ * as hs_supervisor_start(), plus -EAGAIN when it is queued behind a dependency
+ * that is still coming up. */
+int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
+                                  struct hs_service *svc);
+
+/* Stop every service that hard-depends on `svc`, dependents first. */
+void hs_supervisor_stop_dependents(struct hs_supervisor *sup,
+                                   struct hs_service *svc);
+
+/* Read-only iteration over the services, in creation order. */
+size_t hs_supervisor_service_count(const struct hs_supervisor *sup);
+struct hs_service *hs_supervisor_service_at(const struct hs_supervisor *sup,
+                                            size_t index);
+
 /* Stop everything and never restart. */
 void hs_supervisor_shutdown(struct hs_supervisor *sup);
 
@@ -57,5 +96,14 @@ bool hs_supervisor_idle(const struct hs_supervisor *sup);
 
 /* Quit the loop as soon as the supervisor is idle. Used by --unit dev mode. */
 void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on);
+
+/*
+ * Quit once everything has settled: every service either started or stopped,
+ * nothing starting, stopping, waiting on a dependency or waiting to restart.
+ * This is the "boot finished" point a test or a one-shot developer run wants,
+ * as opposed to "nothing running at all".
+ */
+void hs_supervisor_set_quit_when_settled(struct hs_supervisor *sup, bool on);
+bool hs_supervisor_settled(const struct hs_supervisor *sup);
 
 #endif /* HELMSMAN_SUPERVISE_H */

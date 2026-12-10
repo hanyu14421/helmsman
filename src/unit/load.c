@@ -5,6 +5,7 @@
  * deliver, and starting the service anyway is the dangerous choice.
  */
 #include "helmsman/compat.h"
+#include "helmsman/graph.h"
 #include "helmsman/str.h"
 #include "helmsman/unit.h"
 
@@ -269,6 +270,32 @@ static int apply_scalar(struct hs_service_config *cfg,
     return -EINVAL;
 }
 
+/* Keys whose values are unit names. A name that cannot be a node in the graph
+ * is refused here rather than at link time, so `helmsman-check` reports it
+ * with a line number while the file is still in the author's hands. */
+static bool is_name_field(const struct hs_field *field)
+{
+    static const char *const names[] = {
+        "Requires", "Wants", "Depends-ms", "After", "Before", "WantedBy",
+    };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(names); i++) {
+        if (strcmp(field->name, names[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool valid_unit_name(const char *name)
+{
+    if (name[0] == '\0' || name[0] == '.' || name[0] == '@')
+        return false;
+    if (strchr(name, '/') != NULL)
+        return false;
+    return strlen(name) < HS_GRAPH_NAME_MAX;
+}
+
 static int apply_strvec(struct hs_service_config *cfg,
                         const struct hs_field *field, const char *value,
                         unsigned lineno, struct hs_diag_list *diags)
@@ -278,6 +305,12 @@ static int apply_strvec(struct hs_service_config *cfg,
 
     if (value[0] == '\0')
         return 0;
+    if (is_name_field(field) && !valid_unit_name(value)) {
+        hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                    "not a valid unit name",
+                    "a name is non-empty, has no '/', and does not start with '.' or '@'");
+        return -EINVAL;
+    }
     if (strcmp(field->name, "Environment") == 0 && !strchr(value, '=')) {
         hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                     "environment entry has no '='",

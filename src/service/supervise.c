@@ -7,6 +7,8 @@
 #include "helmsman/supervise.h"
 #include "helmsman/unit.h"
 
+#include "supervisor-internal.h"
+
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -17,15 +19,6 @@
 #include <sys/wait.h>
 
 #define HS_STOP_KILL_WAIT_MS 5000u
-
-struct hs_supervisor {
-    struct hs_loop *loop;
-    struct hs_service *services[HS_SUPERVISOR_MAX_SERVICES];
-    size_t count;
-    int signal_fd;
-    bool shutting_down;
-    bool quit_when_idle;
-};
 
 static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user);
 
@@ -156,10 +149,37 @@ static void disarm_restart(struct hs_service *svc)
     svc->restart_timer = NULL;
 }
 
+bool hs_supervisor_settled(const struct hs_supervisor *sup)
+{
+    size_t i;
+
+    if (!sup)
+        return true;
+    for (i = 0; i < sup->count; i++) {
+        const struct hs_service *svc = sup->services[i];
+
+        if (svc->waiting_deps || svc->restart_timer != NULL)
+            return false;
+        if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STOPPING)
+            return false;
+    }
+    return true;
+}
+
 static void maybe_quit(struct hs_supervisor *sup)
 {
     if (sup->quit_when_idle && hs_supervisor_idle(sup))
         hs_loop_quit(sup->loop);
+    else if (sup->quit_when_settled && hs_supervisor_settled(sup))
+        hs_loop_quit(sup->loop);
+}
+
+void hs_supervisor_set_quit_when_settled(struct hs_supervisor *sup, bool on)
+{
+    if (!sup)
+        return;
+    sup->quit_when_settled = on;
+    maybe_quit(sup);
 }
 
 bool hs_supervisor_idle(const struct hs_supervisor *sup)
@@ -219,6 +239,8 @@ static void after_stop(struct hs_service *svc)
     enum hs_restart_action action;
 
     report_state(svc);
+    /* Anything parked on this service may now be able to move. */
+    hs_deps_notify(sup);
     if (sup->shutting_down) {
         maybe_quit(sup);
         return;
@@ -359,6 +381,8 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     if (svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
         report_state(svc);
+        hs_deps_notify(sup);
+        maybe_quit(sup);
         return 0;
     }
 
@@ -377,6 +401,8 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
     /* oneshot stays STARTING until it exits by itself */
     report_state(svc);
+    hs_deps_notify(sup);
+    maybe_quit(sup);
     return 0;
 }
 
@@ -384,6 +410,8 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 {
     if (!sup || !svc)
         return -EINVAL;
+    /* Hard dependents go down first: they must not outlive what they need. */
+    hs_supervisor_stop_dependents(sup, svc);
     svc->start_pending = false;
     disarm_restart(svc);
     /* An explicit stop clears the restart history: the next failure starts
@@ -407,6 +435,19 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed", svc->name);
     arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
     return 0;
+}
+
+size_t hs_supervisor_service_count(const struct hs_supervisor *sup)
+{
+    return sup ? sup->count : 0;
+}
+
+struct hs_service *hs_supervisor_service_at(const struct hs_supervisor *sup,
+                                            size_t index)
+{
+    if (!sup || index >= sup->count)
+        return NULL;
+    return sup->services[index];
 }
 
 void hs_supervisor_shutdown(struct hs_supervisor *sup)

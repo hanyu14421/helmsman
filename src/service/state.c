@@ -94,13 +94,18 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             return 0;
         case HS_EV_STOP:
             return 0; /* stopping what is already stopped is not an error */
+        case HS_EV_DEP_FAILED:
+            /* Never started because a requirement failed: still stopped, but
+             * now with a reason, so `status` can tell this apart from a
+             * service that was simply never asked to run. */
+            rt->reason = HS_STOP_DEPFAILED;
+            return 0;
         case HS_EV_STARTED:
         case HS_EV_START_FAILED:
         case HS_EV_EXIT:
         case HS_EV_STOPPED:
         case HS_EV_START_TIMEOUT:
         case HS_EV_STOP_TIMEOUT:
-        case HS_EV_DEP_FAILED:
             return -EPERM;
         }
         return -EPERM;

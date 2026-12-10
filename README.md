@@ -3,10 +3,11 @@
 A PID 1 service manager in C. Single-threaded, no locks, no sandbox, no binary
 log format.
 
-Status: **M1 done** — build skeleton, compatibility layer, event loop, logging,
-unit loader with its checker, four-state state machine, and process supervision
-(fork/exec, reaping, TERM→KILL escalation, restart policy). Dependency graph
-and multi-service scheduling are M2.
+Status: **M2 done** — build skeleton, compatibility layer, event loop, logging,
+unit loader with its checker, four-state state machine, process supervision
+(fork/exec, reaping, TERM→KILL escalation, restart policy), and the dependency
+graph with its scheduler (Requires= / Wants= / Depends-ms= / After= / Before=,
+cycle detection, stop propagation). The control plane and `helmsmanctl` are M3.
 
 ## Build
 
@@ -34,8 +35,8 @@ libc branches: anything glibc-only is banned by policy and by a CI check.
 include/helmsman/   public headers: the module contracts
 src/core/           event loop, clock
 src/log/            logging, console
-src/unit/           unit files: INI reader, field table, loader, diagnostics
-src/service/        state machine, process spawning, supervisor
+src/unit/           unit files: INI reader, field table, loader, diagnostics, graph
+src/service/        state machine, process spawning, supervisor, dependencies
 src/util/           small wrappers (strings, strerror)
 src/main/           entry point, PID 1 bootstrap
 tools/              helmsman-check, build-time line-limit checker
@@ -56,15 +57,18 @@ Any source file over 700 lines fails the build.
 
 Send `SIGTERM` to exit cleanly.
 
-Supervise a single unit (development mode; the real manager arrives with the
-dependency graph in M2):
+Supervise units (development mode; the real manager scans /etc/helmsman once
+early boot lands):
 
 ```sh
-./build/src/helmsman --allow-non-pid1 --unit=/etc/helmsman/sshd.service
+./build/src/helmsman --allow-non-pid1 --once \
+    --unit=/etc/helmsman/base.service --unit=/etc/helmsman/sshd.service
 ```
 
-The process exits when the unit is done, and its exit status is nonzero when
-the unit ended failed.
+`--unit` may repeat; dependencies are resolved between whatever was given, and
+anything they `Requires=` is started first. `--once` exits as soon as startup
+has settled. Without it the manager runs until every service has stopped. The
+exit status is nonzero when any unit ended failed.
 
 ## Checking unit files
 

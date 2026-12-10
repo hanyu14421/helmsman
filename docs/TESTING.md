@@ -41,17 +41,18 @@ dinit 的测试约 8000 行（`src/tests/`：`loadtests` / `proctests` / `cptest
 `test-dinit`、10 组测试服务目录、一个 fuzz 骨架），按模块逐个用例覆盖，
 并用真实 fork 的子进程测监督行为。
 
-helmsman 当前（M1 完成）：
+helmsman 当前（M2 完成）：
 
 | 维度 | dinit | helmsman |
 |---|---|---|
-| 测试代码量 | ~8000 行 | ~3400 行（测试:产品 ≈ 1.1:1） |
+| 测试代码量 | ~8000 行 | ~4000 行（测试:产品 ≈ 1.05:1） |
 | 真实子进程 | `proctests` 直接 fork | `supervise.sh`：真 fork、真信号、真收尸 |
 | 控制协议 | `cptests` 起真 dinit 走 socket | 暂无——M3 补 |
+| 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（8 例）+ `test-graph`（7 例）+ `boot.sh`（真多单元） |
 | 模糊测试 | 单文件骨架 | 独立工作流 + 种子语料 + 已抓到真 bug |
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |
-| 覆盖率门槛 | 无 | 85%，实测 86.2% |
+| 覆盖率门槛 | 无 | 85%，实测 89.7%（M2 后 3350/3736 行） |
 
 结论：proctests 这一项已经追平（`supervise.sh` 跑真进程）；只剩控制协议
 （cptests）落后，它随 M3 的控制面一起落地。

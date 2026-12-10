@@ -108,7 +108,7 @@ if "$bin" --allow-non-pid1 --unit="$wrk/restart.service" >"$log" 2>&1; then
     fail "a failing service with Restart=on-failure exited zero"
 fi
 grep -q "giving up after 2 restart(s)" "$log" || fail "restart limit was not enforced"
-runs=$(grep -c "exited-nonzero" "$log" || true)
+runs=$(grep -c "stopped (exited-nonzero)" "$log" || true)
 [ "$runs" -eq 3 ] || fail "expected 3 runs before giving up, saw $runs"
 
 # --- SIGTERM to the manager reaches the child -------------------------------

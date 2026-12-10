@@ -40,6 +40,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->before);
     hs_strvec_clear(&cfg->requires);
     hs_strvec_clear(&cfg->wants);
+    hs_strvec_clear(&cfg->depends_ms);
     hs_strvec_clear(&cfg->environment);
     hs_strvec_clear(&cfg->wanted_by);
     cfg->description = NULL;

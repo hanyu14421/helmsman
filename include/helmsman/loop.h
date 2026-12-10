@@ -70,6 +70,13 @@ int hs_loop_run(struct hs_loop *loop);
 void hs_loop_quit(struct hs_loop *loop);
 
 /*
+ * hs_loop_run() honours a quit that was requested before it started, because
+ * that is a real shutdown (a start that failed synchronously). To run a loop
+ * that was quit earlier a second time, clear the flag first.
+ */
+void hs_loop_clear_quit(struct hs_loop *loop);
+
+/*
  * One iteration: wait for readiness or the earliest timer, dispatch, run due
  * timers, run deferred work. Exposed so tests can drive the loop step by step
  * against a virtual clock, and so a future status/debug path can pump the

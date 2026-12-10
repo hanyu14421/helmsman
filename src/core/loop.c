@@ -298,7 +298,8 @@ int hs_loop_run(struct hs_loop *loop)
         return -EBUSY;
 
     loop->running = true;
-    loop->quit = false;
+    /* A quit requested before run() (a start that failed synchronously, for
+     * instance) is honoured, not discarded: the caller asked to stop. */
 
     while (!loop->quit) {
         rc = hs_loop_run_once(loop);
@@ -316,6 +317,12 @@ void hs_loop_quit(struct hs_loop *loop)
 {
     if (loop)
         loop->quit = true;
+}
+
+void hs_loop_clear_quit(struct hs_loop *loop)
+{
+    if (loop)
+        loop->quit = false;
 }
 
 uint64_t hs_loop_iterations(const struct hs_loop *loop)

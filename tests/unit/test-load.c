@@ -267,6 +267,61 @@ static void test_quotes_are_refused(void)
     hs_service_config_free(&cfg);
 }
 
+static void test_dependency_keys(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    /* Both spellings land in the same field: dinit's words, systemd's keys. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nRequires=a\nWants=b\nDepends-ms=c\n"
+                   "After=d\nBefore=e\n"
+                   "[Service]\nType=internal\n"),
+              0);
+    HS_EQ_U64(cfg.requires.len, 1);
+    HS_EQ_U64(cfg.wants.len, 1);
+    HS_EQ_U64(cfg.depends_ms.len, 1);
+    HS_EQ_U64(cfg.after.len, 1);
+    HS_EQ_U64(cfg.before.len, 1);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\ndepends-on=a\nwaits-for=b\ndepends-ms=c\n"
+                   "[Service]\nType=internal\n"),
+              0);
+    HS_EQ_U64(cfg.requires.len, 1);
+    HS_EQ_U64(cfg.wants.len, 1);
+    HS_EQ_U64(cfg.depends_ms.len, 1);
+    hs_service_config_free(&cfg);
+}
+
+static void test_dependency_names_are_checked(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nRequires=/usr/bin/foo\n[Service]\nType=internal\n"),
+              -EINVAL);
+    HS_CHECK(diags.errors > 0);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nWants=.hidden\n[Service]\nType=internal\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nRequires=@flag\n[Service]\nType=internal\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+}
+
 static void test_syntax_error_reports_line(void)
 {
     struct hs_service_config cfg;
@@ -323,6 +378,8 @@ int main(int argc, char **argv)
         { "syntax-error-line", test_syntax_error_reports_line },
         { "diag-cap", test_diag_cap_does_not_change_verdict },
         { "quotes-refused", test_quotes_are_refused },
+        { "dependency-keys", test_dependency_keys },
+        { "dependency-names", test_dependency_names_are_checked },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

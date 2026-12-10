@@ -21,6 +21,8 @@ test_sources = files(
   'unit/test-proc.c',
   'unit/test-file.c',
   'unit/test-supervise.c',
+  'unit/test-graph.c',
+  'unit/test-deps.c',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
   'fuzz/fuzz-ini.c',
@@ -66,6 +68,12 @@ test('supervise',
   find_program('integration/supervise.sh'),
   args: [helmsman.full_path(), ignore_term_helper.full_path()],
   timeout: 120,
+  suite: 'integration')
+
+test('boot',
+  find_program('integration/boot.sh'),
+  args: [helmsman.full_path()],
+  timeout: 60,
   suite: 'integration')
 
 test('signal-shutdown',

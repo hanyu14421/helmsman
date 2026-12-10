@@ -97,6 +97,7 @@ static void test_run_again_after_quit(void)
     HS_EQ_ERR(hs_loop_run(loop), 0);
     HS_EQ_I64(first, 1);
 
+    hs_loop_clear_quit(loop);
     HS_EQ_ERR(hs_loop_timer_add(loop, hs_vclock_now() + 1, quit_soon, &second, NULL), 0);
     hs_vclock_advance(2);
     HS_EQ_ERR(hs_loop_run(loop), 0);

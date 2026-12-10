@@ -23,10 +23,14 @@
 
 #include <sys/signalfd.h>
 
+#define HS_UNIT_ARGS_MAX 32
+
 struct options {
     enum hs_log_level level;
     bool allow_non_pid1;
-    const char *unit_path;
+    bool once;
+    const char *unit_paths[HS_UNIT_ARGS_MAX];
+    size_t unit_count;
 };
 
 struct runtime {
@@ -34,7 +38,6 @@ struct runtime {
     int signal_fd;
     uint64_t started_msec;
     struct hs_supervisor *sup;
-    struct hs_service *svc; /* --unit mode only */
 };
 
 static void usage(FILE *out)
@@ -45,7 +48,8 @@ static void usage(FILE *out)
         "options:\n"
         "  --log-level=err|warn|notice|info|debug  console verbosity (default: info)\n"
         "  --allow-non-pid1                        run outside PID 1 (development only)\n"
-        "  --unit=FILE                             supervise one unit (development only)\n"
+        "  --unit=FILE                             load a unit; may repeat (development only)\n"
+        "  --once                                  exit once startup has settled\n"
         "  --version                               print version and exit\n"
         "  --help                                  print this text and exit\n");
 }
@@ -98,8 +102,16 @@ static int parse_args(int argc, char **argv, struct options *opts)
             opts->allow_non_pid1 = true;
             continue;
         }
+        if (strcmp(arg, "--once") == 0) {
+            opts->once = true;
+            continue;
+        }
         if (strncmp(arg, "--unit=", 7) == 0) {
-            opts->unit_path = arg + 7;
+            if (opts->unit_count >= HS_UNIT_ARGS_MAX) {
+                (void)fprintf(stderr, "helmsman: too many --unit options\n");
+                return 2;
+            }
+            opts->unit_paths[opts->unit_count++] = arg + 7;
             continue;
         }
         if (strncmp(arg, "--log-level=", 12) == 0) {
@@ -185,10 +197,12 @@ static int install_signal_source(struct runtime *rt)
 }
 
 /*
- * Development mode: load one unit, supervise it, exit when it is done.
- * The full multi-service manager arrives with the dependency graph (M2).
+ * Development mode: load every --unit, resolve dependencies, start the ones
+ * marked AutoStart, and exit when nothing is left running. The real manager
+ * will scan unit directories instead of taking paths, but the load -> link ->
+ * start path below is the same one it will use.
  */
-static int run_single_unit(struct runtime *rt, const char *path)
+static int load_unit(struct runtime *rt, const char *path)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
@@ -207,13 +221,11 @@ static int run_single_unit(struct runtime *rt, const char *path)
     hs_service_config_init(&cfg);
     rc = hs_unit_load(text, len, &cfg, &diags);
     free(text);
-    if (diags.count > 0) {
-        for (i = 0; i < diags.count; i++)
-            (void)fprintf(stderr, "%s:%u: %s: %s\n", path,
-                          diags.items[i].lineno,
-                          diags.items[i].severity == HS_DIAG_ERROR ? "error"
-                                                                   : "warning",
-                          diags.items[i].message);
+    for (i = 0; i < diags.count; i++) {
+        (void)fprintf(stderr, "%s:%u: %s: %s\n", path, diags.items[i].lineno,
+                      diags.items[i].severity == HS_DIAG_ERROR ? "error"
+                                                               : "warning",
+                      diags.items[i].message);
     }
     if (rc != 0) {
         hs_log(HS_LOG_ERR, "unit %s rejected", path);
@@ -234,13 +246,38 @@ static int run_single_unit(struct runtime *rt, const char *path)
     }
     /* Ownership of the config moves into the service. */
     svc->cfg = cfg;
-    rt->svc = svc;
-
-    rc = hs_supervisor_start(rt->sup, svc);
-    hs_supervisor_set_quit_when_idle(rt->sup, true);
-    if (rc != 0 && rc != -EBUSY)
-        return 1;
     return 0;
+}
+
+static int run_units(struct runtime *rt, bool once)
+{
+    size_t i;
+    size_t n;
+    bool started_any = false;
+    int worst = 0;
+
+    (void)hs_supervisor_link_deps(rt->sup);
+    n = hs_supervisor_service_count(rt->sup);
+    for (i = 0; i < n; i++) {
+        struct hs_service *svc = hs_supervisor_service_at(rt->sup, i);
+
+        if (!svc || !svc->cfg.auto_start)
+            continue;
+        started_any = true;
+        if (hs_supervisor_start_with_deps(rt->sup, svc) < 0 &&
+            hs_state_is_failed(&svc->rt))
+            worst = worst ? worst : 1;
+    }
+    if (!started_any)
+        hs_log(HS_LOG_WARN, "no AutoStart service among %zu unit(s)", n);
+    if (once) {
+        /* "Settled" is checked after every state change, and everything we
+         * care about happened before this call, so check it now too. */
+        hs_supervisor_set_quit_when_settled(rt->sup, true);
+    } else {
+        hs_supervisor_set_quit_when_idle(rt->sup, true);
+    }
+    return worst;
 }
 
 int main(int argc, char **argv)
@@ -286,20 +323,25 @@ int main(int argc, char **argv)
     hs_log(HS_LOG_INFO, "helmsman %s starting as pid %ld (monotonic %llu ms)",
            HS_VERSION, (long)getpid(), (unsigned long long)rt.started_msec);
 
-    if (opts.unit_path) {
+    if (opts.unit_count > 0) {
+        size_t i;
+
         if (!opts.allow_non_pid1) {
             hs_log(HS_LOG_WARN, "--unit is a development mode; "
                                 "add --allow-non-pid1 to use it");
             hs_loop_destroy(rt.loop);
             return 2;
         }
-        rc = run_single_unit(&rt, opts.unit_path);
-        if (rc != 0) {
-            if (rt.sup)
-                hs_supervisor_free(rt.sup);
-            hs_loop_destroy(rt.loop);
-            return rc;
+        for (i = 0; i < opts.unit_count; i++) {
+            rc = load_unit(&rt, opts.unit_paths[i]);
+            if (rc != 0) {
+                if (rt.sup)
+                    hs_supervisor_free(rt.sup);
+                hs_loop_destroy(rt.loop);
+                return rc;
+            }
         }
+        (void)run_units(&rt, opts.once);
     }
 
     rc = hs_loop_run(rt.loop);
@@ -310,9 +352,18 @@ int main(int argc, char **argv)
            (unsigned long long)hs_loop_iterations(rt.loop),
            (unsigned long long)(hs_clock_monotonic_msec() - rt.started_msec));
 
-    if (rt.svc && hs_state_is_failed(&rt.svc->rt)) {
-        hs_log(HS_LOG_NOTICE, "service %s ended failed", rt.svc->name);
-        rc = 1;
+    {
+        size_t i;
+
+        for (i = 0; i < hs_supervisor_service_count(rt.sup); i++) {
+            struct hs_service *svc = hs_supervisor_service_at(rt.sup, i);
+
+            if (svc && hs_state_is_failed(&svc->rt)) {
+                hs_log(HS_LOG_NOTICE, "service %s ended failed (%s)", svc->name,
+                       hs_stop_reason_name(svc->rt.reason));
+                rc = 1;
+            }
+        }
     }
     if (rt.sup)
         hs_supervisor_free(rt.sup);
