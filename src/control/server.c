@@ -64,6 +64,28 @@ static const char *state_word(const struct hs_service *svc)
     return hs_state_name(svc->rt.state);
 }
 
+/*
+ * Writes a whole reply. A short write or EAGAIN on a blocking socket is not
+ * something we can act on -- the client is gone or the kernel buffer is full
+ * -- but the return value must still be consumed: glibc marks write()
+ * warn_unused_result, and (void) does not silence that under -Werror.
+ */
+static void send_all(int fd, const char *buf, size_t len)
+{
+    size_t off = 0;
+
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return;
+        }
+        off += (size_t)n;
+    }
+}
+
 /* Appends without ever writing past the end; returns false when full. */
 static bool append(char *buf, size_t cap, size_t *used, const char *text)
 {
@@ -168,7 +190,7 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
     if (rc < 0) {
         n = hs_ctl_reply_failed(reply, sizeof(reply), 0, err);
         if (n > 0)
-            (void)write(c->fd, reply, (size_t)n);
+            send_all(c->fd, reply, (size_t)n);
         return;
     }
 
@@ -181,7 +203,7 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
             n = hs_ctl_reply_hello(reply, sizeof(reply));
         }
         if (n > 0)
-            (void)write(c->fd, reply, (size_t)n);
+            send_all(c->fd, reply, (size_t)n);
         return;
     }
 
@@ -289,7 +311,7 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
     case HS_CTL_SHUTDOWN:
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "shutting down");
         if (n > 0)
-            (void)write(c->fd, reply, (size_t)n);
+            send_all(c->fd, reply, (size_t)n);
         hs_supervisor_set_quit_when_idle(ctl->sup, true);
         hs_supervisor_shutdown(ctl->sup);
         return;
@@ -299,7 +321,7 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
         break;
     }
     if (n > 0)
-        (void)write(c->fd, reply, (size_t)n);
+        send_all(c->fd, reply, (size_t)n);
 }
 
 static void drop_conn(struct hs_control *ctl, struct conn *c)
@@ -365,7 +387,7 @@ static void on_client(struct hs_loop *loop, int fd, uint32_t events, void *user)
     if (c->len == sizeof(c->line)) {
         /* No newline in a full buffer: the client is not speaking our
          * protocol. Say so once and hang up rather than growing forever. */
-        (void)write(fd, "FAILED 0 line too long\n", 23);
+        send_all(fd, "FAILED 0 line too long\n", 23);
         drop_conn(ctl, c);
     }
 }
