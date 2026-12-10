@@ -122,8 +122,10 @@ while [ ! -s "$wrk/env.out" ]; do
     [ "$i" -lt 100 ] || fail "the env check never wrote its result"
     sleep 0.05
 done
-[ "$(cat "$wrk/env.out")" = "two words" ] ||
-    fail "the child did not inherit the control-set variable: $(cat "$wrk/env.out")"
+got=$(cat "$wrk/env.out")
+if [ "$got" != "two words" ]; then
+    fail "the child did not inherit the control-set variable: [$got] len=${#got} bytes=$(wc -c < "$wrk/env.out")"
+fi
 
 "$ctl" --socket="$sock" start envwin >/dev/null || fail "starting envwin failed"
 i=0
@@ -132,8 +134,10 @@ while [ ! -s "$wrk/env2.out" ]; do
     [ "$i" -lt 100 ] || fail "envwin never wrote its result"
     sleep 0.05
 done
-[ "$(cat "$wrk/env2.out")" = "from-unit" ] ||
-    fail "Environment= did not override the control environment"
+got=$(cat "$wrk/env2.out")
+if [ "$got" != "from-unit" ]; then
+    fail "Environment= did not override the control environment: [$got] len=${#got}"
+fi
 
 "$ctl" --socket="$sock" unsetenv HELMSMAN_TEST_VAR >/dev/null ||
     fail "unsetenv failed"
