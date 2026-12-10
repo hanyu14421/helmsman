@@ -52,15 +52,49 @@ void hs_log_set_pid(long pid)
 }
 
 /*
+ * Keys are field names from our own tables (UNIT, MESSAGE, ...), never input.
+ * They still get sanitized: a key is the one part of a record that is emitted
+ * unquoted, so a stray control character there would inject a line break and
+ * forge a log record. libFuzzer found exactly that hole.
+ */
+#define HS_LOG_KEY_MAX 32
+
+static const char *sanitize_key(const char *key, char *buf, size_t cap)
+{
+    size_t i;
+
+    if (!key || !*key)
+        return "INVALID";
+    for (i = 0; key[i] != '\0'; i++) {
+        const char c = key[i];
+
+        if (i + 1 >= cap)
+            return "INVALID";
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+            buf[i] = c;
+        } else {
+            buf[i] = '_';
+        }
+    }
+    buf[i] = '\0';
+    return buf;
+}
+
+/*
  * Values are only quoted when they would otherwise be ambiguous. The console
  * consumer is a human with grep, not a parser, so this stays minimal.
  */
 static size_t append_field(char *buf, size_t cap, size_t used,
                            const char *key, const char *value)
 {
-    bool needs_quote = (value == NULL || *value == '\0');
+    char key_buf[HS_LOG_KEY_MAX];
+    bool needs_quote;
     const char *p;
     int n;
+
+    key = sanitize_key(key, key_buf, sizeof(key_buf));
+    needs_quote = (value == NULL || *value == '\0');
 
     if (!value)
         value = "";
