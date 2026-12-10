@@ -1,0 +1,426 @@
+/*
+ * Unit loader: INI entries -> typed config, plus the diagnostics that make a
+ * bad unit file explain itself. Unknown keys are errors, not warnings: a key
+ * we do not understand means the author expected behaviour we will not
+ * deliver, and starting the service anyway is the dangerous choice.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/str.h"
+#include "helmsman/unit.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+void hs_diag_init(struct hs_diag_list *diags)
+{
+    memset(diags, 0, sizeof(*diags));
+}
+
+void hs_diag_add(struct hs_diag_list *diags, unsigned lineno,
+                 enum hs_diag_severity severity, const char *message,
+                 const char *hint)
+{
+    struct hs_diag *diag;
+
+    /*
+     * Count first, store second. The cap bounds memory, and it must not be
+     * able to change the verdict: a file with 40 errors and 32 stored
+     * diagnostics is still rejected, not "loaded with warnings".
+     */
+    if (severity == HS_DIAG_ERROR)
+        diags->errors++;
+    else
+        diags->warnings++;
+    if (diags->count >= HS_DIAG_MAX)
+        return;
+    diag = &diags->items[diags->count++];
+    diag->lineno = lineno;
+    diag->severity = severity;
+    (void)snprintf(diag->message, sizeof(diag->message), "%s", message);
+    diag->hint[0] = '\0';
+    if (hint)
+        (void)snprintf(diag->hint, sizeof(diag->hint), "%s", hint);
+}
+
+static bool parse_bool(const char *value, bool *out)
+{
+    static const char *const yes[] = { "yes", "true", "on", "1" };
+    static const char *const no[] = { "no", "false", "off", "0" };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(yes); i++) {
+        if (strcmp(value, yes[i]) == 0) {
+            *out = true;
+            return true;
+        }
+        if (strcmp(value, no[i]) == 0) {
+            *out = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * "200ms", "1s", "1min 30s", "2h". Only whole numbers and no bare "m"
+ * (minutes are "min"), so that "5m" is rejected instead of being guessed at.
+ */
+static bool parse_duration_ms(const char *value, uint64_t *out)
+{
+    static const struct {
+        const char *name;
+        uint64_t ms;
+    } scales[] = {
+        { "ms", 1 },      { "min", 60000 }, { "s", 1000 },
+        { "h", 3600000 }, { "d", 86400000 },
+    };
+    const char *p = value;
+    uint64_t total = 0;
+
+    if (*p == '\0')
+        return false;
+    for (;;) {
+        uint64_t num = 0;
+        uint64_t mul = 0;
+        size_t i;
+        bool digits = false;
+
+        while (*p == ' ' || *p == '\t')
+            p++;
+        while (*p >= '0' && *p <= '9') {
+            unsigned digit = (unsigned)(*p - '0');
+
+            digits = true;
+            if (num > (UINT64_MAX - digit) / 10)
+                return false;
+            num = num * 10 + digit;
+            p++;
+        }
+        if (!digits)
+            return false;
+        for (i = 0; i < HS_ARRAY_LEN(scales); i++) {
+            size_t n = strlen(scales[i].name);
+
+            if (strncmp(p, scales[i].name, n) == 0) {
+                mul = scales[i].ms;
+                p += n;
+                break;
+            }
+        }
+        if (mul == 0)
+            return false;
+        if (num > UINT64_MAX / mul)
+            return false;
+        if (total > UINT64_MAX - num * mul)
+            return false;
+        total += num * mul;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0')
+            break;
+    }
+    if (total > (uint64_t)365 * 24 * 3600 * 1000)
+        return false;
+    *out = total;
+    return true;
+}
+
+static bool parse_int(const char *value, long *out)
+{
+    char *end = NULL;
+    long v;
+
+    errno = 0;
+    v = strtol(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || v < -1000000L ||
+        v > 1000000L)
+        return false;
+    *out = v;
+    return true;
+}
+
+static int edit_distance(const char *a, const char *b, int limit)
+{
+    int prev[64];
+    int cur[64];
+    int la = (int)strlen(a);
+    int lb = (int)strlen(b);
+    int i;
+    int j;
+
+    if (la >= 64 || lb >= 64)
+        return limit + 1;
+    for (j = 0; j <= lb; j++)
+        prev[j] = j;
+    for (i = 1; i <= la; i++) {
+        int best = i;
+
+        cur[0] = i;
+        for (j = 1; j <= lb; j++) {
+            int sub = prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1);
+            int del = prev[j] + 1;
+            int ins = cur[j - 1] + 1;
+            int m = sub < del ? sub : del;
+
+            m = m < ins ? m : ins;
+            cur[j] = m;
+            if (m < best)
+                best = m;
+        }
+        if (best > limit)
+            return limit + 1;
+        memcpy(prev, cur, (size_t)(lb + 1) * sizeof(int));
+    }
+    return prev[lb];
+}
+
+static const char *suggest_key(const char *section, const char *name)
+{
+    const struct hs_field *best = NULL;
+    int best_distance = 3;
+    size_t i;
+
+    for (i = 0; i < hs_service_field_count; i++) {
+        const struct hs_field *f = &hs_service_fields[i];
+        int d;
+
+        if (strcmp(f->section, section) != 0)
+            continue;
+        d = edit_distance(f->name, name, best_distance);
+        if (d < best_distance) {
+            best_distance = d;
+            best = f;
+        }
+    }
+    return best ? best->name : NULL;
+}
+
+static int apply_scalar(struct hs_service_config *cfg,
+                        const struct hs_field *field, const char *value,
+                        unsigned lineno, struct hs_diag_list *diags)
+{
+    char *base = (char *)cfg;
+
+    switch (field->kind) {
+    case HS_FIELD_STRING: {
+        char **slot = (char **)(void *)(base + field->offset);
+        char *copy = hs_strdup(value);
+
+        if (!copy)
+            return -ENOMEM;
+        free(*slot);
+        *slot = copy;
+        return 0;
+    }
+    case HS_FIELD_BOOL: {
+        bool v;
+
+        if (!parse_bool(value, &v)) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "expected a boolean (yes/no, true/false, on/off, 1/0)",
+                        NULL);
+            return -EINVAL;
+        }
+        *(bool *)(void *)(base + field->offset) = v;
+        return 0;
+    }
+    case HS_FIELD_INT: {
+        long v;
+
+        if (!parse_int(value, &v)) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "expected an integer between -1000000 and 1000000",
+                        NULL);
+            return -EINVAL;
+        }
+        *(long *)(void *)(base + field->offset) = v;
+        return 0;
+    }
+    case HS_FIELD_DURATION: {
+        uint64_t v;
+
+        if (!parse_duration_ms(value, &v)) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "expected a duration such as 200ms, 1s or 1min 30s",
+                        "minutes are \"min\"; there is no bare \"m\"");
+            return -EINVAL;
+        }
+        *(uint64_t *)(void *)(base + field->offset) = v;
+        return 0;
+    }
+    case HS_FIELD_ENUM: {
+        const struct hs_field_choice *c;
+
+        for (c = field->choices; c && c->name; c++) {
+            if (strcmp(c->name, value) == 0) {
+                *(int *)(void *)(base + field->offset) = c->value;
+                return 0;
+            }
+        }
+        hs_diag_add(diags, lineno, HS_DIAG_ERROR, "unknown value", NULL);
+        return -EINVAL;
+    }
+    case HS_FIELD_STRVEC:
+        return 0;
+    }
+    return -EINVAL;
+}
+
+static int apply_strvec(struct hs_service_config *cfg,
+                        const struct hs_field *field, const char *value,
+                        unsigned lineno, struct hs_diag_list *diags)
+{
+    struct hs_strvec *vec =
+        (struct hs_strvec *)(void *)((char *)cfg + field->offset);
+
+    if (value[0] == '\0')
+        return 0;
+    if (strcmp(field->name, "Environment") == 0 && !strchr(value, '=')) {
+        hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                    "environment entry has no '='",
+                    "write it as KEY=value");
+        return -EINVAL;
+    }
+    return hs_strvec_push_dup(vec, value);
+}
+
+static bool is_known_section(const char *section)
+{
+    return strcmp(section, "Unit") == 0 || strcmp(section, "Service") == 0 ||
+           strcmp(section, "Install") == 0;
+}
+
+static bool already_seen(const struct hs_field *const *seen, size_t n,
+                         const struct hs_field *field)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        if (seen[i] == field)
+            return true;
+    }
+    return false;
+}
+
+static void check_required(const struct hs_service_config *cfg,
+                           struct hs_diag_list *diags)
+{
+    bool needs_exec = cfg->type != HS_SVC_TYPE_INTERNAL;
+
+    if (needs_exec && (!cfg->exec_start || cfg->exec_start[0] == '\0')) {
+        hs_diag_add(diags, 0, HS_DIAG_ERROR, "ExecStart is required", NULL);
+    } else if (!needs_exec && cfg->exec_start) {
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "Type=internal ignores ExecStart", NULL);
+    }
+    if (cfg->exec_start && cfg->exec_start[0] != '/' &&
+        cfg->type != HS_SVC_TYPE_INTERNAL) {
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "ExecStart must be an absolute path",
+                    "there is no shell and no PATH search");
+    }
+    if (cfg->log_type == HS_LOG_FILE && !cfg->log_file) {
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "StandardOutput=file requires LogFile", NULL);
+    }
+}
+
+int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
+                 struct hs_diag_list *diags)
+{
+    const struct hs_field *seen[48];
+    const char *unknown_sections[4];
+    size_t nseen = 0;
+    size_t nunknown = 0;
+    struct hs_ini ini;
+    struct hs_ini_error err;
+    size_t i;
+    int rc;
+
+    hs_diag_init(diags);
+    rc = hs_ini_parse(text, len, &ini, &err);
+    if (rc == -ENOMEM)
+        return rc;
+    if (rc != 0) {
+        char buf[240];
+
+        (void)snprintf(buf, sizeof(buf), "syntax error: %s", err.message);
+        hs_diag_add(diags, err.lineno, HS_DIAG_ERROR, buf, NULL);
+        return -EINVAL;
+    }
+
+    for (i = 0; i < ini.count; i++) {
+        const struct hs_ini_entry *e = &ini.entries[i];
+        const struct hs_field *field;
+        size_t k;
+        bool dup = false;
+
+        if (!is_known_section(e->section)) {
+            bool reported = false;
+
+            for (k = 0; k < nunknown; k++) {
+                if (strcmp(unknown_sections[k], e->section) == 0)
+                    reported = true;
+            }
+            if (!reported) {
+                if (nunknown < HS_ARRAY_LEN(unknown_sections))
+                    unknown_sections[nunknown++] = e->section;
+                hs_diag_add(diags, e->lineno, HS_DIAG_WARN,
+                            "unknown section, its keys are ignored", NULL);
+            }
+            continue;
+        }
+        field = hs_field_find(e->section, e->key);
+        if (!field) {
+            const char *hint = suggest_key(e->section, e->key);
+            char buf[192];
+
+            (void)snprintf(buf, sizeof(buf), "unknown key \"%s\"", e->key);
+            hs_diag_add(diags, e->lineno, HS_DIAG_ERROR, buf,
+                        hint ? hint : "run `helmsman-check --fields` for the list");
+            continue;
+        }
+        if (field->kind != HS_FIELD_STRVEC &&
+            already_seen(seen, nseen, field))
+            dup = true;
+        if (dup)
+            hs_diag_add(diags, e->lineno, HS_DIAG_WARN,
+                        "key repeated, the last value wins", field->name);
+        else if (field->kind != HS_FIELD_STRVEC &&
+                 nseen < HS_ARRAY_LEN(seen))
+            seen[nseen++] = field;
+
+        if (field->kind == HS_FIELD_STRVEC)
+            rc = apply_strvec(cfg, field, e->value, e->lineno, diags);
+        else
+            rc = apply_scalar(cfg, field, e->value, e->lineno, diags);
+        if (rc == -ENOMEM) {
+            hs_ini_free(&ini);
+            return rc;
+        }
+    }
+
+    hs_ini_free(&ini);
+    check_required(cfg, diags);
+    return diags->errors ? -EINVAL : 0;
+}
+
+void hs_unit_name_from_path(const char *path, char *buf, size_t cap)
+{
+    const char *base = path;
+    const char *slash;
+    size_t len;
+
+    slash = strrchr(path, '/');
+    if (slash)
+        base = slash + 1;
+    /* The suffix stays: "sshd.service" is the unit's name, not "sshd". */
+    len = strlen(base);
+    if (len >= cap)
+        len = cap - 1;
+    memcpy(buf, base, len);
+    buf[len] = '\0';
+}

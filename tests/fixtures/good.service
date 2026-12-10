@@ -1,0 +1,13 @@
+[Unit]
+Description=demo service
+After=local-fs
+[Service]
+Type=simple
+ExecStart=/bin/echo hello
+Environment=HOME=/root
+Restart=always
+RestartDelay=1s
+RestartLimit=3
+StopTimeout=5s
+[Install]
+WantedBy=multi-user

@@ -14,8 +14,12 @@ test_sources = files(
   'unit/test-log.c',
   'unit/test-strerror.c',
   'unit/test-loop-stress.c',
+  'unit/test-ini.c',
+  'unit/test-load.c',
+  'unit/test-str.c',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
+  'fuzz/fuzz-ini.c',
 )
 
 line_limit_tests = custom_target('line-limit-tests',
@@ -41,6 +45,12 @@ test('cli',
   args: [helmsman.full_path()],
   env: integration_env,
   timeout: 30)
+
+test('check',
+  find_program('integration/check.sh'),
+  args: [helmsman_check.full_path(), meson.current_source_dir() / 'fixtures'],
+  timeout: 30,
+  suite: 'integration')
 
 test('signal-shutdown',
   find_program('integration/run-until-signal.sh'),

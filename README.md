@@ -3,8 +3,9 @@
 A PID 1 service manager in C. Single-threaded, no locks, no sandbox, no binary
 log format.
 
-Status: **M0** — build skeleton, C23/C18 compatibility layer, event loop,
-logging, argument handling. Units, supervision and early boot land in M1+.
+Status: **M1 in progress** — build skeleton, C23/C18 compatibility layer, event
+loop, logging, and the unit loader with its checker. Process supervision and
+early boot come next.
 
 ## Build
 
@@ -32,8 +33,10 @@ libc branches: anything glibc-only is banned by policy and by a CI check.
 include/helmsman/   public headers: the module contracts
 src/core/           event loop, clock
 src/log/            logging, console
-src/util/           small wrappers (strerror)
+src/unit/           unit files: INI reader, field table, loader, diagnostics
+src/util/           small wrappers (strings, strerror)
 src/main/           entry point, PID 1 bootstrap
+tools/              helmsman-check, build-time line-limit checker
 tests/unit/         pure functions and modules
 tests/integration/  real processes, real signals
 ```
@@ -49,6 +52,22 @@ Any source file over 700 lines fails the build.
 ```
 
 Send `SIGTERM` to exit cleanly.
+
+## Checking unit files
+
+```sh
+./build/src/helmsman-check /etc/helmsman/*.service
+./build/src/helmsman-check --fields      # every key, with its help text
+```
+
+Exit status is 0 when every file loads, 1 when any diagnostic is an error, 2 on
+usage or I/O problems. The checker runs the same loader PID 1 runs, so there is
+no second opinion to disagree with:
+
+```
+sshd.service:12: error: unknown key "ExeStart" (ExecStart)
+sshd.service:14: error: expected a duration such as 200ms, 1s or 1min 30s
+```
 
 Design document: `docs/DESIGN.md`. Testing rules and the dinit comparison:
 `docs/TESTING.md`.

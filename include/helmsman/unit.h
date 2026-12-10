@@ -1,0 +1,169 @@
+/*
+ * Unit files: systemd-style INI syntax, our own field set.
+ *
+ * One field table (src/unit/field.c) drives three consumers: the loader, the
+ * checker's diagnostics, and the help text. A field that is not in the table
+ * cannot be loaded, cannot be documented and cannot be suggested — they cannot
+ * drift apart because there is only one list.
+ */
+#ifndef HELMSMAN_UNIT_H
+#define HELMSMAN_UNIT_H
+
+#include "helmsman/compat.h"
+
+/* ---- INI -------------------------------------------------------------- */
+
+struct hs_ini_entry {
+    char *section;
+    char *key;
+    char *value;
+    unsigned lineno;
+};
+
+struct hs_ini {
+    struct hs_ini_entry *entries;
+    size_t count;
+    size_t cap;
+};
+
+struct hs_ini_error {
+    unsigned lineno;
+    char message[192];
+};
+
+/*
+ * Parse text into entries. Keys and values are copies; sections are copies too.
+ * Returns 0 on success, or a negative errno with `err` filled in.
+ * A parse error is -EINVAL; allocation failure is -ENOMEM.
+ */
+int hs_ini_parse(const char *text, size_t len, struct hs_ini *out,
+                 struct hs_ini_error *err);
+void hs_ini_free(struct hs_ini *ini);
+
+/* ---- configuration ---------------------------------------------------- */
+
+enum hs_service_type {
+    HS_SVC_TYPE_SIMPLE = 0,
+    HS_SVC_TYPE_ONESHOT,
+    HS_SVC_TYPE_INTERNAL,
+};
+
+enum hs_restart_policy {
+    HS_RESTART_NO = 0,
+    HS_RESTART_ON_FAILURE,
+    HS_RESTART_ALWAYS,
+};
+
+enum hs_log_target {
+    HS_LOG_NONE = 0,
+    HS_LOG_FILE,
+    HS_LOG_CONSOLE,
+};
+
+/* Growable string vector; every array field in a config is one of these. */
+struct hs_strvec {
+    char **items;
+    size_t len;
+};
+
+struct hs_service_config {
+    /* [Unit] */
+    char *description;
+    struct hs_strvec after;
+    struct hs_strvec before;
+    struct hs_strvec requires;
+    struct hs_strvec wants;
+
+    /* [Service] */
+    enum hs_service_type type;
+    char *exec_start;
+    char *working_directory;
+    char *log_file;
+    struct hs_strvec environment;
+    enum hs_restart_policy restart;
+    enum hs_log_target log_type;
+    uint64_t restart_delay_ms;
+    uint64_t stop_timeout_ms;
+    long restart_limit;
+    bool auto_start;
+    bool run_as_console;
+
+    /* [Install] */
+    struct hs_strvec wanted_by;
+};
+
+void hs_service_config_init(struct hs_service_config *cfg);
+void hs_service_config_free(struct hs_service_config *cfg);
+
+/* ---- field table ------------------------------------------------------ */
+
+enum hs_field_kind {
+    HS_FIELD_STRING = 0,
+    HS_FIELD_BOOL,
+    HS_FIELD_INT,
+    HS_FIELD_DURATION,
+    HS_FIELD_ENUM,
+    HS_FIELD_STRVEC,
+};
+
+struct hs_field_choice {
+    const char *name;
+    int value;
+};
+
+struct hs_field {
+    const char *section;
+    const char *name;
+    enum hs_field_kind kind;
+    size_t offset;                        /* offsetof(struct hs_service_config, x) */
+    const struct hs_field_choice *choices; /* NULL-terminated, for HS_FIELD_ENUM */
+    const char *help;
+};
+
+extern const struct hs_field hs_service_fields[];
+extern const size_t hs_service_field_count;
+
+const struct hs_field *hs_field_find(const char *section, const char *name);
+
+/* ---- diagnostics ------------------------------------------------------ */
+
+enum hs_diag_severity {
+    HS_DIAG_WARN = 0,
+    HS_DIAG_ERROR,
+};
+
+#define HS_DIAG_MAX 32
+
+struct hs_diag {
+    unsigned lineno;
+    enum hs_diag_severity severity;
+    char message[192];
+    char hint[128];
+};
+
+struct hs_diag_list {
+    struct hs_diag items[HS_DIAG_MAX];
+    size_t count;
+    size_t errors;
+    size_t warnings;
+};
+
+void hs_diag_init(struct hs_diag_list *diags);
+void hs_diag_add(struct hs_diag_list *diags, unsigned lineno,
+                 enum hs_diag_severity severity, const char *message,
+                 const char *hint);
+
+/* ---- loading ---------------------------------------------------------- */
+
+/*
+ * Parse and validate one unit's text into `cfg`. Diagnostics go to `diags`.
+ * Returns 0 when the unit is loadable (warnings allowed), -EINVAL when a
+ * diagnostic is fatal, -ENOMEM on allocation failure.
+ */
+int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
+                 struct hs_diag_list *diags);
+
+/* Display name for diagnostics: "foo.service" from "/etc/helmsman/foo.service". */
+void hs_unit_name_from_path(const char *path, char *buf, size_t cap);
+
+#endif /* HELMSMAN_UNIT_H */

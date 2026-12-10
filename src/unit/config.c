@@ -1,0 +1,49 @@
+/* Config defaults and teardown. Defaults live here, not in the loader, so a
+ * test can assert "an empty unit produces exactly this". */
+#include "helmsman/compat.h"
+#include "helmsman/str.h"
+#include "helmsman/unit.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+void hs_service_config_init(struct hs_service_config *cfg)
+{
+    if (!cfg)
+        return;
+    /* Zero first: the string vectors have to start out freeable, and a caller
+     * that only ever sees defaults must still be able to call _free(). */
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->description = NULL;
+    cfg->exec_start = NULL;
+    cfg->working_directory = NULL;
+    cfg->log_file = NULL;
+    cfg->type = HS_SVC_TYPE_SIMPLE;
+    cfg->restart = HS_RESTART_NO;
+    cfg->log_type = HS_LOG_NONE;
+    cfg->restart_delay_ms = 200;
+    cfg->stop_timeout_ms = 10000;
+    cfg->restart_limit = -1;
+    cfg->auto_start = true;
+    cfg->run_as_console = false;
+}
+
+void hs_service_config_free(struct hs_service_config *cfg)
+{
+    if (!cfg)
+        return;
+    free(cfg->description);
+    free(cfg->exec_start);
+    free(cfg->working_directory);
+    free(cfg->log_file);
+    hs_strvec_clear(&cfg->after);
+    hs_strvec_clear(&cfg->before);
+    hs_strvec_clear(&cfg->requires);
+    hs_strvec_clear(&cfg->wants);
+    hs_strvec_clear(&cfg->environment);
+    hs_strvec_clear(&cfg->wanted_by);
+    cfg->description = NULL;
+    cfg->exec_start = NULL;
+    cfg->working_directory = NULL;
+    cfg->log_file = NULL;
+}

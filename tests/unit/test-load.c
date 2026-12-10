@@ -1,0 +1,315 @@
+/*
+ * Loader: every field kind, every diagnostic, and the defaults that a
+ * half-written unit ends up with.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/unit.h"
+
+#include "framework/hs_test.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+static int load(struct hs_service_config *cfg, struct hs_diag_list *diags,
+                const char *text)
+{
+    return hs_unit_load(text, strlen(text), cfg, diags);
+}
+
+static void test_defaults(void)
+{
+    struct hs_service_config cfg;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(cfg.type, HS_SVC_TYPE_SIMPLE);
+    HS_EQ_I64(cfg.restart, HS_RESTART_NO);
+    HS_EQ_I64(cfg.log_type, HS_LOG_NONE);
+    HS_EQ_U64(cfg.restart_delay_ms, 200);
+    HS_EQ_U64(cfg.stop_timeout_ms, 10000);
+    HS_EQ_I64(cfg.restart_limit, -1);
+    HS_CHECK(cfg.auto_start);
+    HS_CHECK(!cfg.run_as_console);
+    HS_EQ_PTR(cfg.exec_start, NULL);
+    hs_service_config_free(&cfg);
+}
+
+static void test_internal_unit(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nDescription=early setup\n"
+                   "[Service]\nType=internal\n"),
+              0);
+    HS_EQ_STR(cfg.description, "early setup");
+    HS_EQ_I64(cfg.type, HS_SVC_TYPE_INTERNAL);
+    HS_EQ_U64(diags.count, 0);
+    hs_service_config_free(&cfg);
+}
+
+static void test_full_service(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\n"
+                   "After=local-fs\n"
+                   "Before=network\n"
+                   "Requires=local-fs\n"
+                   "Wants=logger\n"
+                   "[Service]\n"
+                   "Type=simple\n"
+                   "ExecStart=/usr/sbin/sshd -D\n"
+                   "WorkingDirectory=/run\n"
+                   "Environment=HOME=/root\n"
+                   "Environment=PATH=/bin\n"
+                   "Restart=on-failure\n"
+                   "RestartDelay=250ms\n"
+                   "RestartLimit=3\n"
+                   "StopTimeout=2s\n"
+                   "StandardOutput=file\n"
+                   "LogFile=/var/log/sshd.log\n"
+                   "AutoStart=no\n"),
+              0);
+    HS_EQ_U64(diags.count, 0);
+    HS_EQ_STR(cfg.exec_start, "/usr/sbin/sshd -D");
+    HS_EQ_STR(cfg.working_directory, "/run");
+    HS_EQ_I64(cfg.restart, HS_RESTART_ON_FAILURE);
+    HS_EQ_U64(cfg.restart_delay_ms, 250);
+    HS_EQ_I64(cfg.restart_limit, 3);
+    HS_EQ_U64(cfg.stop_timeout_ms, 2000);
+    HS_EQ_I64(cfg.log_type, HS_LOG_FILE);
+    HS_EQ_STR(cfg.log_file, "/var/log/sshd.log");
+    HS_CHECK(!cfg.auto_start);
+    HS_EQ_U64(cfg.after.len, 1);
+    HS_EQ_STR(cfg.after.items[0], "local-fs");
+    HS_EQ_STR(cfg.before.items[0], "network");
+    HS_EQ_STR(cfg.requires.items[0], "local-fs");
+    HS_EQ_STR(cfg.wants.items[0], "logger");
+    HS_EQ_U64(cfg.environment.len, 2);
+    HS_EQ_STR(cfg.environment.items[1], "PATH=/bin");
+    hs_service_config_free(&cfg);
+}
+
+static void test_durations(void)
+{
+    struct {
+        const char *value;
+        uint64_t expect;
+    } good[] = {
+        { "0s", 0 }, { "200ms", 200 }, { "1s", 1000 },
+        { "1min 30s", 90000 }, { "2h", 7200000 }, { "1d", 86400000 },
+        { " 5s ", 5000 },
+    };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(good); i++) {
+        char text[128];
+        struct hs_service_config cfg;
+        struct hs_diag_list diags;
+
+        (void)snprintf(text, sizeof(text),
+                       "[Service]\nType=internal\nStopTimeout=%s\n",
+                       good[i].value);
+        hs_service_config_init(&cfg);
+        HS_EQ_I64(load(&cfg, &diags, text), 0);
+        HS_EQ_U64(cfg.stop_timeout_ms, good[i].expect);
+        hs_service_config_free(&cfg);
+    }
+}
+
+static void test_bad_values(void)
+{
+    static const char *const bad[] = {
+        "StopTimeout=5m",      /* bare m is not minutes */
+        "StopTimeout=-1s",
+        "StopTimeout=x",
+        "StopTimeout=5",
+        "StopTimeout=1week",
+        "StopTimeout=99999999999999999999999999s",
+        "AutoStart=maybe",
+        "RestartLimit=99999999999",
+        "RestartLimit=1.5",
+        "Restart=sometimes",
+        "Type=daemon",
+    };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(bad); i++) {
+        char text[192];
+        struct hs_service_config cfg;
+        struct hs_diag_list diags;
+
+        (void)snprintf(text, sizeof(text),
+                       "[Service]\nType=internal\n%s\n", bad[i]);
+        hs_service_config_init(&cfg);
+        HS_EQ_I64(load(&cfg, &diags, text), -EINVAL);
+        HS_CHECK_MSG(diags.errors >= 1, "case %zu should be an error", i);
+        hs_service_config_free(&cfg);
+    }
+}
+
+static void test_unknown_key_suggests(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+    size_t i;
+    bool found = false;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nExeStart=/bin/true\n"),
+              -EINVAL);
+    for (i = 0; i < diags.count; i++) {
+        if (strstr(diags.items[i].message, "ExeStart") != NULL) {
+            found = true;
+            HS_EQ_STR(diags.items[i].hint, "ExecStart");
+            HS_EQ_U64(diags.items[i].lineno, 3);
+        }
+    }
+    HS_CHECK_MSG(found, "no diagnostic for the unknown key");
+    hs_service_config_free(&cfg);
+}
+
+static void test_unknown_section_warns_once(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\n[X-Trace]\nA=1\nB=2\n"),
+              0);
+    HS_EQ_U64(diags.warnings, 1);
+    HS_EQ_U64(diags.errors, 0);
+    hs_service_config_free(&cfg);
+}
+
+static void test_duplicate_scalar_warns_last_wins(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nStopTimeout=1s\n"
+                   "StopTimeout=3s\n"),
+              0);
+    HS_EQ_U64(diags.warnings, 1);
+    HS_EQ_U64(cfg.stop_timeout_ms, 3000);
+    hs_service_config_free(&cfg);
+}
+
+static void test_required_exec(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags, "[Service]\nType=simple\n"), -EINVAL);
+    HS_CHECK(diags.errors >= 1);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=simple\nExecStart=uptime\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nExecStart=/bin/true\n"),
+              0);
+    HS_EQ_U64(diags.warnings, 1); /* internal ignores ExecStart */
+    hs_service_config_free(&cfg);
+}
+
+static void test_environment_needs_equals(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nEnvironment=HOME\n"),
+              -EINVAL);
+    HS_EQ_STR(diags.items[0].hint, "write it as KEY=value");
+    hs_service_config_free(&cfg);
+}
+
+static void test_log_file_required(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nStandardOutput=file\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+}
+
+static void test_syntax_error_reports_line(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags, "[Service]\nType=internal\ngarbage\n"),
+              -EINVAL);
+    HS_EQ_U64(diags.items[0].lineno, 3);
+    HS_CHECK(strstr(diags.items[0].message, "syntax error") != NULL);
+    hs_service_config_free(&cfg);
+}
+
+/*
+ * The diagnostic cap bounds memory and must not bound the verdict: 40 bad keys
+ * followed by a relative ExecStart is still a rejected unit, and the loader
+ * must not hand back a config it already complained about.
+ */
+static void test_diag_cap_does_not_change_verdict(void)
+{
+    char text[4096];
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+    size_t off = 0;
+    int i;
+
+    off += (size_t)snprintf(text + off, sizeof(text) - off, "[Service]\n");
+    for (i = 0; i < 40; i++)
+        off += (size_t)snprintf(text + off, sizeof(text) - off,
+                                "NoSuchKey%d=x\n", i);
+    (void)snprintf(text + off, sizeof(text) - off, "ExecStart=uptime\n");
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags, text), -EINVAL);
+    HS_EQ_U64(diags.count, HS_DIAG_MAX);
+    HS_CHECK_MSG(diags.errors > HS_DIAG_MAX, "errors=%zu", diags.errors);
+    hs_service_config_free(&cfg);
+}
+
+int main(int argc, char **argv)
+{
+    static const struct hs_test_case cases[] = {
+        { "defaults", test_defaults },
+        { "internal", test_internal_unit },
+        { "full-service", test_full_service },
+        { "durations", test_durations },
+        { "bad-values", test_bad_values },
+        { "unknown-key-suggests", test_unknown_key_suggests },
+        { "unknown-section-warns-once", test_unknown_section_warns_once },
+        { "duplicate-scalar", test_duplicate_scalar_warns_last_wins },
+        { "required-exec", test_required_exec },
+        { "environment", test_environment_needs_equals },
+        { "log-file", test_log_file_required },
+        { "syntax-error-line", test_syntax_error_reports_line },
+        { "diag-cap", test_diag_cap_does_not_change_verdict },
+    };
+
+    return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
+}

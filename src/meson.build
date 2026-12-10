@@ -4,10 +4,15 @@ core_sources = files(
   'core/loop-timer.c',
   'core/alloc.c',
   'log/log.c',
+  'unit/config.c',
+  'unit/field.c',
+  'unit/ini.c',
+  'unit/load.c',
+  'util/str.c',
   'util/strerror.c',
 )
 
-all_sources = core_sources + files('main/main.c')
+all_sources = core_sources + files('main/main.c', '../tools/check.c')
 
 # Hard limit from docs/DESIGN.md 3.4. It runs as part of the build, not as a
 # separate CI-only step, so a local `ninja` catches it too.
@@ -23,6 +28,14 @@ libhelmsman_core = static_library('helmsman_core',
 
 helmsman = executable('helmsman',
   'main/main.c',
+  line_limit,
+  include_directories: inc,
+  link_with: libhelmsman_core,
+  install: true)
+
+# Same loader as PID 1, so "passes the checker" means "PID 1 would accept it".
+helmsman_check = executable('helmsman-check',
+  '../tools/check.c',
   line_limit,
   include_directories: inc,
   link_with: libhelmsman_core,

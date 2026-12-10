@@ -8,6 +8,9 @@ unit_tests = {
   'log': {'src': files('test-log.c')},
   'strerror': {'src': files('test-strerror.c')},
   'loop-stress': {'src': files('test-loop-stress.c')},
+  'ini': {'src': files('test-ini.c')},
+  'load': {'src': files('test-load.c')},
+  'str': {'src': files('test-str.c')},
 }
 
 foreach name, spec : unit_tests

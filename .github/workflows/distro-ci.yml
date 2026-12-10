@@ -177,15 +177,22 @@ jobs:
 
                 # Alpine builds statically: the initramfs and container
                 # targets must not depend on a shared loader.
+                #
+                # C standard: not pinned here. The default is "newest the
+                # compiler accepts", and the probe in meson.build picks -std=c23
+                # or -std=c2x accordingly. Forcing -Dc23=false used to make
+                # this job quiet about exactly the portability it exists to
+                # test: chimera is a rolling release with a C23-capable clang,
+                # so it must build the C23 path, not the fallback.
                 extra="-Dstatic_link=$STATIC"
 
                 if [ "$buildtype" = release ]; then
                   meson setup "$build_dir" --buildtype=release \
                     -Doptimization=2 -Db_lto=true \
-                    -Dtests=true -Dwerror=true -Dc23=false $extra
+                    -Dtests=true -Dwerror=true $extra
                 else
                   meson setup "$build_dir" --buildtype=debug \
-                    -Db_lto=false -Dtests=true -Dwerror=true -Dc23=false $extra
+                    -Db_lto=false -Dtests=true -Dwerror=true $extra
                 fi
 
                 meson compile -C "$build_dir" -j2
