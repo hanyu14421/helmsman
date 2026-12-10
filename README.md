@@ -41,7 +41,7 @@ src/unit/           unit files: INI reader, field table, loader, diagnostics, gr
 src/service/        state machine, process spawning, supervisor, dependencies
 src/control/        control protocol and its Unix socket server
 src/boot/           early boot: container detection, stage machine, mounts
-src/util/           small wrappers (strings, strerror)
+src/util/           small wrappers (strings, strerror, the bounded ring behind catlog)
 src/main/           entry point, PID 1 bootstrap
 tools/              helmsman-check, build-time line-limit checker
 tests/unit/         pure functions and modules
@@ -167,6 +167,27 @@ against one directory, which is what the tests use:
 ```sh
 ./build/src/helmsman --allow-non-pid1 --unit-dir=/tmp/tree --once
 ```
+
+## Reading a service's output
+
+`StandardOutput=pipe` sends a service's stdout and stderr into a bounded ring in
+the manager (32 KiB per service, oldest bytes dropped and counted), and
+`catlog` hands them back:
+
+```sh
+helmsmanctl catlog sshd            # the last 4096 bytes
+helmsmanctl catlog sshd 200        # the last 200
+```
+
+The bytes are written to stdout unchanged; the `N bytes, M dropped` summary goes
+to stderr, so `helmsmanctl catlog sshd > log` gives you exactly what the service
+wrote. Output stays readable after the service exits: the last thing a crashed
+service said is kept on purpose.
+
+`helmsmanctl reload` re-reads the unit directories without restarting anything:
+new files are added, deleted ones are unloaded, a quiet service picks up its
+edited definition, and a running one is only counted (`N active`) — restart it
+to apply the change.
 
 ## Checking unit files
 

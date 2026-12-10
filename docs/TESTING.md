@@ -64,7 +64,9 @@ helmsman 当前（M3 前三块完成）：
 | 容器判定 | 无 | `test-virt`（9 例，假根目录造出六个探测点的每一种组合：宿主文件、pid 1 的空 `container`、自有标记、`/proc/1/environ`、两个 dot 文件、pid namespace inode、chroot、initrd）|
 | 阶段机 | 无 | `test-stage`（7 例：顺序、precheck 跳过、容器跳过、exec/verify 失败与记录、续跑、`S5`/`S5.1` 整行比较）+ `integration/early-boot.sh`（失败不退出、失败不记成完成、重跑不重做 S0）|
 | 环境校验 | 无 | `test-load` 的 `environment-names`：空名、带空格的名、数字开头的名、空值合法、超出 64 条，与 `setenv` 同一套规则 |
-| 覆盖率门槛 | 无 | 85%，实测 87.1%（与 CI 同口径，行数见每次 CI 报告） |
+| 服务输出捕获（`catlog`） | 无（dinit 不捕获） | `test-ring`（4 例：初始化与越界参数、溢出丢弃计数、tail 只给最新的、反复回绕后仍按序）+ `test-catlog`（5 例，真子进程：stdout 与 stderr 都进环且字节不变、短缓冲只切旧的一侧、超 32 KiB 时丢弃计数上升且保留最新的、不存在/从未捕获/参数为空、进程退出后仍能读到"最后的话"）+ `integration/catlog.sh`（控制面：两行原样回读、`catlog unit 4` 取尾、空日志、不存在单元、非法字节数） |
+| 配置重读（`reload`） | 无 | `test-control` 的 `reload-and-catlog`（两个动词的解析、第二字段可有可无）+ `integration/reload.sh`（真管理器：新文件登记、编辑后的命令下次启动生效、运行中的只计数不改、删除即卸载、空转全零） |
+| 覆盖率门槛 | 无 | 85%，实测 87.0%（与 CI 同口径，行数见每次 CI 报告） |
 
 结论：proctests 这一项已经追平（`supervise.sh` 跑真进程）；只剩控制协议
 （cptests）落后，它随 M3 的控制面一起落地。
@@ -73,6 +75,8 @@ helmsman 当前（M3 前三块完成）：
 gcov 统计（execve 丢掉子进程的计数器），因此在报告里显式排除并注明；其余部分
 靠状态机 36 格矩阵、`hs_cmdline_split`、`hs_file_read`、supervisor 记账单测（含
 真实子进程的停止升级与重启循环）和九个真进程集成用例撑起来。
+
+`catlog` 这一轮顺带修掉的一个真 bug：子进程原来先 `dup2()` 到捕获管道、再走 `child_redirect()`，后者对 `HS_LOG_PIPE` 打开 `/dev/null` 覆盖了管道，于是"捕获"永远为空，而单元测试看不出来——只有真 fork 一个写 stdout 的子进程才会暴露。这个顺序现在由 `test-catlog` 的 `round-trip` 钉住。
 
 最近一轮补的是**拒绝路径**，不是数字：安装动词的超长路径、依赖表溢出、
 `hs_graph_*` 的 NULL 参数、CLI 的未知选项与列表上限、控制面对不存在单元的四个

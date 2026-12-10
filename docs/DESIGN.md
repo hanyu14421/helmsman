@@ -355,10 +355,13 @@ static inline bool is_failure(stopped_reason_t r) {
 
 ### 9.1.1 落地结论（M3 第一块）
 
-- **线路格式**：`HELMSMAN <版本>` 握手 → `OK <版本>`；命令 `<id> <verb> [arg]`（id 可省，省时为 0）；应答 `DONE <id> <payload>` / `FAILED <id> <reason>`。一行一条，payload 里没有换行，客户端按行读即可。
-- **本期全部同步**：命令回 `DONE` 时结果已确定。`ACCEPTED` 留给将来真正异步的命令（`catlog`、`subscribe`），现在不做，是因为没有异步工作却先发 `ACCEPTED` 是空头承诺。
+- **线路格式**：`HELMSMAN <版本>` 握手 → `OK <版本>`；命令 `<id> <verb> [arg [rest]]`（id 可省，省时为 0）；应答 `DONE <id> <payload>` / `FAILED <id> <reason>`，以及长应答用的 `DATA <id> <chunk>`。一行一条，payload 里没有换行，客户端按行读即可。
+- **本期全部同步**：命令回 `DONE` 时结果已确定。`catlog` 虽然分多行回，但仍是同步的（读环、发包、收尾都在一次应答里）；`ACCEPTED` 留给将来真正异步的命令（`subscribe`），现在不做，是因为没有异步工作却先发 `ACCEPTED` 是空头承诺。
 - **`<id>` 现在就存在**：客户端不必解析自己的 id 回来，格式已经定型，加异步时不用改协议。
-- **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `enable <unit>` / `disable <unit>` / `mask <unit>` / `unmask <unit>` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `reload` / `enable <unit>` / `disable <unit>` / `mask <unit>` / `unmask <unit>` / `catlog <unit> [bytes]` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **`DATA` 是长应答的分块**：`catlog` 的字节按 96 字节一块发出，每块一行 `DATA <id> <chunk>`，块内转义（`\\`、`\n`、`\r`、其余非可打印用一个 `\xNN`），最后仍以 `DONE <id> "<N> bytes, <M> dropped"` 收尾。转义让任意字节（包括二进制输出）都能塞进"一行一条"的格式，而不需要第二条线路、也不需要 base64。客户端看到 `DATA` 就说明这是一条流，收尾摘要打到 stderr，stdout 只留真正的日志字节。空日志也发一条空 `DATA`：客户端因此不必靠"有没有 `DATA`"猜命令类型。
+- **`reload` 只重读目录，不改运行中的服务**：扫 `--unit-dir`（以及 `/etc` + `/usr/lib` 的两层）→ 新文件登记（`N new`）、磁盘上已消失的静止单元卸载（`N removed`）、静止单元的配置整体替换（`N updated`，换配置不换服务对象，pid 与状态不受影响）、运行中的单元只计数（`N active`）并打一条 notice "restart them to apply changes"。解析失败的单元保留旧配置并计入 `N failed`——一次改坏的文件不该让一个正在跑的服务失去定义。活动单元不原地改配置：那是"热替换"，要处理部分成功、依赖重算、重启时机，不是一次文件重读该做的事。
+- **`Wants=` 链接的累积性（已知边界）**：`reload` 里的 `apply_wants_links()` 只加不减，`disable` 之后 reload 不会移除该 `Wants` 条目，要重启才彻底干净。给 `Wants` 标记来源（记住哪条链接来自哪个 `WantedBy=`）是修法，但那是下一轮的事。
 - **安装类动词（`enable` / `disable` / `mask` / `unmask`）只改磁盘**（§5.4）：`enable` 要先知道 `WantedBy=`，所以它要求单元已加载，没加载回 `no such unit (load it first)`；`disable` / `mask` / `unmask` 只认名字，允许 mask 一个"还没装上来"的单元名。`status` 的 payload 末尾带 `install=enabled|disabled|masked|unknown`，状态和磁盘对得上。
 - **第二字段是"行的余下部分"**：`signal` 与 `setenv` 需要两个字段，第二个字段从第一个字段之后一直取到行尾并去空白。这样 `setenv A=two words` 不需要任何引号方案，而 `signal` 校验该字段不含空白。缺字段、空字段、超长字段都是拒绝，不是猜测。
 - **信号只认表内的名字**：短名（`TERM`）、长名（`SIGTERM`）、小写与 1..64 的十进制都接受；`SEGV`/`BUS`/`FPE` 这类"事故型"信号不在表内，`0` 与 `64` 之外的值也不接受，所以打错一个字母得到的是拒绝，而不是把 0 号信号（存活探测）发给进程。
@@ -628,7 +631,7 @@ systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a cont
 | 结构化字段 | 每条记录带 `PRIORITY` / `UNIT` / `INVOCATION_ID` / `PID` / `UID` / `SYSLOG_IDENTIFIER` / `MESSAGE` |
 | 双时间戳 | 真实时间（给人看）与单调时间（算间隔，不受改时钟影响）都记 |
 | 限流 | `LogRateLimitIntervalSec=` / `LogRateLimitBurst=`（自有键）；超限记一条"已丢弃 N 条"，**不是静默丢** |
-| 按服务分流 | 每个服务的输出落到 `StandardOutput=` 指定位置，`helmsmanctl catlog <svc>` 回读 |
+| 按服务分流 | 每个服务的输出落到 `StandardOutput=` 指定位置；`StandardOutput=pipe` 时进管理器的有界环，`helmsmanctl catlog <svc>` 回读 |
 | 级别过滤 | 记录级别与 console 级别分开设，console 默认 `WARN` |
 | 转发 | 可选转发到 `/dev/log`（RFC3164 文本），让 syslog 生态能收 |
 | 标签关联 | `$JOURNAL_STREAM` / `$INVOCATION_ID` 让服务自己的输出与被管理的记录能对上 |
@@ -644,7 +647,7 @@ systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a cont
 2026-12-10T17:43:02.198001+08:00 [  3] foo.service[1234]: exited status 1
 ```
 
-**结构化字段不进日志文件，走控制协议。** `helmsmanctl catlog --json <svc>` 或订阅事件时拿到的是完整字段集合。
+**结构化字段不进日志文件，走控制协议。** 订阅事件（`subscribe`）拿到的是完整字段集合；`catlog` 只回原始字节，不解析、不改写——服务写的什么样，拿到的就是什么样。
 
 这是放弃二进制格式后唯一诚实的做法：文本文件没法按任意字段建索引，硬把字段塞进行里只会让 grep 变难、解析变脆。**给人看的写文件，给工具拿的走 IPC**——两边各自干净。
 
@@ -656,6 +659,8 @@ systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a cont
 - 状态行不带 `helmsman: ` 前缀（该前缀只用于主日志）
 - 日志输出格式**是对外接口**：一旦有人 grep 它，就冻结了。格式版本写进控制协议，新增字段只能追加
 - 默认不捕获服务输出（`StandardOutput=none`）；写了 `StandardOutput=file:` / `append:` 才落文件，默认权限 0600
+- 捕获缓冲区是**有界且允许丢**的：每个服务 32 KiB 环形缓冲，写超了的旧字节被丢弃并计数，`catlog` 的收尾摘要里报 `<N> dropped`。一个刷屏的服务最多浪费 32 KiB 内存，不会拖垮 PID 1；丢弃数是次数统计，不是"日志被静默吞了"
+- 服务退出时先读完管道再关闭，`catlog` 因此能读到"最后的话"——崩溃现场正是最需要它的时刻
 - 轮转：按大小上限 + 保留份数，自己实现，不依赖外部 `logrotate`（早期启动阶段它还不存在）
 
 ---
@@ -775,7 +780,7 @@ CI 里出现的选项就是全部选项，不多不少：
 | M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
 | | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
 | M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 systemd 键名对齐、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
-| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 四块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层；`load`/`unload` 与运行时依赖图重算；`enable`/`disable`/`mask`/`unmask` 与 `/etc` + `/usr/lib` 双目录加载）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、`--unit-dir=`、7 个协议用例 + `test-install` + `fuzz-ctl` + `integration/{control,units-dir,exec-stop}.sh`；待办：`catlog` / `subscribe` / `reload` 与异步应答 |
+| M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 四块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层；`load`/`unload` 与运行时依赖图重算；`enable`/`disable`/`mask`/`unmask` 与 `/etc` + `/usr/lib` 双目录加载）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、`--unit-dir=`、7 个协议用例 + `test-install` + `fuzz-ctl` + `integration/{control,units-dir,exec-stop}.sh`，`catlog`（`StandardOutput=pipe` + 32 KiB 有界环 + `DATA` 分块）与 `reload`（新增/更新/移除/活动四类计数）已落地，`test-ring` + `test-catlog` + `integration/{reload,catlog}.sh` 覆盖；待办：`subscribe` 与异步应答 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |
 | M5 | socket / timer / mount 单元 | 三类激活用例 |
 | M6 | 容器模式 + cgroup + capabilities | 容器判定链、`cgroup.kill` |
