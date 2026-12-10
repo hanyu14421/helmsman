@@ -29,6 +29,16 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
                   const struct hs_strvec *manager_env, pid_t *pid_out);
 
 /*
+ * Like hs_proc_spawn(), but a StandardOutput=pipe service has its output
+ * captured: `capture_fd` receives the read end (non-blocking, CLOEXEC-free by
+ * design -- the manager owns it). Other log targets leave *capture_fd at -1.
+ * Returns 0, or -errno when the fork, the pipe or the exec failed.
+ */
+int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
+                     const struct hs_strvec *manager_env, pid_t *pid_out,
+                     int *capture_fd);
+
+/*
  * Same contract for the unit's ExecStop= command. The environment, working
  * directory and StandardOutput= are the service's: a shutdown command runs in
  * the same world the service ran in. -EINVAL when the unit has no ExecStop=.

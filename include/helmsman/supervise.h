@@ -17,6 +17,7 @@
 #define HELMSMAN_SUPERVISE_H
 
 #include "helmsman/compat.h"
+#include "helmsman/ring.h"
 #include "helmsman/env.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
@@ -40,9 +41,15 @@ struct hs_service {
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
     struct hs_supervisor *sup;
+    /* StandardOutput=pipe: the read end of the service's output pipe, and the
+     * bytes kept from it (DESIGN 14.1, `catlog`). */
+    int out_fd;
+    struct hs_loop_source *out_src;
+    struct hs_ring out;
     bool start_pending; /* start requested while stopping */
     bool waiting_deps;  /* start is queued behind a dependency */
     bool dep_missing;   /* a Requires= named a unit that does not exist */
+    bool from_dirs;     /* loaded by a directory scan, not by `load <file>` */
 
     /* Resolved once by hs_supervisor_link_deps(); names never outlive a
      * config, so these are only valid after that call. */
@@ -65,6 +72,14 @@ void hs_service_destroy(struct hs_service *svc);
 /* Start or stop; returns 0, -EBUSY when the request was queued, or -errno. */
 int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc);
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc);
+
+/*
+ * The last `cap` bytes the service wrote to a StandardOutput=pipe output, in
+ * order. Returns the number copied, and sets *dropped to the bytes the ring
+ * had already discarded (0 when nothing was lost). Reading does not consume.
+ */
+size_t hs_supervisor_catlog(struct hs_supervisor *sup, const char *name,
+                            char *buf, size_t cap, uint64_t *dropped);
 
 /*
  * Resolve dependency names into service pointers. Call once, after every unit
@@ -111,6 +126,22 @@ struct hs_unit_dirs;
 int hs_supervisor_load_dirs(struct hs_supervisor *sup,
                             const struct hs_unit_dirs *dirs,
                             char *err, size_t cap);
+
+/*
+ * Re-read the unit directories against what is already loaded: new files are
+ * added, files that vanished are unloaded (when nothing is running on them),
+ * and a stopped unit whose file changed gets the new configuration. A unit
+ * that is active keeps the configuration its process was started from --
+ * changing it in place would make `status` describe a child that never
+ * existed -- and is counted as "active" in the summary, with a warning that a
+ * restart is what applies the change.
+ *
+ * `err` receives the one-line summary:
+ *     "2 new, 3 updated, 1 removed, 4 active, 0 failed"
+ */
+int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
+                              const struct hs_unit_dirs *dirs,
+                              char *err, size_t cap);
 
 /*
  * Remove a unit. Refused with -EBUSY when it is not quiescent or when another

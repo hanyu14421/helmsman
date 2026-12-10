@@ -79,6 +79,8 @@ void hs_service_destroy(struct hs_service *svc)
         hs_loop_timer_del(svc->restart_timer);
         svc->restart_timer = NULL;
     }
+    hs_capture_close(svc);
+    hs_ring_free(&svc->out);
     hs_service_config_free(&svc->cfg);
     free(svc);
 }
@@ -134,6 +136,7 @@ struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name
     hs_svc_runtime_init(&svc->rt);
     svc->pid = -1;
     svc->stop_pid = -1;
+    svc->out_fd = -1;
     svc->sup = sup;
     sup->services[sup->count++] = svc;
     return svc;
@@ -438,6 +441,9 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             st.exit_code = -1;
 
         svc->pid = -1;
+        /* The last words go into the ring before the pipe is closed, so a
+         * service that dies mid-sentence still shows what it said. */
+        hs_capture_close(svc);
         disarm_deadline(svc);
         ev = svc->rt.state == HS_SVC_STOPPING ? HS_EV_STOPPED : HS_EV_EXIT;
         if (hs_state_apply(&svc->rt, ev, &st) != 0)
@@ -480,14 +486,17 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
 
     {
         pid_t pid = -1;
+        int capture = -1;
 
-        rc = hs_proc_spawn(&svc->cfg, svc->name, &sup->env, &pid);
+        rc = hs_proc_spawn_fd(&svc->cfg, svc->name, &sup->env, &pid, &capture);
         if (rc != 0) {
             (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
             after_stop(svc);
             return rc;
         }
         svc->pid = pid;
+        if (capture >= 0 && hs_capture_attach(svc, capture) != 0)
+            hs_log(HS_LOG_WARN, "service %s: output is not captured", svc->name);
     }
     if (svc->cfg.type == HS_SVC_TYPE_SIMPLE)
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);

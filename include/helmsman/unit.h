@@ -61,6 +61,7 @@ enum hs_log_target {
     HS_LOG_CONSOLE,
     HS_LOG_FILE,       /* append:/path */
     HS_LOG_FILE_TRUNC, /* file:/path */
+    HS_LOG_PIPE,       /* the manager captures it, for `catlog` */
 };
 
 /* Growable string vector; every array field in a config is one of these. */

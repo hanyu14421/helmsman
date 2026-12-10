@@ -278,10 +278,14 @@ static int apply_scalar(struct hs_service_config *cfg,
         } else if (strncmp(value, "append:", 7) == 0) {
             target = HS_LOG_FILE;
             path = value + 7;
+        } else if (strcmp(value, "pipe") == 0) {
+            /* Captured by the manager, read back with `catlog`. */
+            target = HS_LOG_PIPE;
         } else {
             hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                         "unknown value",
-                        "expected one of: none, console, file:PATH, append:PATH");
+                        "expected one of: none, console, pipe, file:PATH, "
+                        "append:PATH");
             return -EINVAL;
         }
         if (path && (path[0] != '/' || path[1] == '\0')) {

@@ -88,6 +88,11 @@ static void child_redirect(const struct hs_service_config *cfg)
     case HS_LOG_NONE:
         child_redirect_to("/dev/null", O_WRONLY);
         return;
+    case HS_LOG_PIPE:
+        /* With a capture pipe the descriptors are already pointing at it; a
+         * stop command has none, and its output is not worth keeping. */
+        child_redirect_to("/dev/null", O_WRONLY);
+        return;
     case HS_LOG_FILE:
         child_redirect_to(cfg->log_file, O_WRONLY | O_CREAT | O_APPEND);
         return;
@@ -141,11 +146,13 @@ static void child_env(const struct hs_service_config *cfg,
 static int spawn_cmd(const struct hs_service_config *cfg,
                      const struct hs_cmdline *declared, const char *line,
                      const char *name, const struct hs_strvec *manager_env,
-                     pid_t *pid_out)
+                     pid_t *pid_out, int *capture_fd)
 {
     struct hs_cmdline local;
     const struct hs_cmdline *cmd;
     int err[2];
+    int out[2] = { -1, -1 };
+    bool want_pipe = capture_fd != NULL && cfg->log_type == HS_LOG_PIPE;
     pid_t pid;
     ssize_t got;
     int child_errno = 0;
@@ -173,12 +180,28 @@ static int spawn_cmd(const struct hs_service_config *cfg,
     (void)fcntl(err[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(err[1], F_SETFD, FD_CLOEXEC);
 
+    if (want_pipe) {
+        if (pipe(out) != 0) {
+            int err_save = errno;
+
+            (void)close(err[0]);
+            (void)close(err[1]);
+            if (cmd == &local)
+                free(local.buf);
+            return -err_save;
+        }
+    }
+
     pid = fork();
     if (pid < 0) {
         int err_save = errno;
 
         (void)close(err[0]);
         (void)close(err[1]);
+        if (want_pipe) {
+            (void)close(out[0]);
+            (void)close(out[1]);
+        }
         if (cmd == &local)
             free(local.buf);
         return -err_save;
@@ -193,7 +216,17 @@ static int spawn_cmd(const struct hs_service_config *cfg,
          */
         (void)close(err[0]);
         child_signals();
+        /* The pipe wins over StandardOutput=: child_redirect() is what would
+         * otherwise point stdout at /dev/null for HS_LOG_PIPE, so it runs
+         * first and the dup2 below replaces the result. */
         child_redirect(cfg);
+        if (want_pipe) {
+            (void)close(out[0]);
+            (void)dup2(out[1], STDOUT_FILENO);
+            (void)dup2(out[1], STDERR_FILENO);
+            if (out[1] > STDERR_FILENO)
+                (void)close(out[1]);
+        }
         if (cfg->working_directory && cfg->working_directory[0] != '\0' &&
             chdir(cfg->working_directory) != 0)
             child_fail(err[1], errno);
@@ -205,6 +238,8 @@ static int spawn_cmd(const struct hs_service_config *cfg,
     }
 
     (void)close(err[1]);
+    if (want_pipe)
+        (void)close(out[1]);
     if (cmd == &local)
         free(local.buf);
     do {
@@ -215,6 +250,8 @@ static int spawn_cmd(const struct hs_service_config *cfg,
     if (got == (ssize_t)sizeof(child_errno)) {
         int status = 0;
 
+        if (want_pipe)
+            (void)close(out[0]);
         (void)waitpid(pid, &status, 0);
         hs_log_errno(HS_LOG_ERR, child_errno, "service %s: exec failed: %s",
                      name ? name : "?", line);
@@ -223,13 +260,35 @@ static int spawn_cmd(const struct hs_service_config *cfg,
     if (got < 0) {
         int err_save = errno;
 
+        if (want_pipe)
+            (void)close(out[0]);
         (void)kill(pid, SIGKILL);
         (void)waitpid(pid, NULL, 0);
         return -err_save;
     }
 
     *pid_out = pid;
+    if (want_pipe) {
+        /* Non-blocking on the read side: the loop must never stall on a
+         * service that is quiet, and a full pipe is the writer's problem. */
+        int flags = fcntl(out[0], F_GETFL);
+
+        if (flags >= 0)
+            (void)fcntl(out[0], F_SETFL, flags | O_NONBLOCK);
+        *capture_fd = out[0];
+    }
     return 0;
+}
+
+int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
+                     const struct hs_strvec *manager_env, pid_t *pid_out,
+                     int *capture_fd)
+{
+    if (!cfg || !capture_fd)
+        return -EINVAL;
+    *capture_fd = -1;
+    return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
+                     pid_out, capture_fd);
 }
 
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
@@ -238,7 +297,7 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
     if (!cfg)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
-                     pid_out);
+                     pid_out, NULL);
 }
 
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
@@ -247,5 +306,5 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
     if (!cfg || !cfg->exec_stop)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd_stop, cfg->exec_stop, name, manager_env,
-                     pid_out);
+                     pid_out, NULL);
 }

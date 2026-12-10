@@ -12,6 +12,7 @@ core_sources = files(
   'service/deps.c',
   'service/loading.c',
   'service/mgenv.c',
+  'service/output.c',
   'service/proc.c',
   'service/state.c',
   'service/supervise.c',
@@ -25,6 +26,7 @@ core_sources = files(
   'unit/load.c',
   'util/env.c',
   'util/file.c',
+  'util/ring.c',
   'util/str.c',
   'util/strerror.c',
 )

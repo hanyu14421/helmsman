@@ -73,7 +73,7 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "TimeoutStopSec", HS_FIELD_DURATION, stop_timeout_ms, NULL,
       "How long SIGTERM may be ignored before SIGKILL. Default 10s."),
     F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
-      "none, console, file:PATH (truncate) or append:PATH."),
+      "none, console, pipe, file:PATH (truncate) or append:PATH."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
       "Start this service when the manager starts, whether or not anything "
       "wants it. Default yes. Our own key: systemd's boot is driven by "
