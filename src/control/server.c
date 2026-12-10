@@ -186,7 +186,7 @@ static void handle(struct hs_control *ctl, struct conn *c, const char *line,
     char err[96];
     char reply[HS_CTL_LINE_MAX];
     char payload[HS_CTL_LINE_MAX];
-    int n;
+    int n = 0;
     int rc;
 
     rc = hs_ctl_parse(line, len, &req, err, sizeof(err));

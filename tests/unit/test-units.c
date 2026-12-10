@@ -74,7 +74,11 @@ static void cleanup(void)
     char cmd[512];
 
     (void)snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
-    (void)system(cmd);
+    /* glibc marks system() warn_unused_result, and (void) is not enough to
+     * satisfy it. A failed cleanup is a leftover directory, not a test failure,
+     * so the return value is used as a note and never as an assertion. */
+    if (system(cmd) != 0)
+        (void)fprintf(stderr, "cleanup: %s did not run cleanly\n", cmd);
 }
 
 static void test_load_dirs(void)
