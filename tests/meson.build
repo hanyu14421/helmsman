@@ -13,6 +13,9 @@ test_sources = files(
   'unit/test-clock.c',
   'unit/test-log.c',
   'unit/test-strerror.c',
+  'unit/test-loop-stress.c',
+  'fuzz/fuzz-clock.c',
+  'fuzz/fuzz-log-fields.c',
 )
 
 line_limit_tests = custom_target('line-limit-tests',
@@ -22,6 +25,13 @@ line_limit_tests = custom_target('line-limit-tests',
 
 subdir('framework')
 subdir('unit')
+
+if get_option('fuzz')
+  if cc.get_id() != 'clang'
+    error('fuzzing requires clang (libFuzzer)')
+  endif
+  subdir('fuzz')
+endif
 
 integration_env = environment()
 integration_env.set('HELMSMAN_BIN', helmsman.full_path())
