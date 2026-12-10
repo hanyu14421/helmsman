@@ -32,9 +32,13 @@ jobs:
           - { distro: ubuntu, image: "ubuntu:24.04",              arch: aarch64, libc: glibc, runner: ubuntu-24.04-arm }
           - { distro: arch,   image: "archlinux:base-devel",      arch: x86_64,  libc: glibc, keyring: archlinux,    runner: ubuntu-24.04 }
           - { distro: arch,   image: "menci/archlinuxarm:base-devel", arch: aarch64, libc: glibc, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
-          # musl: Alpine is the real target for the static build
+          # musl, GCC and Clang: Alpine is the mainstream musl target
           - { distro: alpine, image: "alpine:edge",               arch: x86_64,  libc: musl, runner: ubuntu-24.04 }
           - { distro: alpine, image: "alpine:edge",               arch: aarch64, libc: musl, runner: ubuntu-24.04-arm }
+          # musl, Clang only: Chimera has no GCC at all, so this grid entry is
+          # the proof that the Clang-only path exists on musl.
+          - { distro: chimera, image: "chimeralinux/chimera:latest", arch: x86_64, libc: musl, runner: ubuntu-24.04 }
+          - { distro: chimera, image: "chimeralinux/chimera:latest", arch: aarch64, libc: musl, runner: ubuntu-24.04-arm }
 
     steps:
       - uses: actions/checkout@v7
@@ -99,6 +103,12 @@ jobs:
                   apk update
                   apk add build-base clang lld llvm meson ninja bash \
                     coreutils linux-headers pkgconf
+                  ;;
+                chimera)
+                  # Pure Clang toolchain on musl: there is no gcc package.
+                  apk update
+                  apk add base-devel llvm-clang llvm-clang-devel llvm-lld \
+                    llvm-runtimes-devel meson ninja bash pkgconf
                   ;;
                 arch)
                   sed -i "s/^#DisableSandbox/DisableSandbox/" /etc/pacman.conf
@@ -194,6 +204,11 @@ jobs:
                   run_config clang debug
                   run_config clang release
                   ;;
+                chimera)
+                  # clang only, by construction
+                  run_config clang debug
+                  run_config clang release
+                  ;;
                 arch)
                   run_config gcc debug
                   run_config gcc release
@@ -212,12 +227,22 @@ jobs:
           docker exec "$DISTRO_CONTAINER" sh -euc '
             bin="$(find bdir -type f -name helmsman -perm -u+x | head -1)"
             test -n "$bin"
-            if ldd "$bin" 2>&1 | grep -q "Not a valid dynamic program\|not a dynamic executable"; then
-              echo "static: $bin"
+            echo "checking $bin"
+            if command -v readelf >/dev/null 2>&1; then
+              if readelf -l "$bin" | grep -q "INTERP"; then
+                echo "expected a static binary, found a dynamic interpreter:" >&2
+                readelf -l "$bin" | grep -A1 INTERP >&2
+                exit 1
+              fi
+              echo "static: no PT_INTERP"
             else
-              echo "expected a static binary, got:" >&2
-              ldd "$bin" >&2
-              exit 1
+              if ldd "$bin" 2>&1 | grep -qE "Not a valid dynamic program|not a dynamic executable"; then
+                echo "static: ldd reports no dynamic program"
+              else
+                echo "expected a static binary, got:" >&2
+                ldd "$bin" >&2
+                exit 1
+              fi
             fi
           ' 2>&1 | tee evidence/static.log
 

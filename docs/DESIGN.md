@@ -587,12 +587,13 @@ CI 里出现的选项就是全部选项，不多不少：
 | `ci` / sanitizer | ASan、UBSan、LSan | 内存与未定义行为 |
 | `ci` / gcc-analyzer | `-fanalyzer` | 空指针、泄漏、双重释放的静态路径 |
 | `ci` / clang-analysis | `scan-build` + `clang-tidy` | 与 GCC 互补的一套检查 |
-| `distro-ci` | ubuntu、arch（glibc）；alpine（musl）× 2 架构 | 双 libc 不是口号，是另一台机器上真编过 |
+| `distro-ci` | ubuntu、arch（glibc）；alpine（musl，gcc+clang）；chimera（musl，clang only）× 2 架构 | 双 libc 不是口号，是另一台机器上真编过 |
 
 三处是本项目特有的，参考工作流里没有：
 
 - **不许有 TSan**：设计上零线程，线程检查器没有对象可查。加了反而会让人以为"以后也可以开线程"。
 - **运行时依赖只许 libc**：构建后 `ldd` 每个二进制，除 libc/ld/vdso 之外出现任何共享库即判失败。这条挡的是"顺手链个 libcap 再链个 libmount"的滑坡。
+- **chimera 单列一格**：它没有 gcc，整套构建只有 clang。这一格若绿，说明"Clang-only + musl"这条路独立成立，不是被 gcc 那条路掩护过去的。
 - **`unshare -Urm` 前置开关**：Ubuntu 24.04 默认禁非特权 user namespace，集成测试在 CI 里会全红。工作流显式放开 `apparmor_restrict_unprivileged_userns` 并先跑一次 `unshare -Urm true` 自检，避免把环境问题误判成代码问题。
 
 ---
