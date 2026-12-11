@@ -364,13 +364,15 @@ static void test_seed_failures(void)
     (void)close(fd);
     HS_EQ_I64(s7->exec(&b), 0);
 
-    /* Unwritable seed directory: the save reports it and leaves no .tmp. */
-    (void)snprintf(cmd, sizeof(cmd), "chmod 0500 %s/var/lib/helmsman", root);
+    /* Somewhere the tmp file cannot go (a directory sits on its name): the
+     * save reports it instead of half-writing, and this is root-proof --
+     * O_CREAT on a directory fails for root too. */
+    (void)snprintf(cmd, sizeof(cmd), "mkdir %s/var/lib/helmsman/random-seed.tmp",
+                   root);
     HS_REQUIRE(system(cmd) == 0);
     HS_CHECK(hs_boot_seed_save(root) < 0);
-    (void)snprintf(cmd, sizeof(cmd), "%s/var/lib/helmsman/random-seed.tmp", root);
-    HS_CHECK(access(cmd, F_OK) != 0);
-    (void)snprintf(cmd, sizeof(cmd), "chmod 0755 %s/var/lib/helmsman", root);
+    (void)snprintf(cmd, sizeof(cmd), "rmdir %s/var/lib/helmsman/random-seed.tmp",
+                   root);
     HS_REQUIRE(system(cmd) == 0);
 
     /* A seed directory that is actually a file: mkdir fails, save says so. */
