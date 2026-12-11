@@ -1,0 +1,136 @@
+/*
+ * The two clocks a service runs on.
+ *
+ * A service has exactly two budgets that can run out, and both end the same
+ * way: the supervisor stops waiting and does the thing itself. The start
+ * budget belongs to a oneshot that has not finished; the stop budget belongs
+ * to a process that has not left. They share one timer per service, because a
+ * service is never starting and stopping at the same time -- and sharing it is
+ * what makes "change your mind" free: entering the stop phase just re-arms the
+ * same handle with the other number.
+ *
+ * Kept out of supervise.c because both reactions are policies with numbers in
+ * them, and a policy that lives next to the state machine reads like part of
+ * it.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/clock.h"
+#include "helmsman/loop.h"
+#include "helmsman/log.h"
+#include "helmsman/service.h"
+
+#include <errno.h>
+#include <signal.h>
+
+#include "supervisor-internal.h"
+
+static void on_stop_deadline(struct hs_loop *loop, void *user);
+static void on_start_deadline(struct hs_loop *loop, void *user);
+
+static void arm(struct hs_service *svc, uint64_t delay_ms,
+                hs_loop_timer_handler handler)
+{
+    uint64_t deadline = hs_clock_monotonic_msec() + delay_ms;
+
+    if (svc->deadline) {
+        (void)hs_loop_timer_rearm(svc->deadline, deadline);
+        return;
+    }
+    if (hs_loop_timer_add(svc->sup->loop, deadline, handler, svc,
+                          &svc->deadline) != 0)
+        svc->deadline = NULL;
+}
+
+void hs_service_deadline_clear(struct hs_service *svc)
+{
+    if (!svc->deadline)
+        return;
+    hs_loop_timer_del(svc->deadline);
+    svc->deadline = NULL;
+}
+
+void hs_service_deadline_stop(struct hs_service *svc)
+{
+    arm(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+}
+
+void hs_service_deadline_kill_wait(struct hs_service *svc)
+{
+    arm(svc, HS_STOP_KILL_WAIT_MS, on_stop_deadline);
+}
+
+/* Only a oneshot is ever still STARTING when this can fire: a simple service
+ * is STARTED as soon as it is forked, so it has no start to time out. A
+ * oneshot that has not finished in the time its own unit allowed is a service
+ * that will never finish, and it is holding the boot. */
+void hs_service_deadline_start(struct hs_service *svc)
+{
+    if (svc->cfg.start_timeout_ms == 0)
+        return; /* 0 is "no deadline", not "immediately" */
+    arm(svc, svc->cfg.start_timeout_ms, on_start_deadline);
+}
+
+/* The start budget ran out. The record goes down before the kill: the state
+ * machine has to have an answer for the exit that is about to arrive, and
+ * "timed out" is the honest one. SIGKILL rather than SIGTERM because the
+ * budget that just expired was the one configured for it -- another grace
+ * period would be a second timeout nobody wrote down. */
+static void on_start_deadline(struct hs_loop *loop, void *user)
+{
+    struct hs_service *svc = user;
+
+    (void)loop;
+    hs_service_deadline_clear(svc);
+    if (svc->rt.state != HS_SVC_STARTING)
+        return;
+    hs_log(HS_LOG_WARN, "service %s: still starting after %llu ms, ending it",
+           svc->name, (unsigned long long)svc->cfg.start_timeout_ms);
+    (void)hs_state_apply(&svc->rt, HS_EV_START_TIMEOUT, NULL);
+    if (svc->pid > 0) {
+        /* Whatever the kill answers, the next exit of this pid is the one we
+         * just ordered: "already gone" arrives as a reap too. */
+        svc->start_timeout_reap = true;
+        if (kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
+                         svc->name);
+    }
+}
+
+static void on_stop_deadline(struct hs_loop *loop, void *user)
+{
+    struct hs_service *svc = user;
+
+    (void)loop;
+    /* Fired: the handle stays valid but unarmed; drop it so the next arm
+     * creates a fresh one. */
+    hs_service_deadline_clear(svc);
+    if (svc->rt.state != HS_SVC_STOPPING)
+        return;
+    if (svc->stop_pid > 0) {
+        /* ExecStop= is a shutdown step, not a hostage situation. Its budget is
+         * the same stop timeout; when it runs out the command dies, the
+         * service gets its SIGTERM anyway, and the stop proceeds. */
+        hs_log(HS_LOG_WARN,
+               "service %s: ExecStop still running after %llu ms, killing it",
+               svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
+        (void)kill(svc->stop_pid, SIGKILL);
+        if (svc->pid > 0 && kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
+                         svc->name);
+        hs_service_deadline_kill_wait(svc);
+        return;
+    }
+    if (!svc->rt.stop_escalated) {
+        hs_log(HS_LOG_WARN, "service %s: ignored SIGTERM for %llu ms, killing",
+               svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
+        if (svc->pid > 0)
+            (void)kill(svc->pid, SIGKILL);
+        (void)hs_state_apply(&svc->rt, HS_EV_STOP_TIMEOUT, NULL);
+        hs_service_deadline_kill_wait(svc);
+        return;
+    }
+    /* SIGKILL has been sent and the child still is not reaped. Something is
+     * very wrong with the kernel or with us; say so instead of hanging mute. */
+    hs_log(HS_LOG_ERR, "service %s: child %ld still present %u ms after SIGKILL",
+           svc->name, (long)svc->pid, HS_STOP_KILL_WAIT_MS);
+}

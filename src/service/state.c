@@ -72,6 +72,7 @@ static void enter_stopped(struct hs_svc_runtime *rt, enum hs_stop_reason reason,
     rt->state = HS_SVC_STOPPED;
     rt->reason = reason;
     rt->stop_escalated = false;
+    rt->stop_overdue = false;
     if (status)
         rt->last = *status;
     else {
@@ -89,6 +90,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
         case HS_EV_START:
             rt->state = HS_SVC_STARTING;
             rt->stop_escalated = false;
+            rt->stop_overdue = false;
             rt->last.exit_code = -1;
             rt->last.term_signal = 0;
             return 0;
@@ -163,8 +165,8 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
     case HS_SVC_STOPPING:
         switch (ev) {
         case HS_EV_STOPPED:
-            enter_stopped(rt, rt->stop_escalated ? HS_STOP_TIMEDOUT
-                                                 : HS_STOP_TERMREQUEST,
+            enter_stopped(rt, rt->stop_overdue ? HS_STOP_TIMEDOUT
+                                               : HS_STOP_TERMREQUEST,
                           status);
             return 0;
         case HS_EV_EXIT:
@@ -173,7 +175,11 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             enter_stopped(rt, reason_from_status(status), status);
             return 0;
         case HS_EV_STOP_TIMEOUT:
-            rt->stop_escalated = true; /* SIGKILL goes out; still stopping */
+            /* SIGKILL goes out and the stop is overdue: both facts are kept,
+             * because a kill ordered by hand (a forced shutdown) must not be
+             * recorded as a unit that timed out. */
+            rt->stop_escalated = true;
+            rt->stop_overdue = true;
             return 0;
         case HS_EV_STOP:
             return 0; /* already stopping */

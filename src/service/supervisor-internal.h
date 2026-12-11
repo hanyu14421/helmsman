@@ -14,6 +14,20 @@
  * caller can report the right reason. */
 #define HS_EDEPFAILED 2000
 
+/* How long SIGKILL gets to be noticed before the supervisor says it is not. */
+#define HS_STOP_KILL_WAIT_MS 5000u
+
+/*
+ * The two clocks a service runs on, in service/deadlines.c: the start budget
+ * while it is STARTING, and the escalation while it is STOPPING. Four calls
+ * instead of a handler argument, so the choice of clock and the choice of
+ * reaction cannot drift apart.
+ */
+void hs_service_deadline_start(struct hs_service *svc);
+void hs_service_deadline_stop(struct hs_service *svc);
+void hs_service_deadline_kill_wait(struct hs_service *svc);
+void hs_service_deadline_clear(struct hs_service *svc);
+
 struct hs_supervisor {
     struct hs_loop *loop;
     struct hs_service *services[HS_SUPERVISOR_MAX_SERVICES];

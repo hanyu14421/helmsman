@@ -58,6 +58,7 @@ struct hs_svc_runtime {
     enum hs_stop_reason reason;
     unsigned restarts;       /* consecutive restarts since last clean run */
     bool stop_escalated;     /* SIGKILL already sent for the current stop */
+    bool stop_overdue;       /* the stop deadline passed, not just a kill */
     struct hs_svc_status last;
 };
 

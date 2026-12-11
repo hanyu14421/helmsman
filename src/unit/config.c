@@ -23,6 +23,7 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->restart = HS_RESTART_NO;
     cfg->log_type = HS_LOG_NONE;
     cfg->restart_delay_ms = 200;
+    cfg->start_timeout_ms = 90000;
     cfg->stop_timeout_ms = 10000;
     cfg->restart_limit = -1;
     cfg->auto_start = true;

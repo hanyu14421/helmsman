@@ -104,6 +104,7 @@ struct hs_service_config {
     enum hs_restart_policy restart;
     enum hs_log_target log_type;
     uint64_t restart_delay_ms;
+    uint64_t start_timeout_ms;
     uint64_t stop_timeout_ms;
     long restart_limit;
     bool auto_start;

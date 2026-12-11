@@ -291,6 +291,106 @@ static void test_stop_escalates(void)
     fixture_close(&f);
 }
 
+/*
+ * A service that dies of its own accord while the stop is in flight is not a
+ * service that stopped. "Exit 3 on the way down" is the record that lets
+ * Restart=on-failure bring it back instead of filing it as a tidy stop.
+ */
+static void test_stop_records_crash(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "crashy");
+    HS_REQUIRE(svc != NULL);
+    /* Answers the SIGTERM the stop sends with an exit code of its own. Builtins
+     * only: a shell waiting on a child command defers its trap until that
+     * command returns, and the point here is the exit that arrives *because*
+     * of the stop, not one that was coming anyway. */
+    svc->cfg.exec_start = hs_strdup("/bin/sh -c \"trap 'exit 3' TERM; while :; do :; done\"");
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.stop_timeout_ms = 2000;
+    svc->cfg.restart = HS_RESTART_ON_FAILURE;
+    svc->cfg.restart_delay_ms = 0;
+    svc->cfg.restart_limit = 1;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_CHECK(svc->pid > 0);
+    /* Let the shell reach its trap before the stop arrives: the race being
+     * tested is the exit, not the shell's startup. */
+    {
+        struct timespec nap = { 0, 80 * 1000 * 1000 };
+
+        (void)nanosleep(&nap, NULL);
+    }
+    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+    for_msec(f.loop, 600);
+    /* The stop failed: nonzero exit, reason from the status, and on-failure
+     * put it back up. */
+    HS_EQ_I64(svc->rt.restarts, 1);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
+    HS_CHECK(svc->pid > 0);
+
+    hs_supervisor_shutdown_force(f.sup);
+    for_msec(f.loop, 300);
+    fixture_close(&f);
+}
+
+/*
+ * A oneshot that overruns the time its unit allowed is ended, not waited for
+ * forever, and the record says the deadline ended it.
+ */
+static void test_start_timeout(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "slow-setup");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.type = HS_SVC_TYPE_ONESHOT;
+    svc->cfg.exec_start = hs_strdup("/bin/sleep 5");
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.start_timeout_ms = 30;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_CHECK(svc->pid > 0);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STARTING);
+    for_msec(f.loop, 300);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(svc->rt.reason, HS_STOP_TIMEDOUT);
+    HS_EQ_I64(svc->rt.last.term_signal, SIGKILL);
+    HS_EQ_I64(svc->pid, -1);
+    HS_EQ_I64(svc->rt.restarts, 0);
+
+    fixture_close(&f);
+}
+
+/* A oneshot that finishes in time is not touched, and its deadline goes with
+ * it: a stale timer must not fire into the next start. */
+static void test_start_timeout_not_reached(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "quick-setup");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.type = HS_SVC_TYPE_ONESHOT;
+    svc->cfg.exec_start = hs_strdup("/bin/true");
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.start_timeout_ms = 300;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    for_msec(f.loop, 500);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(svc->rt.reason, HS_STOP_NORMAL);
+    HS_EQ_PTR(svc->deadline, NULL);
+
+    fixture_close(&f);
+}
+
 struct recorder {
     int calls;
     char unit[HS_SERVICE_NAME_MAX];
@@ -386,6 +486,9 @@ int main(int argc, char **argv)
         { "refusals", test_refusals },
         { "restart-cycle", test_restart_cycle },
         { "stop-escalates", test_stop_escalates },
+        { "stop-records-crash", test_stop_records_crash },
+        { "start-timeout", test_start_timeout },
+        { "start-timeout-not-reached", test_start_timeout_not_reached },
         { "events", test_events },
     };
 

@@ -91,6 +91,7 @@ helmsman 当前（M3 前三块完成）：
 | 控制协议 | `cptests` 起真 dinit 走 socket | `test-control`（9 例）+ `integration/control.sh`（真 socket、真进程：list/status/start/stop/signal/setenv/env/shutdown）|
 | 依赖调度 | `proctests` 里多服务依赖 | `test-deps`（17 例）+ `test-graph`（9 例）+ `dep-failure.sh`（真管理器，真崩溃）+ `boot.sh`（真多单元） |
 | 代际交界（重启/排队启动） | `Restart=` 与 `systemctl stop` 的相互作用 | `test-restart`（5 例：`STOPPING` 里的 `start` 返回 `-EBUSY`、不打断停止、停完起来；三条并发 `start` 只产生一个后继且 `start_pending` 归零（数单位启动时追加的行数，正好 2）；`start` 取消已武装的重启定时器并立即启动；`start_pending` 不被 `RestartSec=5000` 拖延；重启在途不传播给依赖方）。**`stop` 不触发 `Restart=`**（`HS_STOP_TERMREQUEST` → 不重启，systemd 的 `forbid_restart`），这条由 `start_cancels_armed_restart` 末尾的 `settled` 断言钉住 |
+| 停止期间的退出语义 / 启动预算 | systemd 的 `TimeoutStartSec=`、`forbid_restart` | `test-supervise` 新增三例：`stop-records-crash`（停止期间 `exit 3` 不是"停住了"——记录为 `exited-nonzero`，`Restart=on-failure` 因此把它拉起来，重启计数为 1；脚本只用 builtin 忙等，因为 shell 在等前台子命令时会把 trap 推迟到命令返回，那样测的就不是"因为停止才退出"）、`start-timeout`（`oneshot` 超 `TimeoutStartSec=30ms` 后被 `SIGKILL`，状态记 `timed-out`、`last.term_signal` 是 9、不触发重启）、`start-timeout-not-reached`（按时结束的 `oneshot` 不被碰，且定时器句柄归零——陈旧定时器不能打进下一次启动） |
 | 模糊测试 | 单文件骨架 | 独立工作流 + 种子语料 + 已抓到真 bug |
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |

@@ -476,6 +476,29 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 `ExecStop=` 继承服务的 `Environment=`、`WorkingDirectory=` 和 `StandardOutput=`：它跑在服务跑过的那个世界里，不是跑在管理器的默认世界里。
 
+### 10.0.1 停止期间的退出：算不算"停住了"
+
+状态机有两个"进程没了"的事件，选哪个就是这条记录的全部含义：`STOPPED` 说停止成功、原因就是这次请求；`EXIT` 说进程按自己的理由结束了，原因从退出状态推。只有三种退出算 `STOPPED`：
+
+1. 退出码 0；
+2. 被 `SIGTERM` 杀掉——那正是停止发的信号；
+3. `TimeoutStopSec=` 到点、我们发了 `SIGKILL` 之后被 `SIGKILL` 杀掉。
+
+其余一律 `EXIT`：非零退出、`SIGSEGV`、以及"不是我们发的" `SIGKILL`。这一条的价值全在 `Restart=on-failure` 上：把停止期间崩溃记成"干净停止"，失败就变成了一个不出声的退出。**故作安静不是礼貌，是丢信息。**
+
+与此相关，`SIGKILL` 有两种来路，记录里必须分开：
+
+- `stop_escalated`：这个 `SIGKILL` 是我们发的（超时升级，或强制关机直接动手）；
+- `stop_overdue`：这个 `SIGKILL` 是因为**它的预算用完了**才发的。
+
+只有 `stop_overdue` 记 `timed-out`。强制关机也发 `SIGKILL`，但它不是"超时"，记 `stop-requested`——否则每次正常下电都会在状态里留下一个超时单元，`systemctl` 式的 `status` 从此不可信。
+
+### 10.0.2 启动预算：`TimeoutStartSec=`
+
+`TimeoutStartSec=`（默认 90 秒，`0` 表示不设上限）只对 `oneshot` 有实际作用：`simple` 在 fork 之后立刻 `started`，`internal` 根本不起进程，两者都没有"还在启动"的窗口。`oneshot` 停在 `starting` 直到自己退出，所以它也是唯一会被启动预算抓住的形态。
+
+到点的动作是**先记账再动手**：`STARTING → STOPPED/timed-out`，然后 `SIGKILL`。顺序不能反——状态机必须对即将到来的那个退出预先有答案，否则 reap 只能按信号推原因，超时这件事就被抹掉了。选择 `SIGKILL` 而不是先 `SIGTERM` 再等：刚刚用完的就是这个服务自己的预算，再给一段宽限等于凭空发明第二个超时。reap 到这条退出时用 `start_timeout_reap` 跳过状态事件（状态已经有了答案），只把退出状态补进记录（日志因此能显示 `signal 9`），再走一次 `after_stop()` 让 `Restart=` 照常裁决。
+
 ### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 待做（`dbus` 预留，见 §9.2）

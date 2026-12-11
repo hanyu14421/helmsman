@@ -19,9 +19,41 @@
 #include <sys/signalfd.h>
 #include <sys/wait.h>
 
-#define HS_STOP_KILL_WAIT_MS 5000u
 
 static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user);
+
+/*
+ * Did this exit do what the stop asked for, or did something else happen while
+ * we were stopping?
+ *
+ * The state machine has two events for "the process is gone", and the choice
+ * between them is the whole meaning of the record. HS_EV_STOPPED says the stop
+ * succeeded and the reason is the request; HS_EV_EXIT says the process ended
+ * for a reason of its own, and the reason then comes from the status -- which
+ * is what makes Restart=on-failure restart a service that crashed on its way
+ * down instead of filing it as a tidy stop.
+ *
+ * Exit 0 is the stop. So is death by SIGTERM: that is the signal the stop
+ * sends, and being ended by it is doing what it asked. So is death by SIGKILL
+ * after we escalated, because we sent that one too -- and the state machine
+ * turns the escalation into timed-out on its own (rt.stop_escalated). Anything
+ * else -- a nonzero exit, a SIGSEGV, a SIGKILL from somewhere that is not us
+ * -- is an exit with its own reason, however convenient the timing.
+ */
+static enum hs_svc_event stop_event(const struct hs_service *svc, int status)
+{
+    if (svc->rt.state != HS_SVC_STOPPING)
+        return HS_EV_EXIT;
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        return HS_EV_STOPPED;
+    if (WIFSIGNALED(status)) {
+        if (WTERMSIG(status) == SIGTERM)
+            return HS_EV_STOPPED;
+        if (WTERMSIG(status) == SIGKILL && svc->rt.stop_escalated)
+            return HS_EV_STOPPED;
+    }
+    return HS_EV_EXIT;
+}
 
 void hs_supervisor_counts(struct hs_supervisor *sup,
                           struct hs_supervisor_counts *out)
@@ -165,27 +197,6 @@ struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name
     return svc;
 }
 
-static void arm_deadline(struct hs_service *svc, uint64_t delay_ms,
-                         hs_loop_timer_handler handler)
-{
-    uint64_t deadline = hs_clock_monotonic_msec() + delay_ms;
-
-    if (svc->deadline) {
-        (void)hs_loop_timer_rearm(svc->deadline, deadline);
-        return;
-    }
-    if (hs_loop_timer_add(svc->sup->loop, deadline, handler, svc,
-                          &svc->deadline) != 0)
-        svc->deadline = NULL;
-}
-
-static void disarm_deadline(struct hs_service *svc)
-{
-    if (!svc->deadline)
-        return;
-    hs_loop_timer_del(svc->deadline);
-    svc->deadline = NULL;
-}
 
 void hs_supervisor_disarm_restart(struct hs_service *svc)
 {
@@ -387,47 +398,6 @@ static void after_stop(struct hs_service *svc)
     hs_supervisor_maybe_quit(sup);
 }
 
-static void on_stop_deadline(struct hs_loop *loop, void *user)
-{
-    struct hs_service *svc = user;
-
-    (void)loop;
-    /* Fired: the handle stays valid but unarmed; drop it so the next arm
-     * creates a fresh one. */
-    if (svc->deadline) {
-        hs_loop_timer_del(svc->deadline);
-        svc->deadline = NULL;
-    }
-    if (svc->rt.state != HS_SVC_STOPPING)
-        return;
-    if (svc->stop_pid > 0) {
-        /* ExecStop= is a shutdown step, not a hostage situation. Its budget is
-         * the same stop timeout; when it runs out the command dies, the
-         * service gets its SIGTERM anyway, and the stop proceeds. */
-        hs_log(HS_LOG_WARN,
-               "service %s: ExecStop still running after %llu ms, killing it",
-               svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
-        (void)kill(svc->stop_pid, SIGKILL);
-        if (svc->pid > 0 && kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
-            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
-                         svc->name);
-        arm_deadline(svc, HS_STOP_KILL_WAIT_MS, on_stop_deadline);
-        return;
-    }
-    if (!svc->rt.stop_escalated) {
-        hs_log(HS_LOG_WARN, "service %s: ignored SIGTERM for %llu ms, killing",
-               svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
-        if (svc->pid > 0)
-            (void)kill(svc->pid, SIGKILL);
-        (void)hs_state_apply(&svc->rt, HS_EV_STOP_TIMEOUT, NULL);
-        arm_deadline(svc, HS_STOP_KILL_WAIT_MS, on_stop_deadline);
-        return;
-    }
-    /* SIGKILL has been sent and the child still is not reaped. Something is
-     * very wrong with the kernel or with us; say so instead of hanging mute. */
-    hs_log(HS_LOG_ERR, "service %s: child %ld still present %u ms after SIGKILL",
-           svc->name, (long)svc->pid, HS_STOP_KILL_WAIT_MS);
-}
 
 static struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid)
 {
@@ -476,7 +446,7 @@ static void on_stop_command_done(struct hs_service *svc, int status)
     if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
         hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
                      svc->name);
-    arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+    hs_service_deadline_stop(svc);
 }
 
 static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
@@ -526,8 +496,19 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
         /* The last words go into the ring before the pipe is closed, so a
          * service that dies mid-sentence still shows what it said. */
         hs_capture_close(svc);
-        disarm_deadline(svc);
-        ev = svc->rt.state == HS_SVC_STOPPING ? HS_EV_STOPPED : HS_EV_EXIT;
+        hs_service_deadline_clear(svc);
+        if (svc->start_timeout_reap && svc->rt.state == HS_SVC_STOPPED) {
+            /* The start deadline already recorded this as timed out and this
+             * exit is the kill it ordered: the state has an answer, and a
+             * second event would only overwrite it with the signal's. */
+            svc->start_timeout_reap = false;
+            /* The status is the kill the deadline ordered; keeping it makes
+             * the log say "signal 9" instead of leaving the cause blank. */
+            svc->rt.last = st;
+            after_stop(svc);
+            continue;
+        }
+        ev = stop_event(svc, status);
         if (hs_state_apply(&svc->rt, ev, &st) != 0)
             hs_log(HS_LOG_ERR, "service %s: %s in state %s", svc->name,
                    "unexpected exit event", hs_state_name(svc->rt.state));
@@ -582,12 +563,16 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     }
     if (svc->cfg.type == HS_SVC_TYPE_SIMPLE)
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
-    /* oneshot stays STARTING until it exits by itself */
+    /* oneshot stays STARTING until it exits by itself -- and that is the only
+     * state a start deadline can catch. */
+    if (svc->rt.state == HS_SVC_STARTING && svc->cfg.start_timeout_ms > 0)
+        hs_service_deadline_start(svc);
     hs_supervisor_report_state(svc);
     hs_deps_notify(sup);
     hs_supervisor_maybe_quit(sup);
     return 0;
 }
+
 
 /* The last step of a stop request: run ExecStop= first when the unit has one,
  * then ask the process to leave. */
@@ -598,7 +583,7 @@ static void begin_stop(struct hs_service *svc)
     if (svc->cfg.exec_stop &&
         hs_proc_spawn_stop(&svc->cfg, svc->name, &svc->sup->env, &sp) == 0) {
         svc->stop_pid = sp;
-        arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+        hs_service_deadline_stop(svc);
         return;
     }
     if (svc->cfg.exec_stop)
@@ -606,7 +591,7 @@ static void begin_stop(struct hs_service *svc)
                      svc->name);
     if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
         hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed", svc->name);
-    arm_deadline(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+    hs_service_deadline_stop(svc);
 }
 
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)

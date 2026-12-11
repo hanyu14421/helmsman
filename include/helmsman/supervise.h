@@ -49,6 +49,9 @@ struct hs_service {
     struct hs_loop_source *out_src;
     struct hs_ring out;
     bool start_pending; /* start requested while stopping */
+    /* A start deadline passed and the child was killed: the exit that follows
+     * is the one we caused, so the state machine does not need to see it. */
+    bool start_timeout_reap;
     bool waiting_deps;  /* start is queued behind a dependency */
     bool dep_missing;   /* a Requires= named a unit that does not exist */
     bool from_dirs;     /* loaded by a directory scan, not by `load <file>` */

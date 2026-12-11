@@ -66,6 +66,11 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
          * command too, and let its own reap path notice. */
         if (svc->stop_pid > 0)
             (void)kill(svc->stop_pid, SIGKILL);
+        /* The SIGKILL about to go out is ours: the record it produces is a
+         * stop, not a crash. Without this the reap sees a SIGKILL nobody
+         * admits to sending and files the unit as failed on the way down. */
+        if (svc->pid > 0 && svc->rt.state == HS_SVC_STOPPING)
+            svc->rt.stop_escalated = true;
         if (svc->pid > 0 && kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
             hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
                          svc->name);

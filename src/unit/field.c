@@ -70,6 +70,9 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "RestartLimit", HS_FIELD_INT, restart_limit, NULL,
       "Give up after this many consecutive restarts. -1 means never. "
       "Our own key: systemd's StartLimit* have different semantics."),
+    F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
+      "How long a oneshot may run before it is ended as timed out. "
+      "Default 90s."),
     F("Service", "TimeoutStopSec", HS_FIELD_DURATION, stop_timeout_ms, NULL,
       "How long SIGTERM may be ignored before SIGKILL. Default 10s."),
     F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,

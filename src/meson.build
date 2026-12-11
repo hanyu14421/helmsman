@@ -28,6 +28,7 @@ core_sources = files(
   'service/proc.c',
   'service/state.c',
   'service/stop-all.c',
+  'service/deadlines.c',
   'service/supervise.c',
   'service/units.c',
   'unit/cmdline.c',
