@@ -261,7 +261,7 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
      * subtree and counts the rest.
      *
      * What the boot chain left behind is not a hole in that: those processes
-     * were adopted into the scope at S5.4 (hs_leftover_adopt), so "the
+     * were adopted into the scope at S5.4 (hs_leftover_adopt_wave), so "the
      * subtree" already contains them. Without a scope there is only /proc,
      * which is the degraded answer and says so in the report.
      */

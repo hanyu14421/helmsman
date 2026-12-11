@@ -23,7 +23,20 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+
+/* syscall(2) is only declared with _DEFAULT_SOURCE, which this project does
+ * not take: same treatment as sync(2) in main.c. The wrapper for pidfd_open
+ * arrived in glibc 2.36 and never in musl, so the raw call is the portable
+ * spelling. */
+extern long syscall(long number, ...);
+
+/* How many times the process table is re-read while adopting. Each pass that
+ * finds somebody new is a fork that happened during the pass; a quiet boot
+ * needs two -- one to find, one to confirm there is nothing else -- and the
+ * bound is only there because a table is finite and a loop is not. */
+#define HS_ADOPT_ROUNDS 16
 
 /* Reads the state character out of /proc/<pid>/stat: "1234 (name) S ...".
  * The name can contain spaces and parentheses, so the state is whatever
@@ -120,6 +133,26 @@ enum hs_proc_kind hs_leftover_kind(pid_t pid)
 
 int hs_leftover_signal(pid_t pid, int sig)
 {
+    if (pid <= 0)
+        return -EINVAL;
+#if defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
+    {
+        int fd = (int)syscall(SYS_pidfd_open, pid, 0);
+
+        if (fd >= 0) {
+            int rc = (int)syscall(SYS_pidfd_send_signal, fd, sig, NULL, 0);
+            int err = errno;
+
+            (void)close(fd);
+            errno = err;
+            return rc == 0 ? 0 : -errno;
+        }
+        /* ENOSYS is "this kernel has no pidfd"; a dead pid gives ESRCH here
+         * and must not fall through to a kill by number. */
+        if (errno != ENOSYS)
+            return -errno;
+    }
+#endif
     if (kill(pid, sig) != 0)
         return -errno;
     return 0;
@@ -215,23 +248,26 @@ int hs_leftover_list_rest(pid_t **pids, size_t *n)
  * forked before it became us -- and nothing else, because nothing else has
  * started yet. A reparented orphan also lands here, which is exactly right:
  * nobody else is going to claim it either. */
-int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
+/* One snapshot of the process table: every process that could be moved, with
+ * its parent. Zombies and kernel threads are dropped here rather than later --
+ * they are not candidates, and a zombie cannot be the ancestor worth
+ * following. */
+struct table_row {
+    pid_t pid;
+    pid_t ppid;
+    bool ours;
+};
+
+static int read_table(const char *dir, struct table_row **out, size_t *count)
 {
-    struct child {
-        pid_t pid;
-        pid_t ppid;
-        bool ours;
-    };
-    struct child *v = NULL;
-    size_t count = 0;
+    struct table_row *v = NULL;
+    size_t n = 0;
     size_t cap = 0;
-    size_t i;
     pid_t self = getpid();
     DIR *d;
-    bool changed;
 
-    if (!dir || !pids || !n)
-        return -EINVAL;
+    *out = NULL;
+    *count = 0;
     d = opendir(dir);
     if (!d)
         return -errno;
@@ -261,14 +297,11 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
             continue;
         if (stat_fields(dir, (pid_t)pid, &state, &parent) < 0)
             continue;
-        /* A zombie is already gone for our purpose and will be reaped. A
-         * kernel thread is not a process we can move or signal; its parent is
-         * 2, so the walk below would never reach it anyway. */
         if (state == 'Z' || state == 'X')
             continue;
-        if (count == cap) {
+        if (n == cap) {
             size_t want = cap ? cap * 2 : 8;
-            struct child *grown = realloc(v, want * sizeof(*grown));
+            struct table_row *grown = realloc(v, want * sizeof(*grown));
 
             if (!grown) {
                 free(v);
@@ -278,69 +311,114 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
             v = grown;
             cap = want;
         }
-        v[count].pid = (pid_t)pid;
-        v[count].ppid = parent;
-        v[count].ours = false;
-        count++;
+        v[n].pid = (pid_t)pid;
+        v[n].ppid = parent;
+        v[n].ours = false;
+        n++;
     }
     (void)closedir(d);
-
-    /*
-     * The whole descent, not just the children.
-     *
-     * Moving a process into a cgroup does not move its existing children with
-     * it -- the kernel only guarantees inheritance for forks that happen
-     * afterwards. At S5.4 the boot chain is usually one level deep, but "the
-     * initramfs started a helper that started a worker" is a shape that
-     * exists, and taking only ppid == 1 would leave the worker outside the
-     * boundary this pass is building. So the filter is "has PID 1 as an
-     * ancestor", found by walking the table until it stops growing.
-     */
-    do {
-        changed = false;
-        for (i = 0; i < count; i++) {
-            size_t j;
-
-            if (v[i].ours || v[i].ppid == 1) {
-                changed |= !v[i].ours;
-                v[i].ours = true;
-                continue;
-            }
-            for (j = 0; j < count; j++) {
-                if (v[j].ours && v[j].pid == v[i].ppid) {
-                    v[i].ours = true;
-                    changed = true;
-                    break;
-                }
-            }
-        }
-    } while (changed);
-
-    {
-        pid_t *out = NULL;
-        size_t kept = 0;
-
-        for (i = 0; i < count; i++) {
-            if (!v[i].ours)
-                continue;
-            if (kept == 0) {
-                out = malloc(count * sizeof(*out));
-                if (!out) {
-                    free(v);
-                    return -ENOMEM;
-                }
-            }
-            out[kept++] = v[i].pid;
-        }
-        free(v);
-        if (kept > 1)
-            qsort(out, kept, sizeof(*out), cmp_pid);
-        *pids = out;
-        *n = kept;
-    }
+    *out = v;
+    *count = n;
     return 0;
 }
 
+static bool pid_in(const pid_t *set, size_t n, pid_t pid)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        if (set[i] == pid)
+            return true;
+    }
+    return false;
+}
+
+int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
+{
+    pid_t *acc = NULL;
+    size_t nacc = 0;
+    size_t capacc = 0;
+    unsigned round;
+
+    if (!dir || !pids || !n)
+        return -EINVAL;
+
+    /*
+     * The whole descent, not just the children, and read again until a pass
+     * adds nothing.
+     *
+     * Moving a process into a cgroup does not move its existing children with
+     * it -- the kernel only guarantees inheritance for forks that happen
+     * afterwards. So "has PID 1 as an ancestor" is the filter, and a snapshot
+     * alone is not enough: a helper can fork between the read and the write
+     * that follows it, and that child is in no table we have. Each pass reads
+     * the table afresh; the loop ends when a pass finds nobody new, which on a
+     * quiet boot is the second pass.
+     */
+    for (round = 0; round < HS_ADOPT_ROUNDS; round++) {
+        struct table_row *v = NULL;
+        size_t count = 0;
+        size_t i;
+        bool grew = false;
+        int rc = read_table(dir, &v, &count);
+
+        if (rc < 0) {
+            free(acc);
+            return rc;
+        }
+        for (;;) {
+            bool changed = false;
+
+            for (i = 0; i < count; i++) {
+                size_t j;
+
+                if (v[i].ours)
+                    continue;
+                if (v[i].ppid == 1) {
+                    v[i].ours = true;
+                    changed = true;
+                    continue;
+                }
+                for (j = 0; j < count; j++) {
+                    if (v[j].ours && v[j].pid == v[i].ppid) {
+                        v[i].ours = true;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!changed)
+                break;
+        }
+        for (i = 0; i < count; i++) {
+            if (!v[i].ours || pid_in(acc, nacc, v[i].pid))
+                continue;
+            if (nacc == capacc) {
+                size_t want = capacc ? capacc * 2 : 8;
+                pid_t *grown = realloc(acc, want * sizeof(*grown));
+
+                if (!grown) {
+                    free(v);
+                    free(acc);
+                    return -ENOMEM;
+                }
+                acc = grown;
+                capacc = want;
+            }
+            acc[nacc++] = v[i].pid;
+            grew = true;
+        }
+        free(v);
+        if (!grew)
+            break;
+    }
+
+    if (nacc > 1)
+        qsort(acc, nacc, sizeof(*acc), cmp_pid);
+    *pids = acc;
+    *n = nacc;
+    return 0;
+}
 /*
  * Ownership without a cgroup: the PID namespace.
  *
@@ -378,43 +456,111 @@ bool hs_leftover_self_ns(struct stat *ref)
     return stat("/proc/self/ns/pid", ref) == 0;
 }
 
-/* Adopt once, at S5.4. A process that refuses to move (a kernel thread, one
- * that died between the read and the write, one we may not touch) is not an
- * error: it simply is not in the scope, and the next boot will not have it
- * either. The count is the answer. */
-int hs_leftover_adopt(const struct hs_scope *scope, size_t *adopted)
+/*
+ * Adopt, at S5.4, until nothing new turns up.
+ *
+ * The scope holds a boundary, and the boot chain's processes predate it: they
+ * inherited the root cgroup, so they are outside until we put them inside.
+ * One pass of that is not enough. A process forked between the last scan and
+ * its parent's migration is in no snapshot we took, and the kernel does not
+ * move existing children with the parent, so it would stay outside for the
+ * life of the boot. Each round therefore re-reads the table, asks the scope
+ * what it already holds, and moves only what is missing; a round that moves
+ * nothing ends the loop.
+ *
+ * What a round cannot fix is reported instead of being swallowed: ESRCH means
+ * the process left on its own, anything else (EPERM, mostly) means it is still
+ * running outside the boundary we just claimed, which is exactly the thing the
+ * shutdown pass would otherwise have to guess about.
+ */
+int hs_leftover_adopt_wave(const struct hs_scope *scope, const char *dir,
+                           struct hs_adopt_report *out)
 {
-    pid_t *pids = NULL;
-    size_t n = 0;
-    size_t i;
-    size_t ok = 0;
-    int rc;
+    struct hs_adopt_report rep = { 0, 0, 0, 0, 0 };
+    pid_t *seen = NULL;
+    size_t nseen = 0;
+    size_t capseen = 0;
+    unsigned round;
+    int rc = 0;
 
-    if (!scope || !adopted)
+    if (!scope || !dir || !out)
         return -EINVAL;
-    *adopted = 0;
-    rc = hs_leftover_boot_children("/proc", &pids, &n);
-    if (rc < 0)
-        return rc;
-    /* Same namespace or it is not ours to move: in a container sharing the
-     * host's PID namespace, a ppid == 1 match can be somebody else's child. */
-    {
-        struct stat ref;
 
-        if (hs_leftover_self_ns(&ref))
-            hs_leftover_keep_owned("/proc", &ref, pids, &n);
-        else
-            n = 0;
+    for (round = 0; round < HS_ADOPT_ROUNDS; round++) {
+        pid_t *kids = NULL;
+        pid_t *inside = NULL;
+        size_t nk = 0;
+        size_t ni = 0;
+        size_t i;
+        size_t moved = 0;
+
+        rc = hs_leftover_boot_children(dir, &kids, &nk);
+        if (rc < 0) {
+            rep.failed++;
+            rep.err = rc;
+            rc = 0;
+            break;
+        }
+        /* Same namespace or it is not ours to move: in a container sharing the
+         * host's PID namespace, "has PID 1 as an ancestor" can describe
+         * somebody else's child. */
+        {
+            struct stat ref;
+
+            if (hs_leftover_self_ns(&ref))
+                hs_leftover_keep_owned(dir, &ref, kids, &nk);
+            else
+                nk = 0;
+        }
+        rc = hs_scope_pids(scope, &inside, &ni);
+        if (rc < 0) {
+            free(kids);
+            rep.failed++;
+            rep.err = rc;
+            rc = 0;
+            break;
+        }
+        for (i = 0; i < nk; i++) {
+            int moved_one;
+
+            if (pid_in(inside, ni, kids[i]) || pid_in(seen, nseen, kids[i]))
+                continue;
+            if (nseen == capseen) {
+                size_t want = capseen ? capseen * 2 : 8;
+                pid_t *grown = realloc(seen, want * sizeof(*grown));
+
+                if (!grown) {
+                    free(kids);
+                    free(inside);
+                    free(seen);
+                    return -ENOMEM;
+                }
+                seen = grown;
+                capseen = want;
+            }
+            seen[nseen++] = kids[i];
+            rep.found++;
+            moved_one = hs_scope_add(scope, kids[i]);
+            if (moved_one == 0) {
+                rep.moved++;
+                moved++;
+            } else if (moved_one == -ESRCH) {
+                rep.gone++;
+            } else {
+                rep.failed++;
+                if (rep.err == 0)
+                    rep.err = moved_one;
+            }
+        }
+        free(kids);
+        free(inside);
+        if (moved == 0)
+            break; /* nobody left to take: the boundary is as wide as it gets */
     }
-    for (i = 0; i < n; i++) {
-        if (hs_scope_add(scope, pids[i]) == 0)
-            ok++;
-    }
-    free(pids);
-    *adopted = ok;
-    return 0;
+    free(seen);
+    *out = rep;
+    return rc;
 }
-
 /* kill(pid, 0) answers "could I signal it", which a zombie also says yes to.
  * The kind is the part that knows the difference. */
 bool hs_leftover_alive_rest(pid_t pid)

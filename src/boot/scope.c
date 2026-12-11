@@ -361,12 +361,31 @@ static int s54_exec(struct hs_boot *b)
      * into the scope once, here; the shutdown pass can then answer "the
      * machine" with one list instead of two. */
     {
-        size_t adopted = 0;
+        struct hs_adopt_report took;
 
-        if (hs_leftover_adopt(&sc, &adopted) == 0 && adopted > 0)
-            hs_log(HS_LOG_INFO,
-                   "boot S5.4: adopted %zu process(es) left by the boot chain",
-                   adopted);
+        if (hs_leftover_adopt_wave(&sc, "/proc", &took) == 0) {
+            if (took.moved > 0)
+                hs_log(HS_LOG_INFO,
+                       "boot S5.4: adopted %zu process(es) left by the boot "
+                       "chain", took.moved);
+            /* Not the same line: a process we were not allowed to move is
+             * still outside the boundary, and the shutdown pass will count it
+             * as somebody else's. Saying so at boot is the only chance to
+             * notice that the scope is narrower than the machine. */
+            if (took.failed > 0) {
+                char why[64];
+
+                hs_log(HS_LOG_WARN,
+                       "boot S5.4: %zu process(es) could not be moved into the "
+                       "scope (%s); the shutdown pass will treat them as "
+                       "outside",
+                       took.failed, hs_strerror(-took.err, why, sizeof(why)));
+            }
+            if (took.gone > 0)
+                hs_log(HS_LOG_INFO,
+                       "boot S5.4: %zu process(es) left before they could be "
+                       "moved", took.gone);
+        }
     }
     return 0;
 }

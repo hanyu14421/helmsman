@@ -111,10 +111,16 @@ int hs_leftover_end_rest(unsigned grace_ms, unsigned wait_ms,
 
 /*
  * The processes that were already running when the scope was created, which
- * the scope therefore does not hold: children of PID 1 at S5.4 -- the
+ * the scope therefore does not hold: descendants of PID 1 at S5.4 -- the
  * initramfs's helpers, whatever /init forked before it became us. Read from
  * `dir` instead of /proc so the filter can be tested on a fixture; the caller
  * then writes each one into the scope (hs_scope_add) once, at boot.
+ *
+ * Reading is repeated until a pass adds nothing. A single snapshot cannot see
+ * a child forked between the read and the migration that follows it, and the
+ * kernel does not move existing children with their parent -- so the table is
+ * read again, and again, until the answer stops growing. The bound exists
+ * because a process table is finite but a loop is not.
  */
 int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n);
 
@@ -133,11 +139,35 @@ void hs_leftover_keep_owned(const char *dir, const struct stat *ref,
  * the expected answer. */
 bool hs_leftover_self_ns(struct stat *ref);
 
-/* The same, done for real: adopt into `scope`, and report how many the kernel
- * accepted. Called from S5.4 only; failure to move one process is not an error
- * for the boot, so the count is the answer and the return value only says
- * whether /proc could be read. */
-int hs_leftover_adopt(const struct hs_scope *scope, size_t *adopted);
+/* What one adoption pass came to. `found` counts distinct candidates, not
+ * attempts: a process that would not move is looked at once, however many
+ * rounds it takes to decide that nobody else is coming. `gone` is ESRCH -- it
+ * died between the read and the write -- and `failed` is everything else,
+ * which on a real machine is EPERM and is the only one worth a warning: those
+ * processes keep running outside the boundary the scope is supposed to be.
+ * `err` is the first of them, negated, so the caller can say why. */
+struct hs_adopt_report {
+    size_t found;
+    size_t moved;
+    size_t gone;
+    size_t failed;
+    int err;
+};
+
+/*
+ * The same, done for real: adopt into `scope` until nothing new turns up, and
+ * report what happened to each candidate. Called from S5.4 only; failure to
+ * move one process is not an error for the boot, so the counts are the answer
+ * and the return value says only whether the process table could be read.
+ *
+ * One pass is not enough even after the read above: a process forked between
+ * the last scan and its parent's migration is not in any snapshot we took and
+ * stays outside the scope forever. So the pass repeats -- scan, compare
+ * against what the scope already holds, move what is missing -- and stops when
+ * a round moves nothing.
+ */
+int hs_leftover_adopt_wave(const struct hs_scope *scope, const char *dir,
+                           struct hs_adopt_report *out);
 
 /*
  * What the pass makes of one pid. Separated out because it is the part with
@@ -153,7 +183,14 @@ enum hs_proc_kind {
 
 enum hs_proc_kind hs_leftover_kind(pid_t pid);
 
-/* kill(2) with errno turned into a return value. 0 or -errno. */
+/* Signal one process, errno turned into a return value. 0 or -errno.
+ *
+ * By pidfd where the kernel has one: a pid is a number the kernel reuses, so
+ * between the read that chose this process and the kill that ends it the
+ * number can name somebody else. pidfd_open() names the process; the signal
+ * goes through the handle, and a pid that died before the open is ESRCH
+ * instead of a stranger's signal. Kernels before 5.3 have no pidfd_open, and
+ * there kill(2) is the old answer with the old window. */
 int hs_leftover_signal(pid_t pid, int sig);
 
 /*
