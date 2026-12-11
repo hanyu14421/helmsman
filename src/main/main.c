@@ -8,6 +8,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
 #include "helmsman/control.h"
+#include "helmsman/final.h"
 #include "helmsman/leftover.h"
 #include "helmsman/file.h"
 #include "helmsman/install.h"
@@ -28,6 +29,8 @@
 #include <unistd.h>
 
 #include <sys/signalfd.h>
+
+#include "internal.h"
 
 #define HS_UNIT_ARGS_MAX 32
 #define HS_UNIT_DIR_ARGS_MAX 4
@@ -55,6 +58,12 @@ struct runtime {
      * paths: those are a development fixture, not a directory to rescan. */
     struct hs_unit_dirs reload;
     bool reload_set;
+    /* What the machine should end up as. Set by `poweroff`/`reboot`/`halt`,
+     * by the immediate signal verbs, and by ctrl-alt-del; NONE while the
+     * manager is only running. */
+    enum hs_final_action final;
+    /* The verbiage of the request, for one log line: who asked. */
+    const char *final_by;
 };
 
 static void usage(FILE *out)
@@ -170,6 +179,33 @@ static int parse_args(int argc, char **argv, struct options *opts)
     return HS_PARSE_CONTINUE;
 }
 
+/* Shutdown, however it was asked for: the services first, then the loop quits
+ * on its own when the last child is reaped. `force` skips the goodbyes. */
+static void begin_shutdown(struct runtime *rt, enum hs_final_action action,
+                           const char *by, bool force)
+{
+    if (action != HS_FINAL_NONE) {
+        rt->final = action;
+        rt->final_by = by;
+    }
+    if (!rt->sup) {
+        hs_loop_quit(rt->loop);
+        return;
+    }
+    hs_supervisor_set_quit_when_idle(rt->sup, true);
+    if (force) {
+        hs_log(HS_LOG_NOTICE, "shutdown requested by %s: killing what is left",
+               by);
+        hs_supervisor_shutdown_force(rt->sup);
+    } else {
+        hs_supervisor_shutdown(rt->sup);
+    }
+}
+
+/* Which realtime numbers mean what lives in final.c, next to the verbs and
+ * with a unit test of its own: the numbering is a fact about systemd, not
+ * about this program's startup. */
+
 static void on_signal(struct hs_loop *loop, int fd, uint32_t events, void *user)
 {
     struct runtime *rt = user;
@@ -187,11 +223,19 @@ static void on_signal(struct hs_loop *loop, int fd, uint32_t events, void *user)
 
     switch ((int)info.ssi_signo) {
     case SIGTERM:
+        /* systemd reexecutes itself here (a sysvinit leftover). We cannot:
+         * the services are our children and the supervisor's memory of them
+         * would not survive exec, so a reexec would orphan every one of them.
+         * A clean shutdown with the default verb is the honest substitute. */
         hs_log(HS_LOG_NOTICE, "received SIGTERM, shutting down");
-        break;
+        begin_shutdown(rt, HS_FINAL_NONE, "SIGTERM", false);
+        return;
     case SIGINT:
-        hs_log(HS_LOG_NOTICE, "received SIGINT, shutting down");
-        break;
+        /* The kernel sends this on ctrl-alt-del, and ctrl-alt-del means
+         * reboot unless the machine says otherwise. */
+        hs_log(HS_LOG_NOTICE, "received SIGINT (ctrl-alt-del), rebooting");
+        begin_shutdown(rt, HS_FINAL_REBOOT, "ctrl-alt-del", false);
+        return;
     case SIGHUP: {
         /*
          * SIGHUP is the same reload the control verb does, reachable from a
@@ -212,18 +256,26 @@ static void on_signal(struct hs_loop *loop, int fd, uint32_t events, void *user)
         hs_log(HS_LOG_NOTICE, "received SIGHUP, reloaded: %s", summary);
         return;
     }
-    default:
+    default: {
+        enum hs_final_action action = HS_FINAL_NONE;
+        bool force = false;
+
+        if (hs_final_from_signal((int)info.ssi_signo, &action, &force)) {
+            hs_log(HS_LOG_NOTICE, "received signal %d: %s%s",
+                   (int)info.ssi_signo, hs_final_verb(action),
+                   force ? ", immediately" : "");
+            begin_shutdown(rt, action, "signal", force);
+            return;
+        }
         hs_log(HS_LOG_NOTICE, "received signal %d", (int)info.ssi_signo);
         break;
     }
-    if (rt->sup) {
-        /* Let the children go down first; the loop quits when the last one is
-         * reaped. Quitting now would orphan them mid-shutdown. */
-        hs_supervisor_set_quit_when_idle(rt->sup, true);
-        hs_supervisor_shutdown(rt->sup);
-        return;
     }
-    hs_loop_quit(loop);
+    /* Anything else that reaches here is a plain "shut down": stop the
+     * services and let the loop quit when the last child is reaped. Quitting
+     * now would orphan them mid-shutdown. */
+    begin_shutdown(rt, HS_FINAL_NONE, "signal", false);
+    (void)loop;
 }
 
 static int install_signal_source(struct runtime *rt)
@@ -236,6 +288,15 @@ static int install_signal_source(struct runtime *rt)
     (void)sigaddset(&mask, SIGTERM);
     (void)sigaddset(&mask, SIGINT);
     (void)sigaddset(&mask, SIGHUP);
+    /* The verbs with no control socket: ctrl-alt-del is SIGINT, and the
+     * realtime numbers are systemd's, so a tool that knows how to end a
+     * systemd machine can end this one. */
+    (void)sigaddset(&mask, SIGRTMIN + HS_RT_OFFSET_HALT);
+    (void)sigaddset(&mask, SIGRTMIN + HS_RT_OFFSET_POWEROFF);
+    (void)sigaddset(&mask, SIGRTMIN + HS_RT_OFFSET_REBOOT);
+    (void)sigaddset(&mask, SIGRTMIN + HS_RT_OFFSET_NOW_HALT);
+    (void)sigaddset(&mask, SIGRTMIN + HS_RT_OFFSET_NOW_POWEROFF);
+    (void)sigaddset(&mask, SIGRTMIN + HS_RT_OFFSET_NOW_REBOOT);
 
     /* Block first, then read through signalfd: no handler, no async-signal
      * unsafe code, nothing that can run between two loop iterations. */
@@ -351,100 +412,6 @@ static int run_units(struct runtime *rt, bool once, bool serve_control)
     return worst;
 }
 
-/*
- * The last thing a bare-metal PID 1 does before its event loop ends: save the
- * seed, flush, let go of every mount, and put / back to read-only. In a
- * container or a development run this is all skipped -- unmounting the host's
- * tree is not "shutting down", it is damaging the machine we are a guest on.
- *
- * Failures are warnings, one line each. A machine that cannot unmount /var
- * still has to stop; refusing to exit because a mount is busy would be the
- * same bug the mount was warning about, only louder.
- */
-/* sync(2) is XSI, not POSIX, so it is not declared under the feature level
- * this project builds with. The symbol is in libc on every target we build
- * for, and it is the only call that means "everything, now". */
-extern void sync(void);
-
-static void late_shutdown(void)
-{
-    struct hs_shutdown_report rep = { 0, 0, 0, HS_MOUNT_LEFT_UNKNOWN };
-    int rc;
-
-    hs_log(HS_LOG_NOTICE, "shutdown: stopping the machine");
-
-    /*
-     * The services are down, so anything still running is a leftover: a
-     * daemonised child, a grandchild that outlived its parent, something that
-     * never read its unit. They are not known to the supervisor and they are
-     * the ones that hold a mount open, so they go before the mount table does.
-     * Three seconds to leave on SIGTERM, then SIGKILL -- a machine that will
-     * not go down because one process refuses is the worse failure.
-     */
-    {
-        struct hs_leftover_report left;
-
-        rc = hs_leftover_end_rest(3000, 2000, &left);
-        if (rc < 0)
-            hs_log(HS_LOG_WARN, "shutdown: could not look for leftovers (%s)",
-                   strerror(-rc));
-        else if (left.found == 0)
-            hs_log(HS_LOG_INFO, "shutdown: nothing left running");
-        else if (left.refused > 0)
-            /* EPERM counted as still running, so the count below is honest
-             * about a process this machine cannot reach. */
-            hs_log(HS_LOG_WARN,
-                   "shutdown: %zu could not be signalled, %zu still running",
-                   left.refused, left.survived);
-        else if (left.survived > 0)
-            hs_log(HS_LOG_WARN, "shutdown: %zu survived SIGKILL", left.survived);
-        else
-            hs_log(HS_LOG_INFO,
-                   "shutdown: ended %zu leftover process(es), %zu needed "
-                   "SIGKILL", left.found, left.killed);
-    }
-
-    rc = hs_boot_seed_save("");
-    if (rc < 0)
-        hs_log(HS_LOG_WARN, "shutdown: no seed saved (%s); the next boot "
-                            "starts from less entropy", strerror(-rc));
-    else
-        hs_log(HS_LOG_INFO, "shutdown: seed saved for the next boot");
-
-    /* Everything the services wrote should reach the disk before the mounts
-     * that carry it start going away. */
-    sync();
-
-    rc = hs_shutdown_unmount_all(&rep);
-    if (rc < 0)
-        hs_log(HS_LOG_WARN, "shutdown: unmounting stopped early (%s)",
-               strerror(-rc));
-
-    /* "We tried and it failed" is not "it is still mounted", and only the
-     * second number can be checked. `rep.left` is that check -- mountinfo was
-     * read back after the pass, while it could still be read -- so a mount
-     * that quietly survived cannot hide behind a count of attempts. */
-    if (rep.left == HS_MOUNT_LEFT_UNKNOWN)
-        hs_log(HS_LOG_WARN, "shutdown: %zu unmounted, %zu detached late, "
-                            "mounts left unknown", rep.unmounted, rep.retried);
-    else
-        hs_log(rep.left == 0 ? HS_LOG_INFO : HS_LOG_WARN,
-               "shutdown: %zu mounted left, %zu unmounted, %zu detached late",
-               rep.left, rep.unmounted, rep.retried);
-
-    /* Unconditionally, not only when every mount came down: a read-only root
-     * is worth more than an empty mount table. If unmounting stopped early,
-     * this is the last thing standing between a halted machine and a dirty
-     * filesystem, and skipping it leaves / writable for the whole halt. */
-    sync();
-    rc = hs_shutdown_root_read_only();
-    if (rc < 0)
-        hs_log(HS_LOG_WARN, "shutdown: / stays writable (%s)", strerror(-rc));
-    else
-        hs_log(HS_LOG_INFO, "shutdown: / is read-only again");
-    sync();
-}
-
 int main(int argc, char **argv)
 {
     struct options opts = {
@@ -454,6 +421,7 @@ int main(int argc, char **argv)
     struct runtime rt;
     char buf[64];
     bool bare_metal = false;
+    bool in_container = false;
     /* The early boot finishes before `rt` exists; its verdict has to survive
      * long enough to be handed to the control plane, which is the only thing
      * that asks for it. */
@@ -499,6 +467,7 @@ int main(int argc, char **argv)
 
         hs_virt_detect(&probe, &virt);
         bare_metal = hs_virt_is_bare_metal_manager(&virt);
+        in_container = virt.kind != HS_VIRT_NONE;
         hs_log(HS_LOG_INFO, "environment: %s%s%s", hs_virt_name(virt.kind),
                virt.in_chroot ? ", in a chroot" : "",
                virt.in_initrd ? ", in an initrd" : "");
@@ -610,6 +579,7 @@ int main(int argc, char **argv)
                                          opts.unit_dir_args[0]);
             hs_control_set_boot_state(rt.ctl, boot_ran,
                                       boot_failure[0] ? boot_failure : NULL);
+            hs_control_set_final_target(rt.ctl, &rt.final);
             hs_log(HS_LOG_NOTICE, "control socket listening on %s",
                    opts.control_path);
         }
@@ -645,7 +615,31 @@ int main(int argc, char **argv)
         }
     }
     if (bare_metal)
-        late_shutdown();
+        hs_main_late_shutdown();
+
+    /*
+     * The end of a PID 1 is a syscall, not a return. Returning would leave the
+     * kernel with no init and a read-only tree, which the kernel answers with
+     * a panic and no chance to say why. If nobody asked for a particular power
+     * state, the default is the one systemd's `exit` verb falls back to on a
+     * real machine: power off.
+     */
+    if (getpid() == 1) {
+        enum hs_final_action action = rt.final;
+
+        if (action == HS_FINAL_NONE) {
+            hs_log(HS_LOG_NOTICE,
+                   "shutdown: nothing asked for a power state (%s); "
+                   "powering off", rt.final_by ? rt.final_by : "no request");
+            action = HS_FINAL_POWEROFF;
+        }
+        hs_final_run_rest(action, in_container);
+        /* Reached only when a container was not allowed to reboot: exiting is
+         * what ends a container, and that is a clean stop, not a failure. */
+    } else if (rt.final != HS_FINAL_NONE) {
+        hs_log(HS_LOG_NOTICE, "shutdown: would %s (not pid 1)",
+               hs_final_infinitive(rt.final));
+    }
 
     hs_control_close(rt.ctl);
     if (rt.sup)

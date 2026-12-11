@@ -77,6 +77,18 @@ ignore_term_helper = executable('ignore-term',
   line_limit_tests,
   include_directories: [inc, tests_inc])
 
+rt_signal_helper = executable('rt-signal',
+  'helpers/rt-signal.c',
+  line_limit_tests,
+  include_directories: [inc, tests_inc])
+
+test('power',
+  find_program('integration/power.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path(),
+         rt_signal_helper.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('supervise',
   find_program('integration/supervise.sh'),
   args: [helmsman.full_path(), ignore_term_helper.full_path()],

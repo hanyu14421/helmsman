@@ -295,9 +295,10 @@ boot() {
     # file.locking=off: on a network or FUSE filesystem QEMU's write lock fails
     # with "Failed to get write lock" before the guest runs a single
     # instruction. -nic none: no network, and no option ROM files to find.
-    # panic=1: when helmsman exits, PID 1 is gone and the kernel panics; with a
-    # panic timeout it reboots, and -no-reboot turns that into an immediate
-    # exit instead of a machine that sits halted until the timeout below.
+    # panic=1: the guest is expected to power itself off (reboot(2), ACPI S5),
+    # which ends QEMU on its own. panic=1 with -no-reboot is the safety net: if
+    # helmsman ever returns from main instead, PID 1 is gone, the kernel panics
+    # and exits at once rather than sitting there until the timeout below.
     timeout 180 "$qemu" -m 256 $fw -nic none \
         -kernel "$work/kernel/vmlinuz" -initrd "$work/initramfs.cpio.gz" \
         -append "console=ttyS0 root=$rootdev rw rdinit=/init panic=1" \
@@ -355,6 +356,14 @@ assert_clean_boot() {
     fi
     grep -q "shutdown: / is read-only again" "$log" ||
         fail "the root was not put back to read-only"
+    # The last act of a PID 1 is a syscall, not a return: an init that returns
+    # from main leaves the kernel with no init and a read-only tree. This is
+    # the kernel acknowledging the poweroff, so it is evidence about the
+    # machine and not about our own log line.
+    grep -q "shutdown: Powering off." "$log" ||
+        fail "the manager did not ask for a poweroff"
+    grep -q "reboot: Power down" "$log" ||
+        fail "the kernel did not power the machine down"
     # /dev is busy at this point (this very process has it open), so it is the
     # one mount that needs the lazy pass. If that ever stops being true, the
     # comment goes, not the assertion.

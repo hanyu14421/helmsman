@@ -20,6 +20,7 @@ unit_tests = {
   'sys': {'src': files('test-sys.c')},
   'shutdown': {'src': files('test-shutdown.c')},
   'leftover': {'src': files('test-leftover.c')},
+  'final': {'src': files('test-final.c')},
   'ids': {'src': files('test-ids.c')},
   'fstab': {'src': files('test-fstab.c')},
   'bootutil': {'src': files('test-bootutil.c')},
