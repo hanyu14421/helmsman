@@ -367,7 +367,7 @@ extern void sync(void);
 
 static void late_shutdown(void)
 {
-    struct hs_shutdown_report rep = { 0, 0, 0 };
+    struct hs_shutdown_report rep = { 0, 0, 0, HS_MOUNT_LEFT_UNKNOWN };
     int rc;
 
     hs_log(HS_LOG_NOTICE, "shutdown: stopping the machine");
@@ -383,19 +383,32 @@ static void late_shutdown(void)
     sync();
 
     rc = hs_shutdown_unmount_all(&rep);
-    hs_log(rc == 0 ? HS_LOG_INFO : HS_LOG_WARN,
-           "shutdown: %zu mounted left, %zu unmounted, %zu detached late",
-           rep.failed, rep.unmounted, rep.retried);
+    if (rc < 0)
+        hs_log(HS_LOG_WARN, "shutdown: unmounting stopped early (%s)",
+               strerror(-rc));
 
-    if (rc == 0) {
-        sync();
-        rc = hs_shutdown_root_read_only();
-        if (rc < 0)
-            hs_log(HS_LOG_WARN, "shutdown: / stays writable (%s)",
-                   strerror(-rc));
-        else
-            hs_log(HS_LOG_INFO, "shutdown: / is read-only again");
-    }
+    /* "We tried and it failed" is not "it is still mounted", and only the
+     * second number can be checked. `rep.left` is that check -- mountinfo was
+     * read back after the pass, while it could still be read -- so a mount
+     * that quietly survived cannot hide behind a count of attempts. */
+    if (rep.left == HS_MOUNT_LEFT_UNKNOWN)
+        hs_log(HS_LOG_WARN, "shutdown: %zu unmounted, %zu detached late, "
+                            "mounts left unknown", rep.unmounted, rep.retried);
+    else
+        hs_log(rep.left == 0 ? HS_LOG_INFO : HS_LOG_WARN,
+               "shutdown: %zu mounted left, %zu unmounted, %zu detached late",
+               rep.left, rep.unmounted, rep.retried);
+
+    /* Unconditionally, not only when every mount came down: a read-only root
+     * is worth more than an empty mount table. If unmounting stopped early,
+     * this is the last thing standing between a halted machine and a dirty
+     * filesystem, and skipping it leaves / writable for the whole halt. */
+    sync();
+    rc = hs_shutdown_root_read_only();
+    if (rc < 0)
+        hs_log(HS_LOG_WARN, "shutdown: / stays writable (%s)", strerror(-rc));
+    else
+        hs_log(HS_LOG_INFO, "shutdown: / is read-only again");
     sync();
 }
 

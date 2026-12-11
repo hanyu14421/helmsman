@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "boot/internal.h"
+#include "core/alloc.h"
 
 /* mountinfo escapes are exactly these four; anything else after a backslash is
  * literal (and must not happen in practice). */
@@ -68,29 +69,69 @@ static size_t depth_of(const char *path)
     return n;
 }
 
-static int add_entry(struct hs_mount_list *out, const char *path)
+/*
+ * Append one mount point. Duplicates are kept: two records with the same mount
+ * point are two mounts on top of each other, and each takes its own umount2(2)
+ * to remove. Folding them would leave every layer but the top one mounted --
+ * and mountinfo would say so while the report claimed success.
+ */
+/* Grows by doubling: the count is not known until the file has been read, and
+ * a fixed array here was the bug -- 64 was a number that a container host walks
+ * straight past, and the unmounting then stopped instead of finishing. */
+struct mount_acc {
+    char **v;
+    size_t n;
+    size_t cap;
+    struct hs_mount_list *list;
+};
+
+static int acc_push(struct mount_acc *a, const char *path)
 {
-    size_t i;
+    char *copy;
+    char **grown;
 
     if (strcmp(path, "/") == 0)
         return 0; /* the root is remounted read-only, not unmounted */
-    for (i = 0; i < out->count; i++) {
-        if (strcmp(out->path[i], path) == 0)
-            return 0; /* over-mounted paths appear more than once */
-    }
-    if (out->count >= HS_MOUNT_MAX)
+    if (a->n >= HS_MOUNT_MAX)
         return -ENOSPC;
-    (void)snprintf(out->path[out->count], HS_MOUNT_PATH_MAX, "%s", path);
-    out->count++;
+    if (a->n == a->cap) {
+        size_t want = a->cap ? a->cap * 2 : 16;
+
+        grown = realloc(a->v, want * sizeof(*grown));
+        if (!grown)
+            return -ENOMEM;
+        a->v = grown;
+        a->cap = want;
+    }
+    copy = hs_alloc(HS_MOUNT_PATH_MAX);
+    if (!copy)
+        return -ENOMEM;
+    (void)snprintf(copy, HS_MOUNT_PATH_MAX, "%s", path);
+    a->v[a->n++] = copy;
+    a->list->path = a->v;
+    a->list->count = a->n;
     return 0;
+}
+
+void hs_shutdown_list_free(struct hs_mount_list *list)
+{
+    size_t i;
+
+    if (!list)
+        return;
+    for (i = 0; i < list->count; i++)
+        free(list->path[i]);
+    free(list->path);
+    list->path = NULL;
+    list->count = 0;
 }
 
 /* Deepest first; at the same depth, longer path first (so /a/b jumps /c/d
  * only when it is actually deeper), then plain byte order for stability. */
 static int compare_paths(const void *a, const void *b)
 {
-    const char *pa = a;
-    const char *pb = b;
+    const char *pa = *(const char *const *)a;
+    const char *pb = *(const char *const *)b;
     size_t da = depth_of(pa);
     size_t db = depth_of(pb);
 
@@ -104,11 +145,13 @@ static int compare_paths(const void *a, const void *b)
 int hs_shutdown_order(const char *mountinfo, size_t len,
                       struct hs_mount_list *out)
 {
+    struct mount_acc acc = { NULL, 0, 0, out };
     size_t pos = 0;
 
     if (!mountinfo || !out)
         return -EINVAL;
     out->count = 0;
+    out->path = NULL;
 
     while (pos < len) {
         const char *line = mountinfo + pos;
@@ -119,7 +162,7 @@ int hs_shutdown_order(const char *mountinfo, size_t len,
         size_t field_no = 0;
         const char *mp = NULL;
         size_t mp_len = 0;
-        char path[HS_MOUNT_PATH_MAX];
+        char decoded[HS_MOUNT_PATH_MAX];
         int rc;
 
         pos += line_len + (end ? 1 : 0);
@@ -140,15 +183,18 @@ int hs_shutdown_order(const char *mountinfo, size_t len,
         }
         if (!mp || mp_len == 0 || mp_len >= HS_MOUNT_PATH_MAX)
             continue; /* not a line we understand: skip it, do not guess */
-        (void)unescape(path, mp, mp_len);
-        if (path[0] != '/')
+        (void)unescape(decoded, mp, mp_len);
+        if (decoded[0] != '/')
             continue;
-        rc = add_entry(out, path);
-        if (rc < 0)
+        rc = acc_push(&acc, decoded);
+        if (rc < 0) {
+            hs_shutdown_list_free(out);
             return rc;
+        }
     }
 
-    qsort(out->path, out->count, HS_MOUNT_PATH_MAX, compare_paths);
+    if (out->count > 0)
+        qsort(out->path, out->count, sizeof(*out->path), compare_paths);
     return 0;
 }
 
@@ -157,14 +203,19 @@ int hs_shutdown_unmount(const struct hs_mount_list *list,
                                          void *user),
                         void *user, struct hs_shutdown_report *out)
 {
-    struct hs_shutdown_report rep = { 0, 0, 0 };
-    bool stuck[HS_MOUNT_MAX] = { false };
+    struct hs_shutdown_report rep = { 0, 0, 0, HS_MOUNT_LEFT_UNKNOWN };
+    bool *stuck;
     bool any_stuck = false;
     size_t i;
     int rc = 0;
 
     if (!list || !umount_fn)
         return -EINVAL;
+    if (list->count == 0)
+        return 0;
+    stuck = calloc(list->count, sizeof(*stuck));
+    if (!stuck)
+        return -ENOMEM;
 
     for (i = 0; i < list->count; i++) {
         int r = umount_fn(list->path[i], false, user);
@@ -201,6 +252,7 @@ int hs_shutdown_unmount(const struct hs_mount_list *list,
         }
     }
 
+    free(stuck);
     if (out)
         *out = rep;
     return rc;
@@ -221,9 +273,128 @@ static int real_umount(const char *path, bool lazy, void *user)
     return 0;
 }
 
+static void merge_report(struct hs_shutdown_report *into,
+                         const struct hs_shutdown_report *from)
+{
+    into->unmounted += from->unmounted;
+    into->failed += from->failed;
+    into->retried += from->retried;
+}
+
+int hs_shutdown_remaining_of(const char *mountinfo, size_t len, size_t *left)
+{
+    struct hs_mount_list list = { 0, NULL };
+    size_t n = 0;
+    size_t i;
+    int rc;
+
+    if (!left)
+        return -EINVAL;
+    rc = hs_shutdown_order(mountinfo, len, &list);
+    if (rc < 0)
+        return rc;
+    for (i = 0; i < list.count; i++) {
+        if (strcmp(list.path[i], "/proc") == 0)
+            n++;
+    }
+    *left = list.count - n;
+    hs_shutdown_list_free(&list);
+    return 0;
+}
+
+/*
+ * The real sequence, with every outside effect passed in: read the mounts,
+ * take down everything, read the mounts back while that is still possible,
+ * then take /proc down last. It is split this way because the interesting
+ * behaviour -- the order and what the report means -- is exactly the part that
+ * cannot be exercised by unmounting the test machine.
+ */
+int hs_shutdown_take_down(const char *mountinfo, size_t len,
+                          int (*umount_fn)(const char *path, bool lazy,
+                                           void *user),
+                          int (*left_fn)(void *user, size_t *left),
+                          void *user, struct hs_shutdown_report *out)
+{
+    struct hs_shutdown_report early = { 0, 0, 0, HS_MOUNT_LEFT_UNKNOWN };
+    struct hs_shutdown_report late = { 0, 0, 0, HS_MOUNT_LEFT_UNKNOWN };
+    struct hs_mount_list list = { 0, NULL };
+    struct hs_mount_list head;
+    struct hs_mount_list tail;
+    size_t n = 0;
+    size_t i;
+    int rc;
+    int rc_late;
+
+    if (out) {
+        out->unmounted = 0;
+        out->failed = 0;
+        out->retried = 0;
+        out->left = HS_MOUNT_LEFT_UNKNOWN;
+    }
+    if (!mountinfo || !umount_fn || !left_fn)
+        return -EINVAL;
+    rc = hs_shutdown_order(mountinfo, len, &list);
+    if (rc < 0)
+        return rc;
+    for (i = 0; i < list.count; i++) {
+        if (strcmp(list.path[i], "/proc") != 0) {
+            char *keep = list.path[i];
+
+            list.path[i] = list.path[n];
+            list.path[n] = keep;
+            n++;
+        }
+    }
+    head.count = n;
+    head.path = list.path;
+    tail.count = list.count - n;
+    tail.path = list.path + n;
+
+    rc = hs_shutdown_unmount(&head, umount_fn, user, &early);
+    /* The one honest look at the mount table, while /proc can still answer.
+     * The reading is taken here, but it is a fact about the machine at this
+     * moment -- so it is not the inside of the pass being unmounted, it is the
+     * mountinfo we were handed, filtered the same way. */
+    if (left_fn(user, &early.left) < 0)
+        early.left = HS_MOUNT_LEFT_UNKNOWN;
+    rc_late = hs_shutdown_unmount(&tail, umount_fn, user, &late);
+    merge_report(&late, &early);
+    /* The measurement is not a counter to add up: it belongs to the moment
+     * before /proc went away, and it is the last one that can be taken. */
+    late.left = early.left;
+    if (rc == 0 && rc_late != 0)
+        rc = rc_late;
+    hs_shutdown_list_free(&list);
+    if (out)
+        *out = late;
+    return rc;
+}
+
+int hs_shutdown_remaining(size_t *left)
+{
+    char *text;
+    size_t len = 0;
+    int rc;
+
+    if (!left)
+        return -EINVAL;
+    text = hs_file_read("/proc/self/mountinfo", 1u << 20, &len);
+    if (!text)
+        return -errno;
+    rc = hs_shutdown_remaining_of(text, len, left);
+    free(text);
+    return rc;
+}
+
+static int real_left(void *user, size_t *left)
+{
+    (void)user;
+    return hs_shutdown_remaining(left);
+}
+
+/* The real thing: mountinfo from /proc, umount2 from syscalls. */
 int hs_shutdown_unmount_all(struct hs_shutdown_report *out)
 {
-    struct hs_mount_list *list;
     char *text;
     size_t len = 0;
     int rc;
@@ -231,19 +402,8 @@ int hs_shutdown_unmount_all(struct hs_shutdown_report *out)
     text = hs_file_read("/proc/self/mountinfo", 1u << 20, &len);
     if (!text)
         return -errno;
-    list = malloc(sizeof(*list));
-    if (!list) {
-        free(text);
-        return -ENOMEM;
-    }
-    rc = hs_shutdown_order(text, len, list);
+    rc = hs_shutdown_take_down(text, len, real_umount, real_left, NULL, out);
     free(text);
-    if (rc < 0) {
-        free(list);
-        return rc;
-    }
-    rc = hs_shutdown_unmount(list, real_umount, NULL, out);
-    free(list);
     return rc;
 }
 

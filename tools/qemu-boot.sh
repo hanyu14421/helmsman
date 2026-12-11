@@ -130,11 +130,37 @@ ninja -C "$here/build-static" >>"$work/meson.log" 2>&1 || fail "ninja failed"
 #    options) and a stand-in for fsck.ext4 (no libc in the guest, and real
 #    e2fsprogs is dynamic; the shim exits with the code in /etc/fsck-exit).
 cat >"$work/init.c" <<'EOF'
+#include <stdio.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
 #include <unistd.h>
 int main(void)
 {
     char *argv[] = { "helmsman", "--early-boot", "--log-level=debug",
                      "--once", 0 };
+    int i;
+
+    /*
+     * Mounts to take down that the container we test in cannot make, because
+     * unshare(1) is not available there:
+     *  - three tmpfs stacked on one path, so mountinfo lists the same mount
+     *    point three times and each umount2(2) peels one layer;
+     *  - eighty mounts in all, well past the sixty-four the list used to hold.
+     */
+    (void)mkdir("/mnt", 0755);
+    (void)mkdir("/mnt/stack", 0755);
+    for (i = 0; i < 3; i++) {
+        if (mount("tmpfs", "/mnt/stack", "tmpfs", 0, "size=1m") != 0)
+            perror("init: stack mount");
+    }
+    for (i = 0; i < 80; i++) {
+        char dir[32];
+
+        (void)snprintf(dir, sizeof(dir), "/mnt/many%d", i);
+        (void)mkdir(dir, 0755);
+        if (mount("tmpfs", dir, "tmpfs", 0, "size=1m") != 0)
+            perror("init: many mount");
+    }
     execv("/bin/helmsman", argv);
     return 127;
 }
@@ -295,8 +321,18 @@ assert_clean_boot() {
     # up. `--once` as PID 1 is a bare-metal manager, so the late sequence runs.
     grep -q "shutdown: seed saved for the next boot" "$log" ||
         fail "no seed was written for the next boot"
+    # Read back from mountinfo after the unmounting, so this one is a fact
+    # about the machine and not about our own attempts.
     grep -q "shutdown: 0 mounted left" "$log" ||
         fail "mounts were left behind: $(grep "shutdown: .*mounted left" "$log")"
+    # 91 = 8 the boot made itself, plus the 3 stacked on /mnt/stack and 80 more
+    # on their own paths by /init. Every one of them has to be gone, and the
+    # count comes from reading mountinfo back, not from counting attempts.
+    grep -q "shutdown: 0 mounted left, 91 unmounted" "$log" ||
+        fail "not every mount was unmounted: $(grep "shutdown: .*unmounted" "$log")"
+    if grep -q "mounts left unknown" "$log"; then
+        fail "the mount table was never read back after unmounting"
+    fi
     grep -q "shutdown: / is read-only again" "$log" ||
         fail "the root was not put back to read-only"
     # /dev is busy at this point (this very process has it open), so it is the
