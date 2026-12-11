@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <string.h>
 
 void hs_supervisor_shutdown(struct hs_supervisor *sup)
 {
@@ -84,4 +85,14 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
         }
     }
     hs_supervisor_maybe_quit(sup);
+}
+
+int hs_supervisor_set_notify_dir(struct hs_supervisor *sup, const char *dir)
+{
+    if (!sup || !dir || dir[0] == '\0')
+        return -EINVAL;
+    if (strlen(dir) >= sizeof(sup->notify_dir))
+        return -EINVAL;
+    (void)snprintf(sup->notify_dir, sizeof(sup->notify_dir), "%s", dir);
+    return 0;
 }

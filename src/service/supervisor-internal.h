@@ -35,6 +35,7 @@ struct hs_supervisor {
      * the environment every child inherits (DESIGN 9.4). */
     struct hs_strvec env;
     size_t count;
+    char notify_dir[HS_NOTIFY_DIR_MAX];
     int signal_fd;
     bool shutting_down;
     bool quit_when_idle;
@@ -76,6 +77,14 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup,
 int hs_capture_attach(struct hs_service *svc, int fd);
 void hs_capture_close(struct hs_service *svc);
 size_t hs_capture_tail(struct hs_service *svc, char *buf, size_t cap);
+
+/* Defined in notify.c: the Type=notify readiness channel. open() binds the
+ * path before the fork, watch() hooks the fd into the loop after it, and
+ * close() is safe to call at any point (it is also the cleanup after a failed
+ * start). */
+int hs_notify_open(struct hs_service *svc);
+int hs_notify_watch(struct hs_service *svc);
+void hs_notify_close(struct hs_service *svc);
 
 /* Re-examine every service that is waiting on dependencies. Called after any
  * state change that a dependency could be waiting for. */

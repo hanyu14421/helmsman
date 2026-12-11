@@ -15,6 +15,7 @@ static const struct hs_field_choice service_types[] = {
     { "simple", HS_SVC_TYPE_SIMPLE },
     { "oneshot", HS_SVC_TYPE_ONESHOT },
     { "internal", HS_SVC_TYPE_INTERNAL },
+    { "notify", HS_SVC_TYPE_NOTIFY },
     { NULL, 0 },
 };
 
@@ -70,6 +71,11 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "RestartLimit", HS_FIELD_INT, restart_limit, NULL,
       "Give up after this many consecutive restarts. -1 means never. "
       "Our own key: systemd's StartLimit* have different semantics."),
+    F("Service", "RestartLimitInterval", HS_FIELD_DURATION, restart_interval_ms,
+      NULL,
+      "A run this long ends the restart burst: the count goes back to zero. "
+      "Our own key: systemd's StartLimitIntervalSec is a window around the "
+      "failures, not around the uptime. Default 60s."),
     F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
       "How long a oneshot may run before it is ended as timed out. "
       "Default 90s."),

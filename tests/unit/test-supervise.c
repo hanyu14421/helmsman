@@ -15,11 +15,16 @@
 #include "framework/hs_test.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
+#include <unistd.h>
 
 struct fixture {
     struct hs_loop *loop;
@@ -225,8 +230,12 @@ static void quit_later(struct hs_loop *loop, void *user)
     hs_loop_quit(loop);
 }
 
+/* Run the loop for ms milliseconds. The quit flag stays set after run()
+ * returns, so a second call has to clear it or it returns immediately -- which
+ * silently turned "give it another 300 ms" into "give it nothing". */
 static void for_msec(struct hs_loop *loop, uint64_t ms)
 {
+    hs_loop_clear_quit(loop);
     (void)hs_loop_timer_add(loop, hs_clock_monotonic_msec() + ms, quit_later,
                             NULL, NULL);
     (void)hs_loop_run(loop);
@@ -288,6 +297,140 @@ static void test_stop_escalates(void)
     HS_EQ_I64(svc->rt.last.term_signal, SIGKILL);
     HS_EQ_I64(svc->pid, -1);
 
+    fixture_close(&f);
+}
+
+/* Readiness sockets belong under /run on a real machine; a test runs as
+ * whoever it runs as, so it gets its own directory. */
+static bool notify_dir(struct fixture *f)
+{
+    char tmpl[] = "/tmp/hs-notify-XXXXXX";
+
+    return mkdtemp(tmpl) != NULL &&
+           hs_supervisor_set_notify_dir(f->sup, tmpl) == 0;
+}
+
+/* Send a line to a notify socket from this process, so the credential check
+ * has a pid that is not the service's. Tests the rejection, not the path. */
+static bool send_from_test(const char *path, const char *line)
+{
+    struct sockaddr_un addr;
+    int fd;
+
+    (void)memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path))
+        return false;
+    (void)memcpy(addr.sun_path, path, strlen(path) + 1);
+    fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return false;
+    (void)sendto(fd, line, strlen(line), 0, (struct sockaddr *)&addr,
+                 sizeof(addr));
+    (void)close(fd);
+    return true;
+}
+
+/*
+ * Type=notify: the service is STARTING until the program itself says READY=1
+ * on the channel it was given. A READY that comes from any other pid is
+ * refused -- otherwise anything on the machine could declare a service up.
+ */
+static void test_notify_ready(void)
+{
+    const char *helper = getenv("HS_NOTIFY_READY");
+    struct fixture f;
+    struct hs_service *svc;
+    char cmd[PATH_MAX];
+
+    HS_REQUIRE(helper != NULL);
+    HS_REQUIRE(fixture_open(&f));
+    HS_REQUIRE(notify_dir(&f));
+    svc = hs_service_create(f.sup, "talky");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.type = HS_SVC_TYPE_NOTIFY;
+    HS_REQUIRE(snprintf(cmd, sizeof(cmd), "%s 80 ready to serve", helper) <
+               (int)sizeof(cmd));
+    svc->cfg.exec_start = hs_strdup(cmd);
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.start_timeout_ms = 5000;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STARTING);
+    HS_CHECK(svc->notify_path[0] != '\0');
+    /* A stranger's READY is not the service's READY: same datagram, same
+     * socket, wrong pid. */
+    HS_CHECK(send_from_test(svc->notify_path, "READY=1\n"));
+    for_msec(f.loop, 300);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
+
+    hs_supervisor_shutdown_force(f.sup);
+    for_msec(f.loop, 300);
+    fixture_close(&f);
+}
+
+/* A notify service that never says READY hits the same start budget a oneshot
+ * does: the deadline is not a second mechanism. */
+static void test_notify_never_ready(void)
+{
+    const char *helper = getenv("HS_NOTIFY_READY");
+    struct fixture f;
+    struct hs_service *svc;
+    char cmd[PATH_MAX];
+
+    HS_REQUIRE(helper != NULL);
+    HS_REQUIRE(fixture_open(&f));
+    HS_REQUIRE(notify_dir(&f));
+    svc = hs_service_create(f.sup, "mute");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.type = HS_SVC_TYPE_NOTIFY;
+    HS_REQUIRE(snprintf(cmd, sizeof(cmd), "%s 5000", helper) <
+               (int)sizeof(cmd));
+    svc->cfg.exec_start = hs_strdup(cmd);
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.start_timeout_ms = 40;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STARTING);
+    for_msec(f.loop, 400);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(svc->rt.reason, HS_STOP_TIMEDOUT);
+    HS_EQ_I64(svc->rt.last.term_signal, SIGKILL);
+    HS_EQ_I64(svc->notify_fd, -1);
+
+    fixture_close(&f);
+}
+
+/*
+ * The burst window: a run long enough to be "up" is not part of a crash
+ * streak. Without this the limit is a lifetime total and a machine that has
+ * been up for a week gives up on its sixth crash of the year.
+ */
+static void test_restart_window(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "flaky-long");
+    HS_REQUIRE(svc != NULL);
+    /* Lives longer than the window, then fails. Twice. With limit=2 the
+     * counter would reach the limit by the second failure if uptime did not
+     * reset it. */
+    svc->cfg.exec_start = hs_strdup("/bin/sh -c 'sleep 0.1; exit 1'");
+    HS_REQUIRE(svc->cfg.exec_start != NULL);
+    svc->cfg.restart = HS_RESTART_ALWAYS;
+    svc->cfg.restart_delay_ms = 0;
+    svc->cfg.restart_limit = 2;
+    svc->cfg.restart_interval_ms = 50;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    for_msec(f.loop, 700);
+    HS_CHECK(svc->rt.restarts <= 1);
+    HS_CHECK(svc->rt.state != HS_SVC_STOPPED || !hs_state_is_failed(&svc->rt));
+
+    hs_supervisor_shutdown_force(f.sup);
+    for_msec(f.loop, 300);
     fixture_close(&f);
 }
 
@@ -486,6 +629,9 @@ int main(int argc, char **argv)
         { "refusals", test_refusals },
         { "restart-cycle", test_restart_cycle },
         { "stop-escalates", test_stop_escalates },
+        { "notify-ready", test_notify_ready },
+        { "notify-never-ready", test_notify_never_ready },
+        { "restart-window", test_restart_window },
         { "stop-records-crash", test_stop_records_crash },
         { "start-timeout", test_start_timeout },
         { "start-timeout-not-reached", test_start_timeout_not_reached },

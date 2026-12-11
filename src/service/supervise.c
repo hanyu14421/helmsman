@@ -92,6 +92,8 @@ int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out)
     if (!sup)
         return -ENOMEM;
     sup->loop = loop;
+    (void)snprintf(sup->notify_dir, sizeof(sup->notify_dir), "%s",
+                   HS_NOTIFY_DIR);
     sup->signal_fd = -1;
 
     (void)sigemptyset(&mask);
@@ -135,6 +137,7 @@ void hs_service_destroy(struct hs_service *svc)
         svc->restart_timer = NULL;
     }
     hs_capture_close(svc);
+    hs_notify_close(svc);
     hs_ring_free(&svc->out);
     hs_service_config_free(&svc->cfg);
     free(svc);
@@ -192,6 +195,7 @@ struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name
     svc->pid = -1;
     svc->stop_pid = -1;
     svc->out_fd = -1;
+    svc->notify_fd = -1;
     svc->sup = sup;
     sup->services[sup->count++] = svc;
     return svc;
@@ -352,6 +356,15 @@ static void after_stop(struct hs_service *svc)
     if (svc->rt.state != HS_SVC_STOPPED)
         return;
 
+    /* A run that outlived the burst window has earned a clean slate: without
+     * this the counter is a lifetime total, and a machine that has been up for
+     * a week gives up on the sixth crash of the year. */
+    if (svc->rt.restarts > 0 && svc->cfg.restart_interval_ms > 0 &&
+        svc->started_ms != 0 &&
+        hs_clock_monotonic_msec() - svc->started_ms >=
+            svc->cfg.restart_interval_ms)
+        svc->rt.restarts = 0;
+
     action = hs_state_restart_decision(&svc->rt, &svc->cfg);
     if (action == HS_RESTART_NOW && svc->stop_pid > 0) {
         /* The process died while its ExecStop= was still running. Restarting
@@ -496,6 +509,7 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
         /* The last words go into the ring before the pipe is closed, so a
          * service that dies mid-sentence still shows what it said. */
         hs_capture_close(svc);
+        hs_notify_close(svc);
         hs_service_deadline_clear(svc);
         if (svc->start_timeout_reap && svc->rt.state == HS_SVC_STOPPED) {
             /* The start deadline already recorded this as timed out and this
@@ -547,19 +561,46 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         return 0;
     }
 
+    /* The readiness channel has to exist before the fork: its path is part of
+     * the child's environment, and a service that starts without one would be
+     * STARTING forever with nothing to be ready on. */
+    if (svc->cfg.type == HS_SVC_TYPE_NOTIFY) {
+        rc = hs_notify_open(svc);
+        if (rc != 0) {
+            hs_log_errno(HS_LOG_ERR, -rc,
+                         "service %s: no readiness socket, not starting",
+                         svc->name);
+            (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+            after_stop(svc);
+            return rc;
+        }
+    }
     {
+        char notify_env[HS_NOTIFY_PATH_MAX + 32];
+        const char *extra = NULL;
         pid_t pid = -1;
         int capture = -1;
 
-        rc = hs_proc_spawn_fd(&svc->cfg, svc->name, &sup->env, &pid, &capture);
+        if (svc->notify_fd >= 0) {
+            (void)snprintf(notify_env, sizeof(notify_env), "NOTIFY_SOCKET=%s",
+                           svc->notify_path);
+            extra = notify_env;
+        }
+        rc = hs_proc_spawn_fd(&svc->cfg, svc->name, &sup->env, extra, &pid,
+                              &capture);
         if (rc != 0) {
+            hs_notify_close(svc);
             (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
             after_stop(svc);
             return rc;
         }
         svc->pid = pid;
+        svc->started_ms = hs_clock_monotonic_msec();
         if (capture >= 0 && hs_capture_attach(svc, capture) != 0)
             hs_log(HS_LOG_WARN, "service %s: output is not captured", svc->name);
+        if (svc->notify_fd >= 0 && hs_notify_watch(svc) != 0)
+            hs_log(HS_LOG_WARN, "service %s: readiness channel not watched",
+                   svc->name);
     }
     if (svc->cfg.type == HS_SVC_TYPE_SIMPLE)
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);

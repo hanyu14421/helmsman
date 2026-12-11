@@ -135,18 +135,44 @@ static void child_env_layer(const struct hs_strvec *vec, int err_fd)
     }
 }
 
+static void child_env_extra(const char *extra, int err_fd)
+{
+    const char *eq;
+
+    if (!extra)
+        return;
+    eq = strchr(extra, '=');
+    if (!eq || eq == extra)
+        child_fail(err_fd, EINVAL);
+    else {
+        char key[128];
+        size_t key_len = (size_t)(eq - extra);
+
+        if (key_len >= sizeof(key))
+            child_fail(err_fd, EINVAL);
+        else {
+            (void)memcpy(key, extra, key_len);
+            key[key_len] = '\0';
+            if (setenv(key, eq + 1, 1) != 0)
+                child_fail(err_fd, errno);
+        }
+    }
+}
+
 static void child_env(const struct hs_service_config *cfg,
-                      const struct hs_strvec *manager_env, int err_fd)
+                      const struct hs_strvec *manager_env, const char *extra,
+                      int err_fd)
 {
     child_env_layer(manager_env, err_fd);
     child_env_layer(&cfg->environment, err_fd);
+    child_env_extra(extra, err_fd);
 }
 
 /* GCOVR_EXCL_STOP */
 static int spawn_cmd(const struct hs_service_config *cfg,
                      const struct hs_cmdline *declared, const char *line,
                      const char *name, const struct hs_strvec *manager_env,
-                     pid_t *pid_out, int *capture_fd)
+                     const char *extra_env, pid_t *pid_out, int *capture_fd)
 {
     struct hs_cmdline local;
     const struct hs_cmdline *cmd;
@@ -230,7 +256,7 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         if (cfg->working_directory && cfg->working_directory[0] != '\0' &&
             chdir(cfg->working_directory) != 0)
             child_fail(err[1], errno);
-        child_env(cfg, manager_env, err[1]);
+        child_env(cfg, manager_env, extra_env, err[1]);
 
         execv(cmd->argv[0], cmd->argv);
         child_fail(err[1], errno);
@@ -281,14 +307,14 @@ static int spawn_cmd(const struct hs_service_config *cfg,
 }
 
 int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
-                     const struct hs_strvec *manager_env, pid_t *pid_out,
-                     int *capture_fd)
+                     const struct hs_strvec *manager_env,
+                     const char *extra_env, pid_t *pid_out, int *capture_fd)
 {
     if (!cfg || !capture_fd)
         return -EINVAL;
     *capture_fd = -1;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
-                     pid_out, capture_fd);
+                     extra_env, pid_out, capture_fd);
 }
 
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
@@ -296,7 +322,7 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
 {
     if (!cfg)
         return -EINVAL;
-    return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
+    return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env, NULL,
                      pid_out, NULL);
 }
 
@@ -306,5 +332,5 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
     if (!cfg || !cfg->exec_stop)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd_stop, cfg->exec_stop, name, manager_env,
-                     pid_out, NULL);
+                     NULL, pid_out, NULL);
 }

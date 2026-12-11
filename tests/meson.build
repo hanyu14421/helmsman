@@ -40,12 +40,20 @@ test_sources = files(
   'fuzz/fuzz-ini.c',
   'fuzz/fuzz-ctl.c',
   'helpers/ignore-term.c',
+  'helpers/notify-ready.c',
 )
 
 line_limit_tests = custom_target('line-limit-tests',
   input: test_sources,
   output: 'line-limit-tests.stamp',
   command: [check_line_limit, files('../tools/check-line-limit.py'), '@OUTPUT@', '@INPUT@'])
+
+# A Type=notify service needs a program that can say READY=1: the unit tests
+# find it through HS_NOTIFY_READY rather than a hard-coded build path.
+notify_ready_helper = executable('notify-ready',
+  'helpers/notify-ready.c',
+  line_limit_tests,
+  include_directories: [inc, tests_inc])
 
 subdir('framework')
 subdir('unit')

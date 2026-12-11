@@ -32,11 +32,14 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
  * Like hs_proc_spawn(), but a StandardOutput=pipe service has its output
  * captured: `capture_fd` receives the read end (non-blocking, CLOEXEC-free by
  * design -- the manager owns it). Other log targets leave *capture_fd at -1.
+ * `extra_env` is one NAME=VALUE applied after the unit's own Environment=:
+ * the manager's channels (today only NOTIFY_SOCKET) are not the unit's to
+ * override, which is also how systemd orders it.
  * Returns 0, or -errno when the fork, the pipe or the exec failed.
  */
 int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
-                     const struct hs_strvec *manager_env, pid_t *pid_out,
-                     int *capture_fd);
+                     const struct hs_strvec *manager_env,
+                     const char *extra_env, pid_t *pid_out, int *capture_fd);
 
 /*
  * Same contract for the unit's ExecStop= command. The environment, working

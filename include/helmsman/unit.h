@@ -46,6 +46,9 @@ enum hs_service_type {
     HS_SVC_TYPE_SIMPLE = 0,
     HS_SVC_TYPE_ONESHOT,
     HS_SVC_TYPE_INTERNAL,
+    /* STARTING until the process says READY=1 on $NOTIFY_SOCKET: the only
+     * type whose "up" is the program's opinion rather than the fork's return. */
+    HS_SVC_TYPE_NOTIFY,
 };
 
 enum hs_restart_policy {
@@ -104,6 +107,9 @@ struct hs_service_config {
     enum hs_restart_policy restart;
     enum hs_log_target log_type;
     uint64_t restart_delay_ms;
+    /* A run at least this long is not part of a restart burst: the counter
+     * goes back to zero before the policy reads it. */
+    uint64_t restart_interval_ms;
     uint64_t start_timeout_ms;
     uint64_t stop_timeout_ms;
     long restart_limit;

@@ -52,5 +52,6 @@ foreach name, spec : unit_tests
     [spec['src'], line_limit_tests],
     include_directories: [inc, tests_inc],
     link_with: libs)
-  test(name, exe, timeout: 120, suite: 'unit')
+  test(name, exe, timeout: 120, suite: 'unit',
+    env: ['HS_NOTIFY_READY=' + notify_ready_helper.full_path()])
 endforeach

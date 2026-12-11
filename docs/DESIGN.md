@@ -501,7 +501,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 ### 10.1 实现要点（M1 落地）
 
-- `Type=` 目前实现 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 待做（`dbus` 预留，见 §9.2）
+- `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）
 - 就绪判定三种语义必须分清：管道关闭但无字节、管道有字节、环境变量持 fd 号——三条路径的失败处理各不相同
 - `SIGCHLD` 走 signalfd，**先派发信号再派发 fd 事件**；readiness EOF 分支在报失败前主动 `waitid(WNOHANG)` 收尸，否则事件里带不出退出状态
 - 重启限流是两个独立旋钮：重启间隔、以及"窗口内重启次数超限"
@@ -526,6 +526,27 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
   现成的 argv，fork 之后不再做任何解析。
 - fork 与 exec 之间的代码无法被 gcov 统计（exec 会丢掉子进程的计数器），
   该区段在覆盖率报告里显式排除；切分逻辑本身在 `test-cmdline` 里单独覆盖。
+
+### 10.2 就绪的三条路（`Type=notify`）
+
+三种"起来了"的含义，写在一起才看得出它们的差别：
+
+| `Type=` | 什么时候算 `started` | 谁说了算 |
+|---|---|---|
+| `simple` | fork 成功并 exec | 管理器 |
+| `oneshot` | 进程自己退出（`starting` 里等） | 进程的退出 |
+| `notify` | 进程在 `$NOTIFY_SOCKET` 上写 `READY=1` | 进程自己说的话 |
+
+`notify` 是唯一一条"进程说了算"的路，也是唯一一条能把"进程活着"和"进程能干活"分开的路：fork 回来只证明二进制能 exec，不证明它连上了数据库、读完了配置。
+
+机制上：
+
+- **通道**先于 fork 建立。路径是 `/run/helmsman/notify/<unit>`（`sun_path` 108 字节，`HS_NOTIFY_PATH_MAX` 96 用满它），`AF_UNIX` 数据报，`SOCK_CLOEXEC`，`chmod 0600`。服务在 `starting` 里没有这条通道是不可能的——那等于永远等一个不会来的消息，所以建不出来就不启动（`exec-failed`）。
+- **环境变量是管理器的，不是单元的**：`NOTIFY_SOCKET=` 在单元的 `Environment=` 之后写入，单元文件覆盖不了它。这与 systemd 的次序一致，也让"服务自己伪造一条就绪通道"这件事没有入口。
+- **凭证要查，不靠信任**：`SO_PASSCRED` 让内核把发送者的 pid 塞进控制消息；`READY=1` 必须来自服务自己的 pid，否则打一行警告并丢弃。这不是完整的 systemd（它比 cgroup 归属），但挡住的是真实会出错的那一种：陈旧进程、地址写错、shell 脚本手滑。
+- **`READY=1` 只在 `starting` 里有意义**：已经 `started` 还说 `READY=1` 记一行警告，不改状态；`STATUS=` 只进日志，不参与判断；`RELOADING=` / `STOPPING=` / `MAINPID=` / `WATCHDOG=` 属于协议的下一层，见到就忽略——客户端比我们多说几句，仍然是正确的客户端。
+- **超时复用启动预算**：`notify` 服务和 `oneshot` 一样停在 `starting`，所以 `TimeoutStartSec=`（默认 90 秒）对它是同一条机制，不是第二套定时器。到点先记账 `timed-out` 再 `SIGKILL`，reap 时跳过状态事件。
+- **socket 属于这一代进程**：进程被 reap 就关 fd、删路径；下一次启动重新 bind。路径上残留的旧 socket 先 `unlink`——不然第一次崩溃会让第二次永远起不来。
 
 ---
 

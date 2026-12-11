@@ -28,6 +28,10 @@
 
 #define HS_SUPERVISOR_MAX_SERVICES 32
 #define HS_SERVICE_NAME_MAX 64
+/* /run/helmsman/notify/ plus a 64-byte name, inside sun_path's 108. */
+#define HS_NOTIFY_PATH_MAX 96
+#define HS_NOTIFY_DIR_MAX 128
+#define HS_NOTIFY_DIR "/run/helmsman/notify"
 #define HS_DEPS_MAX 16
 /* HS_ENV_NAME_MAX / HS_ENV_VALUE_MAX / HS_ENV_MAX live in env.h */
 
@@ -48,10 +52,19 @@ struct hs_service {
     int out_fd;
     struct hs_loop_source *out_src;
     struct hs_ring out;
+    /* Type=notify: the datagram socket the child reports readiness on. The
+     * path is what goes into $NOTIFY_SOCKET, so it outlives the fd only long
+     * enough for the environment to be built. */
+    int notify_fd;
+    struct hs_loop_source *notify_src;
+    char notify_path[HS_NOTIFY_PATH_MAX];
     bool start_pending; /* start requested while stopping */
     /* A start deadline passed and the child was killed: the exit that follows
      * is the one we caused, so the state machine does not need to see it. */
     bool start_timeout_reap;
+    /* When this generation was spawned: the only thing that can tell a burst
+     * of crashes from a machine that has been up for a week. */
+    uint64_t started_ms;
     bool waiting_deps;  /* start is queued behind a dependency */
     bool dep_missing;   /* a Requires= named a unit that does not exist */
     bool from_dirs;     /* loaded by a directory scan, not by `load <file>` */
@@ -227,6 +240,13 @@ void hs_supervisor_shutdown(struct hs_supervisor *sup);
  * have to be reaped, so the loop keeps running until they are.
  */
 void hs_supervisor_shutdown_force(struct hs_supervisor *sup);
+
+/*
+ * Where the readiness sockets live. Default is /run/helmsman/notify; a test
+ * (or a manager started with its own run directory) has no business writing
+ * there. Returns -EINVAL for an empty or over-long path.
+ */
+int hs_supervisor_set_notify_dir(struct hs_supervisor *sup, const char *dir);
 
 /* True when nothing is running and no restart is pending. */
 bool hs_supervisor_idle(const struct hs_supervisor *sup);
