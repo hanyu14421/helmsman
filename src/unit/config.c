@@ -63,6 +63,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->wanted_by);
     hs_strvec_clear(&cfg->listen_stream);
     hs_strvec_clear(&cfg->listen_datagram);
+    hs_strvec_clear(&cfg->on_calendar);
     cfg->description = NULL;
     cfg->exec_start = NULL;
     cfg->exec_stop = NULL;
