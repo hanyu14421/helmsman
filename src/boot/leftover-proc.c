@@ -49,6 +49,16 @@ static int proc_state(pid_t pid, char *state)
     return rc;
 }
 
+/* Directory order is the filesystem's, not ours; a list that comes out of
+ * adoption in pid order is one less thing for a test to be flaky about. */
+static int cmp_pid(const void *a, const void *b)
+{
+    const pid_t *x = a;
+    const pid_t *y = b;
+
+    return (*x > *y) - (*x < *y);
+}
+
 /* State and parent pid out of <dir>/<pid>/stat: the fields after the name are
  * "state ppid ...". The name can contain spaces and parentheses, so parsing
  * starts at the last ')'. `dir` is a parameter so a fixture tree can answer
@@ -323,6 +333,8 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
             out[kept++] = v[i].pid;
         }
         free(v);
+        if (kept > 1)
+            qsort(out, kept, sizeof(*out), cmp_pid);
         *pids = out;
         *n = kept;
     }

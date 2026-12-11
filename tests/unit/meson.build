@@ -21,6 +21,7 @@ unit_tests = {
   'shutdown': {'src': files('test-shutdown.c')},
   'scope': {'src': files('test-scope.c')},
   'scope-cgroup': {'src': files('test-scope-cgroup.c')},
+  'adopt': {'src': files('test-adopt.c')},
   'leftover': {'src': files('test-leftover.c')},
   'final': {'src': files('test-final.c')},
   'ids': {'src': files('test-ids.c')},
