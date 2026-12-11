@@ -378,7 +378,7 @@ static int parse_date(const char *text, struct hs_calendar *cal, char *err,
     /* `*-02~03` is February, third last day: the `~` separates month and day
      * without a dash. */
     {
-        char *tilde = strchr(text, '~');
+        const char *tilde = strchr(text, '~');
 
         if (tilde) {
             char left[64];
