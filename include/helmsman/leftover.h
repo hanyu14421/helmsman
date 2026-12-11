@@ -22,6 +22,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 
 struct hs_leftover_ops {
@@ -116,6 +117,21 @@ int hs_leftover_end_rest(unsigned grace_ms, unsigned wait_ms,
  * then writes each one into the scope (hs_scope_add) once, at boot.
  */
 int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n);
+
+/*
+ * Ownership without a cgroup. A process in another PID namespace is not ours,
+ * however visible it is in /proc -- that is the container sharing the host's
+ * namespace, and the host's /proc bind-mounted into it. Two processes in the
+ * same namespace see the same namespace object, so <dir>/<pid>/ns/pid stats to
+ * the same inode as the reference; anything we cannot prove is ours is dropped.
+ */
+void hs_leftover_keep_owned(const char *dir, const struct stat *ref,
+                            pid_t *pids, size_t *n);
+
+/* This process's namespace, as a stat to compare against. False when there is
+ * no /proc/self/ns/pid to read, which on a kernel without PID namespaces is
+ * the expected answer. */
+bool hs_leftover_self_ns(struct stat *ref);
 
 /* The same, done for real: adopt into `scope`, and report how many the kernel
  * accepted. Called from S5.4 only; failure to move one process is not an error

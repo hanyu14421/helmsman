@@ -67,6 +67,11 @@ int hs_scope_add(const struct hs_scope *s, pid_t pid);
  * judge whether a pid is worth signalling -- leftover.c does that. */
 int hs_scope_pids(const struct hs_scope *s, pid_t **pids, size_t *n);
 
+/* True when this process is the only thing left in the subtree. The kernel's
+ * "populated" cannot answer that while we are still inside -- and if we could
+ * not leave, we are still inside. An unreadable list is not "alone". */
+bool hs_scope_alone(const struct hs_scope *s);
+
 /* True only when the kernel says the subtree is empty. An unreadable
  * cgroup.events is "not empty": the caller must not conclude that the machine
  * is clear from a file it could not read. */

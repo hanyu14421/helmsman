@@ -325,6 +325,10 @@ static void test_boot_children(void)
     HS_CHILD("10", "10 (worker) S 1 10 10 0 -1\n");
     HS_CHILD("11", "11 (drained) Z 1 11 11 0 -1\n");
     HS_CHILD("12", "12 (someone) S 7 12 12 0 -1\n");
+    /* The descent, not just the children: 20 hangs off 10, and moving 10 into
+     * a cgroup does not move it. 21 hangs off 12, which is not ours. */
+    HS_CHILD("20", "20 (grandchild) S 10 10 10 0 -1\n");
+    HS_CHILD("21", "21 (stranger) S 12 12 12 0 -1\n");
     (void)snprintf(path, sizeof(path), "%s/13", root); /* no stat: unreadable */
     HS_REQUIRE(mkdir(path, 0755) == 0);
     (void)snprintf(path, sizeof(path), "%s/stat", root); /* not a pid */
@@ -335,8 +339,8 @@ static void test_boot_children(void)
 #undef HS_CHILD
 
     HS_EQ_I64(hs_leftover_boot_children(root, &pids, &n), 0);
-    HS_EQ_U64(n, 1);
-    HS_CHECK(n == 1 && pids[0] == 10);
+    HS_EQ_U64(n, 2);
+    HS_CHECK(n == 2 && pids[0] == 10 && pids[1] == 20);
     free(pids);
     drop_scope(root);
 }
@@ -565,6 +569,131 @@ static void test_scope_still_populated(void)
     drop_scope(root);
 }
 
+/*
+ * Without a cgroup, ownership has to come from somewhere else, and the kernel
+ * already knows: a process in another PID namespace is not ours. A container
+ * sharing the host's PID namespace (or handed the host's /proc) shows us those
+ * processes, and this is what keeps them out.
+ */
+static void test_pid_namespace(void)
+{
+    char root[] = "/tmp/hs-ns-XXXXXX";
+    char path[600];
+    char self_link[600];
+    struct stat ref;
+    pid_t pids[4] = { 1, 2, 3, 4 };
+    size_t n = 4;
+    size_t i;
+    FILE *f;
+
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    /* One namespace object, two files pointing at it, and one that points
+     * somewhere else -- the same inode comparison the real /proc/self/ns/pid
+     * gets, without needing a second namespace to exist. */
+    (void)snprintf(path, sizeof(path), "%s/ns-a", root);
+    f = fopen(path, "w");
+    HS_REQUIRE(f != NULL);
+    (void)fputs("pid:[4026531836]\n", f);
+    (void)fclose(f);
+    (void)snprintf(path, sizeof(path), "%s/ns-b", root);
+    f = fopen(path, "w");
+    HS_REQUIRE(f != NULL);
+    (void)fputs("pid:[4026532200]\n", f);
+    (void)fclose(f);
+
+    for (i = 0; i < 4; i++) {
+        char ns[600];
+        char dir[600];
+        char link[700];
+
+        (void)snprintf(ns, sizeof(ns), "%s/ns-%s", root,
+                       (i == 2 || i == 3) ? "b" : "a");
+        (void)snprintf(dir, sizeof(dir), "%s/%ld", root, (long)pids[i]);
+        HS_REQUIRE(mkdir(dir, 0755) == 0);
+        (void)snprintf(link, sizeof(link), "%s/ns", dir);
+        HS_REQUIRE(mkdir(link, 0755) == 0);
+        (void)snprintf(link, sizeof(link), "%s/ns/pid", dir);
+        HS_REQUIRE(symlink(ns, link) == 0);
+    }
+    (void)snprintf(self_link, sizeof(self_link), "%s/ns-a", root);
+    HS_REQUIRE(stat(self_link, &ref) == 0);
+
+    hs_leftover_keep_owned(root, &ref, pids, &n);
+    HS_EQ_U64(n, 2);
+    HS_CHECK(n == 2 && pids[0] == 1 && pids[1] == 2);
+    drop_scope(root);
+}
+
+/*
+ * The boundary must not fail open. A cgroup.procs that cannot be read -- a
+ * permission problem, a broken directory, anything short of the subtree being
+ * gone -- used to fall back to /proc, which turned "I cannot see my subtree"
+ * into "kill everything on the machine". It ends nothing instead, and the
+ * shutdown carries on to the mounts.
+ */
+static void test_scope_unreadable(void)
+{
+    char root[] = "/tmp/hs-scope-brk-XXXXXX";
+    char dir[400];
+    char path[500];
+    struct hs_scope sc;
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 901, true, true);
+    put_in_scope(&t, 902, true, true);
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    (void)snprintf(dir, sizeof(dir), "%s/scope", root);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    /* A directory where the list should be: read(2) fails, and it fails the
+     * same way for root, which a mode bit would not. */
+    (void)snprintf(path, sizeof(path), "%s/cgroup.procs", dir);
+    HS_REQUIRE(mkdir(path, 0755) == 0);
+    scope_file(root, "cgroup.procs", "1\n");
+    HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
+
+    HS_CHECK(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep) < 0);
+    HS_EQ_I64(fake_find(&t, 901)->terms, 0); /* /proc was not reached for */
+    HS_EQ_I64(fake_find(&t, 902)->terms, 0);
+    drop_scope(root);
+}
+
+/*
+ * Being in the subtree and being able to leave it are two questions. A PID 1
+ * that cannot leave must not be handed cgroup.kill -- it would end itself --
+ * but it keeps the list: the sweep goes on by pid, which never includes this
+ * process, and stops when the subtree holds nothing but us.
+ */
+static void test_scope_cannot_leave(void)
+{
+    char root[] = "/tmp/hs-scope-in-XXXXXX";
+    char dir[400];
+    struct hs_scope sc;
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put_in_scope(&t, 903, false, true); /* needs the escalation */
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    (void)snprintf(dir, sizeof(dir), "%s/scope", root);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    t.scope_dir = dir;
+    scope_sync(&t); /* leaves no parent cgroup.procs to write: leave fails */
+    HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
+    /* Only our own pid is in the subtree after 903 is gone, which is what a
+     * PID 1 that could not leave sees. */
+    scope_file(dir, "cgroup.procs", "903\n");
+
+    HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep), 0);
+    HS_CHECK(rep.by_cgroup);
+    HS_EQ_I64(fake_find(&t, 903)->terms, 1); /* still ended, by pid */
+    HS_EQ_I64(fake_find(&t, 903)->kills, 1);
+    HS_CHECK(!rep.cg_killed); /* the subtree-wide write needs us outside */
+    HS_EQ_U64(rep.survived, 0);
+    drop_scope(root);
+}
+
 /* A scope that is not there is not an empty machine: the /proc ladder runs and
  * the report says so. This is the container path, exercised as a unit. */
 static void test_scope_absent(void)
@@ -576,11 +705,11 @@ static void test_scope_absent(void)
     (void)memset(&t, 0, sizeof(t));
     put(&t, 401, true, true);
     HS_EQ_I64(hs_scope_open(&sc, "/nonexistent/hs-scope"), 0);
-    HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep), 0);
-    HS_CHECK(!rep.by_cgroup);
-    HS_EQ_U64(rep.found, 1);
-    HS_EQ_U64(rep.termed, 1);
-    /* NULL is the same ladder, which is what hs_leftover_end() passes. */
+    /* A scope that was not opened is a scope we cannot read, and that is not
+     * the same thing as no scope: the pass refuses rather than widening. */
+    HS_CHECK(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep) < 0);
+    HS_EQ_I64(fake_find(&t, 401)->terms, 0);
+    /* NULL is the ladder, which is what hs_leftover_end() passes. */
     HS_EQ_I64(hs_leftover_scope_end(NULL, &fake_ops, &t, 100, 100, &rep), 0);
     HS_CHECK(!rep.by_cgroup);
 }
@@ -588,12 +717,15 @@ static void test_scope_absent(void)
 static const struct hs_test_case cases[] = {
     { "scope_boundary", test_scope_boundary },
     { "boot_children", test_boot_children },
+    { "pid_namespace", test_pid_namespace },
     { "scope_kill", test_scope_kill },
     { "scope_kill_missing", test_scope_kill_missing },
     { "scope_escape", test_scope_escape },
     { "scope_escape_without_kill", test_scope_escape_without_kill },
     { "scope_still_populated", test_scope_still_populated },
     { "scope_absent", test_scope_absent },
+    { "scope_unreadable", test_scope_unreadable },
+    { "scope_cannot_leave", test_scope_cannot_leave },
 };
 
 int main(int argc, char **argv)

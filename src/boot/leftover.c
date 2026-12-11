@@ -190,6 +190,16 @@ static bool sweep_round(const struct hs_scope *scope,
     return did;
 }
 
+/* Nothing left in the subtree, from wherever we are standing: the kernel's
+ * count when we are outside it, and "only this process" when we could not
+ * leave. The second one cannot be asked of cgroup.events -- it counts us. */
+static bool alone_in(const struct hs_scope *scope, bool can_kill_all)
+{
+    if (hs_scope_empty(scope))
+        return true;
+    return !can_kill_all && hs_scope_alone(scope);
+}
+
 /*
  * The processes on this machine that this pass is not ending, because they are
  * not in the subtree. Read-only, best effort, and deliberately just a number:
@@ -256,16 +266,21 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
      * which is the degraded answer and says so in the report.
      */
     if (scope) {
+        /* Fail closed. A scope that exists and cannot be read is not the same
+         * machine as no scope at all: the first is a boundary we cannot see
+         * through, the second is a machine with no boundary to keep. Widening
+         * the second into /proc is right; doing it for the first would turn a
+         * permission problem into a global kill. So an unreadable subtree ends
+         * nothing and says so, and the shutdown goes on to the mounts. */
         rc = hs_scope_pids(scope, &pids, &n);
-        if (rc == 0)
-            rep.by_cgroup = true;
-        else
-            rc = ops->list(&pids, &n, user); /* the directory went away */
+        if (rc < 0)
+            return rc;
+        rep.by_cgroup = true;
     } else {
         rc = ops->list(&pids, &n, user);
+        if (rc < 0)
+            return rc;
     }
-    if (rc < 0)
-        return rc;
     rep.found = n;
     /* calloc(0) is allowed to return NULL and "nothing of ours is running" is a
      * real answer; one slot keeps the loops over an empty range harmless and
@@ -330,10 +345,16 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
     {
         struct sweep sw;
         unsigned waited = 0;
-        /* Only a list that really came from the scope can be ended by the
-         * scope's own answers; a directory that vanished falls back to /proc
-         * for both the list and the stopping condition. */
-        bool in_scope = rep.by_cgroup && hs_scope_leave(scope) == 0;
+        /* Being in the subtree and being able to leave it are two different
+         * questions, and only the second one gates cgroup.kill. A PID 1 that
+         * cannot leave is still inside, and still must not be handed a
+         * subtree-wide write -- but it does not lose the list: the sweep keeps
+         * going by pid, which never touches us (hs_scope_pids drops this
+         * process), and "nothing left but me" is its stopping condition
+         * instead of the kernel's count. What must not happen is falling back
+         * to /proc here: that would be the boundary failing open. */
+        bool in_scope = rep.by_cgroup;
+        bool can_kill_all = in_scope && hs_scope_leave(scope) == 0;
 
         (void)memset(&sw, 0, sizeof(sw));
         /* The first list is in the sweep already: it has had its SIGTERM and,
@@ -365,7 +386,7 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
                 if (!gone[i])
                     left++;
             }
-            if (!did && (in_scope ? hs_scope_empty(scope) : left == 0))
+            if (!did && (in_scope ? alone_in(scope, can_kill_all) : left == 0))
                 break;
             if (waited >= wait_ms)
                 break;
@@ -382,7 +403,8 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
          * write. A fork storm is the one thing a per-process pass cannot
          * outrun, and a machine that will not go down because of one is the
          * worse failure. */
-        if (in_scope && !hs_scope_empty(scope) && hs_scope_kill(scope) == 0) {
+        if (can_kill_all && !hs_scope_empty(scope) &&
+            hs_scope_kill(scope) == 0) {
             rep.cg_killed = true;
             wait_scope_empty(scope, ops, user, wait_ms);
         }
@@ -392,7 +414,7 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
              * the log can say the machine went down with other people's
              * processes still running instead of implying it was empty. */
             rep.outside = count_outside(scope, ops, user);
-            if (hs_scope_empty(scope)) {
+            if (alone_in(scope, can_kill_all)) {
                 left = 0;
             } else {
                 /* The kernel's count beats our poll, and `survived` cannot

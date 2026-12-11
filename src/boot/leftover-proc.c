@@ -22,6 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 /* Reads the state character out of /proc/<pid>/stat: "1234 (name) S ...".
@@ -180,7 +181,23 @@ int hs_leftover_list_dir(const char *dir, pid_t **pids, size_t *n)
 
 int hs_leftover_list_rest(pid_t **pids, size_t *n)
 {
-    return hs_leftover_list_dir("/proc", pids, n);
+    struct stat ref;
+    int rc = hs_leftover_list_dir("/proc", pids, n);
+
+    if (rc < 0)
+        return rc;
+    /* No /proc/self/ns means a kernel without PID namespaces, which means one
+     * namespace and one owner. Anything else that stops us from reading our
+     * own namespace leaves us unable to prove ownership, and this pass ends
+     * only what it can prove. */
+    if (hs_leftover_self_ns(&ref)) {
+        hs_leftover_keep_owned("/proc", &ref, *pids, n);
+        return 0;
+    }
+    if (errno == ENOENT)
+        return 0;
+    *n = 0;
+    return 0;
 }
 
 /* The children of PID 1 that are already running, read from `dir`: at S5.4
@@ -190,11 +207,18 @@ int hs_leftover_list_rest(pid_t **pids, size_t *n)
  * nobody else is going to claim it either. */
 int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
 {
-    pid_t self = getpid();
-    pid_t *v = NULL;
+    struct child {
+        pid_t pid;
+        pid_t ppid;
+        bool ours;
+    };
+    struct child *v = NULL;
     size_t count = 0;
     size_t cap = 0;
+    size_t i;
+    pid_t self = getpid();
     DIR *d;
+    bool changed;
 
     if (!dir || !pids || !n)
         return -EINVAL;
@@ -227,14 +251,14 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
             continue;
         if (stat_fields(dir, (pid_t)pid, &state, &parent) < 0)
             continue;
-        /* Children of PID 1 and nobody else: a kernel thread's parent is 2, so
-         * this also keeps them out without a second read. A zombie is already
-         * gone for our purpose and will be reaped. */
-        if (parent != 1 || state == 'Z' || state == 'X')
+        /* A zombie is already gone for our purpose and will be reaped. A
+         * kernel thread is not a process we can move or signal; its parent is
+         * 2, so the walk below would never reach it anyway. */
+        if (state == 'Z' || state == 'X')
             continue;
         if (count == cap) {
             size_t want = cap ? cap * 2 : 8;
-            pid_t *grown = realloc(v, want * sizeof(*grown));
+            struct child *grown = realloc(v, want * sizeof(*grown));
 
             if (!grown) {
                 free(v);
@@ -244,12 +268,102 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
             v = grown;
             cap = want;
         }
-        v[count++] = (pid_t)pid;
+        v[count].pid = (pid_t)pid;
+        v[count].ppid = parent;
+        v[count].ours = false;
+        count++;
     }
     (void)closedir(d);
-    *pids = v;
-    *n = count;
+
+    /*
+     * The whole descent, not just the children.
+     *
+     * Moving a process into a cgroup does not move its existing children with
+     * it -- the kernel only guarantees inheritance for forks that happen
+     * afterwards. At S5.4 the boot chain is usually one level deep, but "the
+     * initramfs started a helper that started a worker" is a shape that
+     * exists, and taking only ppid == 1 would leave the worker outside the
+     * boundary this pass is building. So the filter is "has PID 1 as an
+     * ancestor", found by walking the table until it stops growing.
+     */
+    do {
+        changed = false;
+        for (i = 0; i < count; i++) {
+            size_t j;
+
+            if (v[i].ours || v[i].ppid == 1) {
+                changed |= !v[i].ours;
+                v[i].ours = true;
+                continue;
+            }
+            for (j = 0; j < count; j++) {
+                if (v[j].ours && v[j].pid == v[i].ppid) {
+                    v[i].ours = true;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    } while (changed);
+
+    {
+        pid_t *out = NULL;
+        size_t kept = 0;
+
+        for (i = 0; i < count; i++) {
+            if (!v[i].ours)
+                continue;
+            if (kept == 0) {
+                out = malloc(count * sizeof(*out));
+                if (!out) {
+                    free(v);
+                    return -ENOMEM;
+                }
+            }
+            out[kept++] = v[i].pid;
+        }
+        free(v);
+        *pids = out;
+        *n = kept;
+    }
     return 0;
+}
+
+/*
+ * Ownership without a cgroup: the PID namespace.
+ *
+ * A container that shares the host's PID namespace, or that has the host's
+ * /proc bind-mounted, shows us processes we do not own -- and without a scope
+ * /proc is the only list there is. The kernel already answers "whose namespace
+ * is this": /proc/<pid>/ns/pid is a link to the namespace object, and two
+ * processes in the same namespace stat to the same inode. A process we cannot
+ * prove is in ours is not ours.
+ */
+void hs_leftover_keep_owned(const char *dir, const struct stat *ref, pid_t *pids,
+                            size_t *n)
+{
+    size_t i;
+    size_t kept = 0;
+
+    for (i = 0; i < *n; i++) {
+        char path[512];
+        struct stat st;
+
+        (void)snprintf(path, sizeof(path), "%s/%ld/ns/pid", dir,
+                       (long)pids[i]);
+        if (stat(path, &st) != 0)
+            continue;
+        if (st.st_dev != ref->st_dev || st.st_ino != ref->st_ino)
+            continue;
+        pids[kept++] = pids[i];
+    }
+    *n = kept;
+}
+
+/* Our own namespace, or false when there is none to read. */
+bool hs_leftover_self_ns(struct stat *ref)
+{
+    return stat("/proc/self/ns/pid", ref) == 0;
 }
 
 /* Adopt once, at S5.4. A process that refuses to move (a kernel thread, one
@@ -270,6 +384,16 @@ int hs_leftover_adopt(const struct hs_scope *scope, size_t *adopted)
     rc = hs_leftover_boot_children("/proc", &pids, &n);
     if (rc < 0)
         return rc;
+    /* Same namespace or it is not ours to move: in a container sharing the
+     * host's PID namespace, a ppid == 1 match can be somebody else's child. */
+    {
+        struct stat ref;
+
+        if (hs_leftover_self_ns(&ref))
+            hs_leftover_keep_owned("/proc", &ref, pids, &n);
+        else
+            n = 0;
+    }
     for (i = 0; i < n; i++) {
         if (hs_scope_add(scope, pids[i]) == 0)
             ok++;

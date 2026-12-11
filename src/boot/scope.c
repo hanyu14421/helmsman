@@ -219,6 +219,27 @@ bool hs_scope_events_empty(const char *text)
     return false;
 }
 
+bool hs_scope_alone(const struct hs_scope *s)
+{
+    pid_t *pids = NULL;
+    size_t n = 0;
+    size_t i;
+    pid_t self = getpid();
+    bool alone;
+
+    if (!s)
+        return false;
+    if (read_pids(s, true, &pids, &n) < 0)
+        return false; /* an unreadable list is not "alone" */
+    alone = n > 0;
+    for (i = 0; i < n; i++) {
+        if (pids[i] != self)
+            alone = false;
+    }
+    free(pids);
+    return alone;
+}
+
 bool hs_scope_empty(const struct hs_scope *s)
 {
     char path[HS_SCOPE_PATH_MAX];
