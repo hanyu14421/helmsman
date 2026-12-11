@@ -61,22 +61,33 @@ static struct conn *find_conn(struct hs_control *ctl, int fd)
     return NULL;
 }
 
-/* Asks the loop to report writability, once. Failure is not fatal: the queue
- * just stays put until the next append tries again. */
-static void arm_write(struct conn *c)
+/*
+ * Asks the loop to report writability. A failure here is not cosmetic: the
+ * queue holds bytes nobody will ever be told about, so the client waits for a
+ * reply the manager has already given up sending. The caller drops the
+ * connection instead of leaving a half-alive one behind.
+ */
+static int arm_write(struct conn *c)
 {
     if (c->want_write)
-        return;
-    if (hs_loop_set_fd_events(c->src, HS_EV_IN | HS_EV_OUT) == 0)
-        c->want_write = true;
+        return 0;
+    if (hs_loop_set_fd_events(c->src, HS_EV_IN | HS_EV_OUT) != 0)
+        return -1;
+    c->want_write = true;
+    return 0;
 }
 
-static void disarm_write(struct conn *c)
+/* The same in reverse: an OUT event that cannot be unregistered is a
+ * level-triggered wakeup the loop will deliver forever, so the connection has
+ * to go rather than spin. */
+static int disarm_write(struct conn *c)
 {
     if (!c->want_write)
-        return;
-    if (hs_loop_set_fd_events(c->src, HS_EV_IN) == 0)
-        c->want_write = false;
+        return 0;
+    if (hs_loop_set_fd_events(c->src, HS_EV_IN) != 0)
+        return -1;
+    c->want_write = false;
+    return 0;
 }
 
 /* Pushes as much of the queue as the socket will take right now.
@@ -90,18 +101,36 @@ static int conn_flush(struct conn *c)
 
         if (pending == 0)
             break;
-        w = write(c->fd, hs_ctl_out_data(&c->out), pending);
+        /*
+         * send() with MSG_NOSIGNAL, not write(): the peer can be gone between
+         * the moment the loop said "writable" and this call, and a plain write
+         * to a closed socket raises SIGPIPE, whose default action is death.
+         * Under PID 1 the kernel would ignore it; under --allow-non-pid1 it
+         * would take the whole manager down over one rude client.
+         */
+        w = send(c->fd, hs_ctl_out_data(&c->out), pending, MSG_NOSIGNAL);
         if (w < 0) {
             if (errno == EINTR)
                 continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK)
                 return 0;
+            /* EPIPE and ECONNRESET both mean the client is gone. Say so once:
+             * a connection that dies mid-reply is normal, a connection that
+             * dies without a trace is not. */
+            hs_log_errno(HS_LOG_WARN, errno,
+                         "control: send to a client failed, dropping it");
+            return -1;
+        }
+        if (w == 0) {
+            /* No progress on a non-empty queue. Sockets do not do this, but a
+             * loop that trusts it would spin forever if one ever did. */
+            hs_log(HS_LOG_WARN,
+                   "control: send made no progress, dropping the connection");
             return -1;
         }
         hs_ctl_out_consume(&c->out, (size_t)w);
     }
-    disarm_write(c);
-    return 0;
+    return disarm_write(c);
 }
 
 int hs_ctl_conn_send(struct hs_control *ctl, struct conn *c, const char *buf,
@@ -126,7 +155,12 @@ int hs_ctl_conn_send(struct hs_control *ctl, struct conn *c, const char *buf,
         drop_conn(ctl, c);
         return -ENOSPC;
     }
-    arm_write(c);
+    if (arm_write(c) != 0) {
+        hs_log(HS_LOG_WARN,
+               "control: cannot watch a connection for writability, dropping it");
+        drop_conn(ctl, c);
+        return -ENOSPC;
+    }
     return 0;
 }
 
@@ -315,13 +349,22 @@ static void on_accept(struct hs_loop *loop, int fd, uint32_t events, void *user)
             (void)close(cfd);
             continue;
         }
-        /* An accepted descriptor does not inherit O_NONBLOCK and has no
-         * close-on-exec: without this a forked service keeps the control
-         * connection alive and see drop_conn(). */
-        (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
-        /* Non-blocking because the flush path must never be able to wait on a
-         * client: EAGAIN means "come back when writable", not "sleep". */
-        (void)fcntl(cfd, F_SETFL, O_NONBLOCK);
+        /*
+         * An accepted descriptor does not inherit O_NONBLOCK and has no
+         * close-on-exec: without the first a forked service keeps the control
+         * connection alive past drop_conn(), without the second the flush path
+         * could block on a client. Both are load-bearing, so a failure means
+         * the connection cannot be served to spec -- refuse it here instead of
+         * registering a descriptor that quietly lost a guarantee.
+         */
+        if (fcntl(cfd, F_SETFD, FD_CLOEXEC) != 0 ||
+            fcntl(cfd, F_SETFL, O_NONBLOCK) != 0) {
+            hs_log_errno(HS_LOG_WARN, errno,
+                         "control: cannot prepare an accepted connection");
+            (void)close(cfd);
+            free(c);
+            continue;
+        }
         /* 32 KiB of kernel buffer per client is generous for text and keeps a
          * client that stops reading from pinning 200 KiB of PID 1's memory
          * before our own queue even sees it. */

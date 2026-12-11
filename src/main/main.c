@@ -388,6 +388,16 @@ int main(int argc, char **argv)
 
     hs_log_set_level(opts.level);
 
+    /*
+     * A client that hangs up in the middle of a reply must cost a connection,
+     * not the manager. Under PID 1 the kernel already ignores signals with no
+     * handler, so this protects development mode -- where SIGPIPE's default
+     * action would take down the process that is supposed to outlive it. Forked
+     * services are unaffected: child_signals() puts SIGPIPE back to SIG_DFL
+     * before exec, and a service that wants to die on a broken pipe still does.
+     */
+    (void)signal(SIGPIPE, SIG_IGN);
+
     /* PID 1 first, before anything this process could do to the machine. The
      * check used to sit after the early-boot run, so `helmsman --early-boot`
      * started mounting and only then refused -- a non-PID-1 process has no

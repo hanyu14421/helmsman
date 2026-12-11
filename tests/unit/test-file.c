@@ -86,6 +86,29 @@ static void test_empty(void)
     (void)unlink(path);
 }
 
+/* A read that fails halfway is an error, not a short file: returning what was
+ * read so far would turn a hardware problem into a valid-looking config. */
+static void test_directory(void)
+{
+    char *text;
+    size_t len = 0;
+
+    errno = 0;
+    text = hs_file_read("/tmp", 1024, &len);
+    HS_EQ_PTR(text, NULL);
+    HS_EQ_I64(errno, EIO);
+}
+
+static void test_bad_args(void)
+{
+    size_t len = 0;
+    char *text;
+
+    HS_EQ_PTR(hs_file_read(NULL, 16, &len), NULL);
+    HS_EQ_PTR(hs_file_read("/etc/hostname", 16, NULL), NULL);
+    (void)text;
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -93,6 +116,8 @@ int main(int argc, char **argv)
         { "limits", test_limits },
         { "missing", test_missing },
         { "empty", test_empty },
+        { "directory", test_directory },
+        { "bad-args", test_bad_args },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

@@ -385,6 +385,10 @@ static inline bool is_failure(stopped_reason_t r) {
 - **整行或没有**：append 只接受完整的一行，半行会让下一条回复接在别人后面。冲刷前的压缩只做一次 memmove，不做环形缓冲：8 KiB 里绕来绕去的复杂度换不来任何东西。
 - **`shutdown` 前冲一次队列**：循环停下来之后没人再冲刷，所以这条命令的应答先 `hs_ctl_flush_all()`（最多 poll 100 ms）再关服，"正在关闭"不会变成客户端看到的掉线。
 - **订阅者断开就是普通断线**：没有清理逻辑，也没有"最后一个订阅者走了要做什么"——事件推给连接，连接没了就不推。
+- **写一个已经断开的 socket 不能杀死管理器**：`send(..., MSG_NOSIGNAL)` 写控制连接，`main()` 里还把 `SIGPIPE` 置为忽略。两道都要，因为它们的失效条件不同：`MSG_NOSIGNAL` 只管这一个 socket，`SIG_IGN` 管所有还没来得及被 epoll 报成 `EPOLLERR` 的写。核对待 fork 的子进程：`child_signals()` 在 exec 前把 `SIGPIPE` 复位成 `SIG_DFL`，服务的行为不被管理器改掉（`yes | head` 该死还是死）。PID 1 本身有内核兜底，这条主要是给 `--allow-non-pid1`：开发模式下管理器不该被一个客户端挂断带走。
+- **epoll 报 `ERR`/`HUP` 先于写**：循环里先看 `HS_EV_ERR|HS_EV_HUP` 再处理 `HS_EV_OUT`，所以"客户端已经走了"这条路径绝大多数情况下走不到写，走不到写就不会有 `EPIPE`。剩下的窗口是 RST 在 `epoll_wait` 返回之后、`send` 之前到达，这个窗口按微秒算，只能靠上面两道兜住，测不出来——所以 `tests/integration/hangup.sh` 断言的是"管理器还活着、还答得动、并且记了一条 warn"，不是"必须观察到 `EPIPE`"。
+- **fd 的两个保证在 accept 处当场兑现**：`FD_CLOEXEC`（服务不能继承控制连接，否则断开后 epoll 里留下永远 HUP 的死注册）与 `O_NONBLOCK`（冲刷永不等客户端）。任一个 `fcntl` 失败就关掉这个连接并记一条 errno——注册一个"丢了保证"的 fd，等于把一个已经踩过的 bug 换个入口再放进来。
+- **`arm_write` / `disarm_write` 失败也要断开**：注册 `EPOLLOUT` 失败意味着队列里的字节永远不会被通知发送，客户端会一直等一条已经写好的回复；注销失败意味着水平触发的可写事件会被无限投递，循环空转。两种都不是"留在那里下次再试"能解决的，所以它们返回错误，由调用方 `drop_conn()`。
 - **有控制面时不自动退出**：`quit_when_idle` 只在没有控制面的开发模式下启用，"全部停了"是客户端可以再拉起来的状态。
 - 客户端 `helmsmanctl` 只做"连一次、发一条、打一行"（`subscribe` 是唯一例外：发一条，然后一直打），重试/等待属于管理器。
 
