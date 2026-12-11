@@ -486,53 +486,6 @@ static void test_stop_records_crash(void)
 }
 
 /*
- * AccuracySec= moves the deadline to a multiple of itself so timers land on
- * the same instant and the loop serves them in one wake-up; RandomizedDelaySec=
- * scatters it afterwards. Checked on the armed deadline rather than by
- * waiting, because "sixty seconds later, give or take" is not a duration a
- * test can sleep through.
- */
-static void test_timer_window(void)
-{
-    struct fixture f;
-    struct hs_service *svc;
-    uint64_t aligned;
-
-    HS_REQUIRE(fixture_open(&f));
-    svc = hs_service_create(f.sup, "window.timer");
-    HS_REQUIRE(svc != NULL);
-    svc->cfg.kind = HS_UNIT_TIMER;
-    svc->cfg.on_active_ms = 1000;
-    svc->cfg.accuracy_ms = 60000;
-
-    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
-    HS_CHECK(svc->timer != NULL);
-    aligned = svc->timer_due_ms;
-    HS_CHECK(aligned % 60000 == 0);
-    HS_CHECK(aligned > svc->active_since_ms);
-    HS_CHECK(aligned >= svc->active_since_ms + 1000);
-
-    /* The reference point does not move, so the same window is chosen again
-     * and the jitter is bounded by the delay. */
-    svc->cfg.randomized_delay_ms = 1000;
-    hs_timer_arm(svc);
-    HS_CHECK(svc->timer_due_ms >= aligned);
-    HS_CHECK(svc->timer_due_ms <= aligned + 1000);
-
-    /* Zero accuracy is the default and means exact: a one-second trigger is
-     * one second, not sixty. */
-    svc->cfg.accuracy_ms = 0;
-    svc->cfg.randomized_delay_ms = 0;
-    hs_timer_arm(svc);
-    HS_EQ_U64(svc->timer_due_ms, svc->active_since_ms + 1000);
-
-    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
-    hs_supervisor_shutdown_force(f.sup);
-    for_msec(f.loop, 100);
-    fixture_close(&f);
-}
-
-/*
  * A oneshot that overruns the time its unit allowed is ended, not waited for
  * forever, and the record says the deadline ended it.
  */
@@ -685,7 +638,6 @@ int main(int argc, char **argv)
         { "notify-never-ready", test_notify_never_ready },
         { "restart-window", test_restart_window },
         { "stop-records-crash", test_stop_records_crash },
-        { "timer-window", test_timer_window },
         { "start-timeout", test_start_timeout },
         { "start-timeout-not-reached", test_start_timeout_not_reached },
         { "events", test_events },

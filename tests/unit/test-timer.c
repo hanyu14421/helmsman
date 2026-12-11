@@ -114,6 +114,7 @@ static void rejects(void)
         "[Timer]\nOnActiveSec=1\n[Socket]\nListenStream=/tmp/x.sock\n",
         "[Timer]\nOnCalendar=daily\nPersistent=maybe\n",
         "[Timer]\nOnCalendar=daily\nUnit=other.timer\n",
+        "[Timer]\nOnCalendar=daily\nUnit=../outside.service\n",
         "[Timer]\nOnCalendar=daily\nUnit=other.socket\n",
     };
     size_t i;

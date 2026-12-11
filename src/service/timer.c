@@ -220,16 +220,26 @@ static uint64_t consider(uint64_t best, uint64_t cand, uint64_t now)
     return best;
 }
 
+/* Monotonic milliseconds never approach the top of the type, but a deadline
+ * is arithmetic on configuration, and a wrapped deadline is a timer that fires
+ * immediately and forever. Saturating costs one branch. */
+static uint64_t sat_add(uint64_t a, uint64_t b)
+{
+    return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
 /* A number in [0, bound]. Jitter does not need to be unpredictable, only
  * different on every boot and every machine: getrandom when the kernel has
- * it, the clock and the pid otherwise. */
+ * it, the clock and the pid otherwise. GRND_NONBLOCK because this runs in
+ * PID 1 during early boot: blocking on an uninitialised pool would stop the
+ * whole manager, and a slightly predictable delay is not worth that. */
 static uint64_t rand_up_to(uint64_t bound)
 {
     uint64_t v;
 
     if (bound == 0)
         return 0;
-    if (getrandom(&v, sizeof(v), 0) != (ssize_t)sizeof(v))
+    if (getrandom(&v, sizeof(v), GRND_NONBLOCK) != (ssize_t)sizeof(v))
         v = hs_clock_monotonic_msec() * 1103515245u + (uint64_t)getpid();
     return v % (bound + 1);
 }
@@ -250,9 +260,15 @@ static uint64_t grain(const struct hs_service *svc, uint64_t due)
 
     if (due == UINT64_MAX)
         return due;
-    if (acc > 1)
-        due = (due + acc - 1) / acc * acc;
-    return due + rand_up_to(svc->cfg.randomized_delay_ms);
+    if (acc > 1) {
+        /* Round up without `(due + acc - 1)`: that sum is the one place the
+         * two numbers could overflow into a deadline in the past. */
+        uint64_t over = due % acc;
+
+        if (over != 0)
+            due = sat_add(due, acc - over);
+    }
+    return sat_add(due, rand_up_to(svc->cfg.randomized_delay_ms));
 }
 
 static uint64_t calendar_due(const char *text, uint64_t now_mono,
@@ -282,14 +298,18 @@ static uint64_t next_due(struct hs_service *svc, uint64_t now,
     size_t i;
 
     if (c->on_boot_ms != UINT64_MAX && !svc->timer_boot_done)
-        best = consider(best, svc->sup->boot_ms + c->on_boot_ms, now);
+        best = consider(best, sat_add(svc->sup->boot_ms, c->on_boot_ms), now);
     if (c->on_active_ms != UINT64_MAX && !svc->timer_active_done)
-        best = consider(best, svc->active_since_ms + c->on_active_ms, now);
+        best = consider(best, sat_add(svc->active_since_ms, c->on_active_ms),
+                        now);
     if (target && c->on_unit_active_ms != UINT64_MAX && target->started_ms != 0)
-        best = consider(best, target->started_ms + c->on_unit_active_ms, now);
+        best = consider(best,
+                        sat_add(target->started_ms, c->on_unit_active_ms), now);
     if (target && c->on_unit_inactive_ms != UINT64_MAX &&
         target->stopped_ms != 0)
-        best = consider(best, target->stopped_ms + c->on_unit_inactive_ms, now);
+        best = consider(best,
+                        sat_add(target->stopped_ms, c->on_unit_inactive_ms),
+                        now);
     for (i = 0; i < c->on_calendar.len; i++)
         best = consider(best, calendar_due(c->on_calendar.items[i], now,
                                            now_real_usec),
@@ -313,20 +333,35 @@ static void on_timer_due(struct hs_loop *loop, void *user)
      * broken unit into a reboot loop. */
     if (svc->cfg.persistent && svc->cfg.on_calendar.len > 0)
         stamp_write(svc->name);
-    /* Both one-shot triggers are spent by the first fire; the repeating ones
-     * are recomputed below from a fresh reference point. */
-    svc->timer_boot_done = true;
-    svc->timer_active_done = true;
+    /* Each one-shot trigger is spent when *its own* deadline has passed, not
+     * when this fire happens. A single fire may serve both (a shared
+     * AccuracySec= window), but OnBootSec=10s and OnActiveSec=30s must not
+     * cancel each other just because the first one fired. The deadline is the
+     * ungrained one: the window only moves the wake-up, not what was asked
+     * for. The repeating triggers are recomputed below instead. */
+    {
+        uint64_t now = hs_clock_monotonic_msec();
+
+        if (svc->cfg.on_boot_ms != UINT64_MAX &&
+            sat_add(svc->sup->boot_ms, svc->cfg.on_boot_ms) <= now)
+            svc->timer_boot_done = true;
+        if (svc->cfg.on_active_ms != UINT64_MAX &&
+            sat_add(svc->active_since_ms, svc->cfg.on_active_ms) <= now)
+            svc->timer_active_done = true;
+    }
 
     target_name(svc, name, sizeof(name));
     target = hs_supervisor_find(svc->sup, name);
     if (!target) {
+        /* A missing service is worth saying once per fire, but not worth
+         * stopping the clock: a repeating timer whose service appears later
+         * must still be armed when it does. */
         hs_log(HS_LOG_WARN, "timer %s: no %s to start", svc->name, name);
-        return;
+    } else {
+        hs_log(HS_LOG_INFO, "timer %s: due, starting %s", svc->name, name);
+        if (hs_supervisor_start(svc->sup, target) != 0)
+            hs_log(HS_LOG_WARN, "timer %s: %s did not start", svc->name, name);
     }
-    hs_log(HS_LOG_INFO, "timer %s: due, starting %s", svc->name, name);
-    if (hs_supervisor_start(svc->sup, target) != 0)
-        hs_log(HS_LOG_WARN, "timer %s: %s did not start", svc->name, name);
     hs_timer_arm(svc);
 }
 

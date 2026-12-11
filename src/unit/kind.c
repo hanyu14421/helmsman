@@ -5,10 +5,27 @@
  */
 #include "helmsman/calendar.h"
 #include "helmsman/compat.h"
+#include "helmsman/install.h"
 #include "helmsman/unit.h"
 
 #include <stdint.h>
 #include <string.h>
+
+/* A name where a unit name is wanted: not a path, not blank, not longer than
+ * the loader will ever look up. The suffix rules below still decide the kind;
+ * this only rejects what could never resolve. */
+static bool plausible_name(const char *name)
+{
+    size_t i;
+
+    if (!name || !name[0] || strlen(name) >= HS_UNIT_NAME_MAX)
+        return false;
+    for (i = 0; name[i]; i++) {
+        if (name[i] == '/' || name[i] == ' ' || name[i] == '\t')
+            return false;
+    }
+    return true;
+}
 
 /* `x.timer`, not `.timer` and not `xtimer`: a suffix needs a name in front. */
 static bool ends_with_kind(const char *name, const char *suffix)
@@ -44,9 +61,12 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                         "a timer needs at least one trigger", NULL);
         /* `Unit=` with nothing after it is already "unset" by the loader, so
          * only a name that names the wrong kind of thing is left to reject. */
-        if (cfg->unit && cfg->unit[0] &&
-            (ends_with_kind(cfg->unit, ".timer") ||
-             ends_with_kind(cfg->unit, ".socket")))
+        if (cfg->unit && cfg->unit[0] && !plausible_name(cfg->unit))
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "Unit= must be a unit name, not a path", NULL);
+        else if (cfg->unit && cfg->unit[0] &&
+                 (ends_with_kind(cfg->unit, ".timer") ||
+                  ends_with_kind(cfg->unit, ".socket")))
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
                         "Unit= must name a service: a timer starts a "
                         "program, not another trigger",
@@ -74,9 +94,12 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
                         "a socket unit needs ListenStream= or ListenDatagram=",
                         NULL);
-        if (cfg->service && cfg->service[0] &&
-            (ends_with_kind(cfg->service, ".socket") ||
-             ends_with_kind(cfg->service, ".timer")))
+        if (cfg->service && cfg->service[0] && !plausible_name(cfg->service))
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "Service= must be a unit name, not a path", NULL);
+        else if (cfg->service && cfg->service[0] &&
+                 (ends_with_kind(cfg->service, ".socket") ||
+                  ends_with_kind(cfg->service, ".timer")))
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
                         "Service= must name a service: a socket starts a "
                         "program, not another trigger",

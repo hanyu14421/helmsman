@@ -427,6 +427,14 @@ static void socket_keys(void)
                             &cfg, &diags);
     HS_REQUIRE(has_error(&diags, "Service= must name a service"));
     hs_service_config_free(&cfg);
+
+    /* A path is not a unit name: it could never resolve, and accepting it
+     * would put the mistake at the first connection instead of at load. */
+    load_socket_bad("[Socket]\nListenStream=/run/x.sock\n"
+                            "Service=../outside.service\n",
+                            &cfg, &diags);
+    HS_REQUIRE(has_error(&diags, "Service= must be a unit name"));
+    hs_service_config_free(&cfg);
 }
 
 int main(void)
