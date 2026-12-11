@@ -73,13 +73,14 @@ static void test_table_shape(void)
                                        "S5.3", "S5.5", "S6", "S7", "S8" };
     size_t i;
 
-    /* The machine-level block is exactly S5 through S5.5: those, and only
-     * those, step aside in a container, because the runtime already owns the
-     * root, the cgroups and the mounts. S6/S8 write /etc and /run and a
-     * container still has those. */
+    /* The machine-level block is S5 through S5.5 -- the runtime already owns
+     * the root, the cgroups and the mounts -- plus S7: the entropy pool is the
+     * host's, so stirring the host's own bytes back into it does nothing, and
+     * the seed file would live in a /var owned by the runtime. S6/S8 write
+     * /etc and /run, which a container still has of its own. */
     static const bool machine[] = { false, false, false, false, false,
                                     false, false, true,  true,  true,
-                                    true,  true,  false, false, false };
+                                    true,  true,  false, true,  false };
     static const bool run_fs[] = { false, false, false, false, false,
                                    false, true,  false, false, false,
                                    false, false, false, false, false };

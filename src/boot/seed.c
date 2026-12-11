@@ -142,9 +142,17 @@ static int s7_exec(struct hs_boot *b)
     return 0;
 }
 
-/* No verify: there is no way to read back what was written into the pool, and
- * a stage that cannot check its own work must not pretend to. */
-const struct hs_stage hs_stage_s7 = { "S7", "random-seed", false, false, s7_pre,
+/*
+ * No verify: there is no way to read back what was written into the pool, and
+ * a stage that cannot check its own work must not pretend to.
+ *
+ * skip_in_container: the pool being stirred belongs to the host kernel, so
+ * mixing 512 bytes of the host's own entropy back into it is a no-op, and the
+ * file would sit in a /var that the runtime owns -- an image layer or a bind
+ * mount somebody else keeps. Entropy we do not own, written where we do not
+ * belong. systemd skips its random seed in containers for the same reason.
+ */
+const struct hs_stage hs_stage_s7 = { "S7", "random-seed", true, false, s7_pre,
                                       s7_exec, NULL };
 
 /* ---- the shutdown half --------------------------------------------------- */
