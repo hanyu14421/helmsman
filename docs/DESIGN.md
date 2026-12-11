@@ -738,13 +738,21 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 
 **关机目标是三种，不是一个**：
 
-| 目标 | 裸机 | 容器 |
-|---|---|---|
-| `poweroff` | `reboot(RB_POWER_OFF)` | **退化为 exit** |
-| `reboot` | `reboot(RB_AUTOBOOT)` | **退化为 exit** |
-| `halt` | `reboot(RB_HALT_SYSTEM)` | 退化为 exit |
+| 目标 | 裸机 | 容器（有 `CAP_SYS_BOOT`） | 容器（`EPERM`） |
+|---|---|---|---|
+| `poweroff` | `reboot(RB_POWER_OFF)` | 结束命名空间，运行时销毁容器 | 退化为 exit |
+| `reboot` | `reboot(RB_AUTOBOOT)` | 结束命名空间，运行时重启容器 | 退化为 exit |
+| `halt` | `reboot(RB_HALT_SYSTEM)` | 结束命名空间，运行时停容器 | 退化为 exit |
 
 容器里**照样调用 `reboot(2)`，然后接受它失败**。这看着别扭，但不试就不知道：多数运行时剥掉了 `CAP_SYS_BOOT`，于是 `EPERM` 是预期答案，按 `exit` 收尾；真给了能力的运行时里，PID namespace 的 `init` 调 `reboot` 结束的是这个命名空间，正是容器该有的语义。systemd-shutdown 也是这么做的（`(void) reboot(cmd); if (ERRNO_IS_PRIVILEGE(errno) && in_container) return 0;`），凭空跳过这一步只会让我们少一条"到底是没能力还是没走到"的证据。
+
+这不是推演，有实测：droidspaces v7.2.0 在 Android 14 / aarch64 上跑 systemd 262 的 Arch 容器，`reboot` 打出 `Rebooting.` 之后运行时接一句 `Container archlinux is now Rebooting....`，接着同一个容器重新走了整遍开机到 `login:`——`reboot(2)` 结束的是命名空间，运行时看到 init 退出就把它拉起来。`poweroff` 走同一段的 `Powering off.`，然后回到宿主的 shell，容器被销毁而不是整机下电。所以"容器里 reboot 等于 no-op"是错的，我们的顺序（先试、`EPERM` 才 exit）也与这条实测一致。
+
+同一份日志钉住两件我们照抄的事，和一件故意不抄的事：
+
+- **先杀后卸**。第二段是 `Sending SIGTERM to remaining processes...`、`Sending SIGKILL to remaining processes...`，之后才进 unmount 循环。我们的 `hs_leftover_scope_end()` 也在卸载之前，顺序相同；差别只在它是两轮广播，我们是逐 pid 记账、新来者下一轮升级（`swept` 那一行就是它没有的）。
+- **容器里 systemd-shutdown 不做文件系统收尾**：`need_umount / need_swapoff / need_loop_detach / need_dm_detach / need_md_detach` 全部被 `!in_container` 关掉，因为那些挂载在 `umount.target` 阶段已由 manager 摘过，剩下的整个命名空间会随 init 退出消失。
+- **我们仍然卸**。差异是结构性的：helmsman 没有 mount 单元，`mountinfo` 那一遍是唯一的清单，跳过它等于没有任何人摘 `/storage/emulated/0` 这类运行时塞进来的挂载；而卸载发生在私有挂载命名空间里，只放掉我们自己的引用，动不到宿主。
 
 正确做法与 systemd 一致：**PID 1 正常收尾后 `_exit(exit_code)`**，把结果作为退出码交还给容器运行时。
 
