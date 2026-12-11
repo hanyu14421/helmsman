@@ -73,10 +73,24 @@ static void test_table_shape(void)
                                        "S5.3", "S5.5", "S6", "S8" };
     size_t i;
 
+    /* The machine-level block is exactly S5 through S5.5: those, and only
+     * those, step aside in a container, because the runtime already owns the
+     * root, the cgroups and the mounts. S6/S8 write /etc and /run and a
+     * container still has those. */
+    static const bool machine[] = { false, false, false, false, false,
+                                    false, false, true,  true,  true,
+                                    true,  true,  false, false };
+    static const bool run_fs[] = { false, false, false, false, false,
+                                   false, true,  false, false, false,
+                                   false, false, false, false };
+
     fresh();
     HS_EQ_U64(nstages, sizeof(ids) / sizeof(ids[0]));
-    for (i = 0; i < nstages; i++)
+    for (i = 0; i < nstages; i++) {
         HS_EQ_STR(stages[i].id, ids[i]);
+        HS_CHECK(stages[i].skip_in_container == machine[i]);
+        HS_CHECK(stages[i].replaces_progress_fs == run_fs[i]);
+    }
     cleanup();
 }
 
