@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1250" height="1140" viewBox="0 0 1250 1140">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3a3a3a"/></marker></defs>
+<rect width="1250" height="1140" fill="#ffffff"/>
+<text x="52" y="50" font-family="Noto Sans CJK SC" font-size="25" font-weight="600" fill="#111">关机残留清理：逐个进程结束，整刀切是最后手段</text>
+<text x="52" y="74" font-family="Noto Sans CJK SC" font-size="13.5" fill="#666">leftover.c　实线是流程，虚线框是这么做的理由</text>
+<rect x="52" y="96" width="430" height="64" rx="10" fill="#f4f6f8" stroke="#2b2b2b" stroke-width="1.6"/>
+<text x="267.0" y="124.9" font-family="Noto Sans CJK SC" font-size="17" font-weight="600" fill="#1a1a1a" text-anchor="middle">清点：第一遍读两张表</text>
+<text x="267.0" y="147.7" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">/proc ∪ cgroup.procs，按 pid 去重，记账 found</text>
+<rect x="52" y="182" width="430" height="52" rx="10" fill="#f4f6f8" stroke="#2b2b2b" stroke-width="1.6"/>
+<text x="267.0" y="204.9" font-family="Noto Sans CJK SC" font-size="17" font-weight="600" fill="#1a1a1a" text-anchor="middle">对每一个 SIGTERM</text>
+<text x="267.0" y="227.7" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">不在清单里的不管：那是我们自己的人</text>
+<rect x="52" y="256" width="430" height="52" rx="10" fill="#f4f6f8" stroke="#2b2b2b" stroke-width="1.6"/>
+<text x="267.0" y="278.9" font-family="Noto Sans CJK SC" font-size="17" font-weight="600" fill="#1a1a1a" text-anchor="middle">宽限：100 ms 一步，最长 3 s</text>
+<text x="267.0" y="301.7" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">termed 记账；走了的不进下一段</text>
+<rect x="52" y="330" width="430" height="52" rx="10" fill="#f4f6f8" stroke="#2b2b2b" stroke-width="1.6"/>
+<text x="267.0" y="352.9" font-family="Noto Sans CJK SC" font-size="17" font-weight="600" fill="#1a1a1a" text-anchor="middle">仍在的 SIGKILL</text>
+<text x="267.0" y="375.7" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">killed 记账；真正离开还要一个调度</text>
+<rect x="52" y="404" width="430" height="118" rx="10" fill="#eef3fb" stroke="#28457a" stroke-width="1.6"/>
+<text x="267.0" y="441.5" font-family="Noto Sans CJK SC" font-size="17" font-weight="600" fill="#1a1a1a" text-anchor="middle">清扫轮：重读两张表（仍是并集）</text>
+<text x="267.0" y="464.3" font-family="Noto Sans CJK SC" font-size="13.5" fill="#4a4a4a" text-anchor="middle">没见过的 pid → SIGTERM</text>
+<text x="267.0" y="482.3" font-family="Noto Sans CJK SC" font-size="13.5" fill="#4a4a4a" text-anchor="middle">上一轮 TERM 过的 → SIGKILL，已升级的跳过</text>
+<text x="267.0" y="500.4" font-family="Noto Sans CJK SC" font-size="13.5" fill="#4a4a4a" text-anchor="middle">每结束一个记一次 swept</text>
+<path d="M267,546 L482,596 L267,646 L52,596 Z" fill="#fff8e8" stroke="#a8791a" stroke-width="1.6"/>
+<text x="267" y="590" font-family="Noto Sans CJK SC" font-size="17" font-weight="600" fill="#1a1a1a" text-anchor="middle">这一轮无事可做？</text>
+<text x="267" y="612" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">没发过新信号，也没人在上一轮之后走掉</text>
+<rect x="52" y="670" width="430" height="108" rx="10" fill="#fff8e8" stroke="#a8791a" stroke-width="1.6"/>
+<text x="267.0" y="702.3" font-family="Noto Sans CJK SC" font-size="16.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">收手的判据不是 cgroup，是没人可做</text>
+<text x="267.0" y="724.4" font-family="Noto Sans CJK SC" font-size="13.5" fill="#4a4a4a" text-anchor="middle">有 scope：cgroup.events 说 populated 0</text>
+<text x="267.0" y="742.5" font-family="Noto Sans CJK SC" font-size="13.5" fill="#4a4a4a" text-anchor="middle">无 scope：/proc 清单空</text>
+<text x="267.0" y="760.6" font-family="Noto Sans CJK SC" font-size="13.5" fill="#4a4a4a" text-anchor="middle">都没到、预算还够 → 回清扫轮</text>
+<rect x="52" y="880" width="430" height="78" rx="10" fill="#fdf0ee" stroke="#a63a2f" stroke-width="1.6"/>
+<text x="267.0" y="915.4" font-family="Noto Sans CJK SC" font-size="16.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">预算走完仍不空：cgroup.kill 一次写</text>
+<text x="267.0" y="937.5" font-family="Noto Sans CJK SC" font-size="13.5" fill="#4a4a4a" text-anchor="middle">只有存在 scope 才写，cg_killed 记账</text>
+<rect x="52" y="984" width="430" height="60" rx="10" fill="#fdf0ee" stroke="#a63a2f" stroke-width="1.6"/>
+<text x="267.0" y="1010.7" font-family="Noto Sans CJK SC" font-size="16.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">写完仍 populated 1 → WARN</text>
+<text x="267.0" y="1032.8" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">scope_populated 记账，不假装清空了</text>
+<rect x="618" y="670" width="300" height="108" rx="10" fill="#eef7ee" stroke="#2f6b3a" stroke-width="1.6"/>
+<text x="768.0" y="712.2" font-family="Noto Sans CJK SC" font-size="18" font-weight="600" fill="#1a1a1a" text-anchor="middle">离开</text>
+<text x="768.0" y="736.3" font-family="Noto Sans CJK SC" font-size="14" fill="#4a4a4a" text-anchor="middle">卸载 → 回只读 → final</text>
+<text x="768.0" y="755.1" font-family="Noto Sans CJK SC" font-size="12.5" fill="#4a4a4a" text-anchor="middle">sync(2) 之后才 reboot(2)</text>
+<line x1="267" y1="160" x2="267" y2="182" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="267" y1="234" x2="267" y2="256" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="267" y1="308" x2="267" y2="330" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="267" y1="382" x2="267" y2="404" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="267" y1="522" x2="267" y2="546" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="267" y1="646" x2="267" y2="670" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<polyline points="52,596 16,596 16,463 52,463" fill="none" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="70" y="587" font-family="Noto Sans CJK SC" font-size="12.5" fill="#666">否，等 50 ms</text>
+<line x1="267" y1="778" x2="267" y2="880" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="276" y="834.0" font-family="Noto Sans CJK SC" font-size="12.5" fill="#666">预算尽、仍不空</text>
+<line x1="267" y1="958" x2="267" y2="984" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="482" y1="724" x2="618" y2="724" stroke="#3a3a3a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="618" y="96" width="580" height="64" rx="8" fill="#ffffff" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="908.0" y="124.4" font-family="Noto Sans CJK SC" font-size="14.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">清单天生会漏，所以它不是证据，只是起点</text>
+<text x="908.0" y="143.8" font-family="Noto Sans CJK SC" font-size="12.5" fill="#4a4a4a" text-anchor="middle">三次 readdir 之间进程可以 fork，只有重读能补回差额</text>
+<rect x="618" y="182" width="580" height="52" rx="8" fill="#ffffff" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="908.0" y="204.4" font-family="Noto Sans CJK SC" font-size="14.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">这一段与 cgroup 无关</text>
+<text x="908.0" y="223.8" font-family="Noto Sans CJK SC" font-size="12.5" fill="#4a4a4a" text-anchor="middle">/proc 也是表，TERM 也是一件事</text>
+<rect x="618" y="256" width="580" height="52" rx="8" fill="#ffffff" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="908.0" y="278.4" font-family="Noto Sans CJK SC" font-size="14.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">先离开 scope 再算空</text>
+<text x="908.0" y="297.8" font-family="Noto Sans CJK SC" font-size="12.5" fill="#4a4a4a" text-anchor="middle">不然 populated 永远非 0，而且那里面就包括我们自己</text>
+<rect x="618" y="330" width="580" height="66" rx="8" fill="#ffffff" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="908.0" y="350.4" font-family="Noto Sans CJK SC" font-size="14.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">信号发出不等于已经离开</text>
+<text x="908.0" y="369.8" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">SIGKILL 之后进程还要跑到下一个调度点才消失，</text>
+<text x="908.0" y="387.2" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">所以清扫轮会把它当成"已升级、跳过"，而不是又发一遍</text>
+<rect x="618" y="404" width="580" height="118" rx="8" fill="#ffffff" stroke="#28457a" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="908.0" y="441.7" font-family="Noto Sans CJK SC" font-size="14.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">重读要解决的正是评审指出的那个缺陷</text>
+<text x="908.0" y="461.1" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">父进程收到 SIGTERM，fork 一个孩子，然后自己退出</text>
+<text x="908.0" y="478.5" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">孩子不在第一份清单里；它进的还可能是 root 而不是我们的 scope</text>
+<text x="908.0" y="495.9" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">所以两张表都要重读，收手判据也不能绑在 scope 上</text>
+<rect x="618" y="880" width="580" height="164" rx="8" fill="#ffffff" stroke="#a63a2f" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="908.0" y="931.9" font-family="Noto Sans CJK SC" font-size="14.5" font-weight="600" fill="#1a1a1a" text-anchor="middle">为什么还留着这一刀</text>
+<text x="908.0" y="951.4" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">一夜之间把整棵子树无声杀掉是错的：它结束没人点过名的进程，</text>
+<text x="908.0" y="968.8" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">而"子树"不是一个可以被核对的报告</text>
+<text x="908.0" y="986.2" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">但 fork 风暴是逐进程唯一跑不过的东西，那时拒绝下电是更坏的失败</text>
+<text x="908.0" y="1003.6" font-family="Noto Sans CJK SC" font-size="13" fill="#4a4a4a" text-anchor="middle">写 1 之前必须已经在父 cgroup，否则把自己也杀掉，后面的卸载就没了</text>
+<line x1="52" y1="1068" x2="1198" y2="1068" stroke="#d8d8d8" stroke-width="1"/>
+<text x="52" y="1092" font-family="Noto Sans CJK SC" font-size="12.5" fill="#666">真机两次启动都留了证据：干净启动先 ended 3 leftover process(es), 1 needed SIGKILL，紧跟 1 swept after the list，没有 the subtree ended in one write；</text>
+<text x="52" y="1112" font-family="Noto Sans CJK SC" font-size="12.5" fill="#666">第二次启动 fsck 故意失败、S5.3/S5.4 没跑、根本没有 cgroup，逃逸者照样被逐个结束，后面跟着 no cgroup scope, the list came from /proc。</text>
+</svg>
