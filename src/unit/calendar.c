@@ -534,6 +534,15 @@ static void calendar_init(struct hs_calendar *cal)
     memset(cal, 0, sizeof(*cal));
 }
 
+bool hs_calendar_ok(const char *text)
+{
+    struct hs_calendar cal;
+    char err[HS_CAL_ERR_MAX];
+
+    err[0] = '\0';
+    return text && hs_calendar_parse(text, &cal, err, sizeof(err)) == 0;
+}
+
 int hs_calendar_parse(const char *text, struct hs_calendar *out, char *err,
                       size_t cap)
 {

@@ -51,7 +51,8 @@ bool hs_unit_name_normalize(const char *name, char *buf, size_t cap)
     /* A name that already carries a suffix is a unit name; only a bare name
      * gets ".service" appended. */
     if (has_suffix(name, HS_UNIT_SUFFIX) ||
-        has_suffix(name, HS_UNIT_SUFFIX_SOCKET)) {
+        has_suffix(name, HS_UNIT_SUFFIX_SOCKET) ||
+        has_suffix(name, HS_UNIT_SUFFIX_TIMER)) {
         if (len >= cap)
             return false;
         (void)snprintf(buf, cap, "%s", name);
@@ -168,6 +169,9 @@ int hs_unit_scan(const struct hs_unit_dirs *dirs, struct hs_strvec *out)
      * one would create a link nobody ever reads. */
     collect(out, dirs->etc, HS_UNIT_SUFFIX_SOCKET, false);
     collect(out, dirs->lib, HS_UNIT_SUFFIX_SOCKET, false);
+    /* The same for timers: a `.timer` starts a service nobody enables. */
+    collect(out, dirs->etc, HS_UNIT_SUFFIX_TIMER, false);
+    collect(out, dirs->lib, HS_UNIT_SUFFIX_TIMER, false);
     vec_sort(out);
     return 0;
 }

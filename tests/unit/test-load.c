@@ -104,7 +104,7 @@ static void test_durations(void)
     } good[] = {
         { "0s", 0 }, { "200ms", 200 }, { "1s", 1000 },
         { "1min 30s", 90000 }, { "2h", 7200000 }, { "1d", 86400000 },
-        { " 5s ", 5000 },
+        { " 5s ", 5000 }, { "5", 5000 },  /* no unit is seconds */
     };
     size_t i;
 
@@ -129,7 +129,6 @@ static void test_bad_values(void)
         "TimeoutStopSec=5m",      /* bare m is not minutes */
         "TimeoutStopSec=-1s",
         "TimeoutStopSec=x",
-        "TimeoutStopSec=5",
         "TimeoutStopSec=1week",
         "TimeoutStopSec=99999999999999999999999999s",
         "AutoStart=maybe",

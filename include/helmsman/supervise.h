@@ -80,6 +80,16 @@ struct hs_service {
     /* When this generation was spawned: the only thing that can tell a burst
      * of crashes from a machine that has been up for a week. */
     uint64_t started_ms;
+    /* When the last generation was reaped: OnUnitInactiveSec= counts from
+     * here, and zero means "not since boot". */
+    uint64_t stopped_ms;
+    /* [Timer]: the single loop timer, the monotonic deadline it was armed
+     * for, and the two one-shot triggers already spent. */
+    struct hs_loop_timer *timer;
+    uint64_t timer_due_ms;
+    uint64_t active_since_ms;
+    bool timer_boot_done;
+    bool timer_active_done;
     bool waiting_deps;  /* start is queued behind a dependency */
     bool dep_missing;   /* a Requires= named a unit that does not exist */
     bool from_dirs;     /* loaded by a directory scan, not by `load <file>` */

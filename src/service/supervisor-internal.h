@@ -37,6 +37,8 @@ struct hs_supervisor {
     size_t count;
     char notify_dir[HS_NOTIFY_DIR_MAX];
     int signal_fd;
+    /* Monotonic milliseconds at construction: the reference for OnBootSec=. */
+    uint64_t boot_ms;
     bool shutting_down;
     bool quit_when_idle;
     bool quit_when_settled;
@@ -72,6 +74,16 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup,
                                struct hs_service *svc, const char *path,
                                struct hs_diag_list *diags, char *err,
                                size_t cap);
+
+/* Defined in after-stop.c: the exit path, after the child is reaped. */
+void hs_service_after_stop(struct hs_service *svc);
+
+/* Defined in timer.c. */
+void hs_timer_arm(struct hs_service *svc);
+bool hs_timer_unit_stop(struct hs_service *svc);
+void hs_timer_notify(struct hs_service *svc);
+void hs_timer_service_name(const char *timer, char *buf, size_t cap);
+void hs_timer_unit_name(const char *service, char *buf, size_t cap);
 
 /* Defined in output.c: the StandardOutput=pipe capture. */
 int hs_capture_attach(struct hs_service *svc, int fd);

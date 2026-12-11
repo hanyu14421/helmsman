@@ -76,6 +76,16 @@ const struct hs_field hs_service_fields[] = {
       "A run this long ends the restart burst: the count goes back to zero. "
       "Our own key: systemd's StartLimitIntervalSec is a window around the "
       "failures, not around the uptime. Default 60s."),
+    F("Timer", "OnBootSec", HS_FIELD_DURATION, on_boot_ms, NULL,
+      "... after the manager started"),
+    F("Timer", "OnActiveSec", HS_FIELD_DURATION, on_active_ms, NULL,
+      "... after the timer unit was activated"),
+    F("Timer", "OnUnitActiveSec", HS_FIELD_DURATION, on_unit_active_ms, NULL,
+      "... after the service it starts was last activated"),
+    F("Timer", "OnUnitInactiveSec", HS_FIELD_DURATION, on_unit_inactive_ms,
+      NULL, "... after the service it starts was last stopped"),
+    F("Timer", "OnCalendar", HS_FIELD_STRVEC, on_calendar, NULL,
+      "calendar expression such as \"Mon..Fri 09:00\""),
     F("Socket", "ListenStream", HS_FIELD_STRVEC, listen_stream, NULL,
       "An address to listen on: \"host:port\" for TCP, \"/path\" for a Unix "
       "socket, \"@name\" for the abstract namespace. Repeatable."),

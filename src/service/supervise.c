@@ -93,6 +93,7 @@ int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out)
     if (!sup)
         return -ENOMEM;
     sup->loop = loop;
+    sup->boot_ms = hs_clock_monotonic_msec();
     (void)snprintf(sup->notify_dir, sizeof(sup->notify_dir), "%s",
                    HS_NOTIFY_DIR);
     sup->signal_fd = -1;
@@ -321,103 +322,6 @@ void hs_supervisor_report_state(const struct hs_service *svc)
     hs_service_announce(svc, failed);
 }
 
-static void on_restart_timer(struct hs_loop *loop, void *user)
-{
-    struct hs_service *svc = user;
-
-    (void)loop;
-    if (svc->restart_timer) {
-        hs_loop_timer_del(svc->restart_timer);
-        svc->restart_timer = NULL;
-    }
-    if (svc->sup->shutting_down) {
-        /* The timer is gone and the service is not coming back: this may be
-         * the last thing the manager was waiting for, so ask. Returning in
-         * silence here leaves the loop running with every process dead. */
-        hs_supervisor_maybe_quit(svc->sup);
-        return;
-    }
-    hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)", svc->name,
-           svc->rt.restarts);
-    (void)hs_supervisor_start(svc->sup, svc);
-}
-
-static void after_stop(struct hs_service *svc)
-{
-    struct hs_supervisor *sup = svc->sup;
-    enum hs_restart_action action;
-
-    hs_supervisor_report_state(svc);
-    /* Anything parked on this service may now be able to move. */
-    hs_deps_notify(sup);
-    if (sup->shutting_down) {
-        hs_supervisor_maybe_quit(sup);
-        return;
-    }
-    if (svc->rt.state != HS_SVC_STOPPED)
-        return;
-
-    /* The service this socket was waiting on is gone: a new connection may
-     * start it again. Without this a level-triggered descriptor stays disarmed
-     * after the first activation, and the socket unit is a one-shot. */
-    hs_socket_rearm(svc);
-
-    /* A run that outlived the burst window has earned a clean slate: without
-     * this the counter is a lifetime total, and a machine that has been up for
-     * a week gives up on the sixth crash of the year. */
-    if (svc->rt.restarts > 0 && svc->cfg.restart_interval_ms > 0 &&
-        svc->started_ms != 0 &&
-        hs_clock_monotonic_msec() - svc->started_ms >=
-            svc->cfg.restart_interval_ms)
-        svc->rt.restarts = 0;
-
-    action = hs_state_restart_decision(&svc->rt, &svc->cfg);
-    if (action == HS_RESTART_NOW && svc->stop_pid > 0) {
-        /* The process died while its ExecStop= was still running. Restarting
-         * now would put two generations of the service in one stop command's
-         * hands; wait for it to be reaped. */
-        svc->rt.restarts++;
-        svc->start_pending = true;
-        return;
-    }
-    if (action == HS_RESTART_GIVE_UP)
-        hs_log(HS_LOG_WARN, "service %s: giving up after %u restart(s)",
-               svc->name, svc->rt.restarts);
-    /* A start asked for while this generation was still stopping is a request
-     * from outside, and outside does not queue behind the restart delay: the
-     * policy would have brought the service back anyway, but a caller asked and
-     * is waiting for it. The flag is cleared here because nothing else will:
-     * it is set by start-while-stopping and read exactly once. */
-    if (svc->start_pending) {
-        svc->start_pending = false;
-        (void)hs_supervisor_start(sup, svc);
-        return;
-    }
-    if (action == HS_RESTART_NOW) {
-        svc->rt.restarts++;
-        if (svc->cfg.restart_delay_ms != 0 &&
-            hs_loop_timer_add(sup->loop,
-                              hs_clock_monotonic_msec() +
-                                  svc->cfg.restart_delay_ms,
-                              on_restart_timer, svc,
-                              &svc->restart_timer) == 0)
-            return;
-        svc->restart_timer = NULL;
-        (void)hs_supervisor_start(sup, svc);
-        return;
-    }
-    /* This stop is final: it is not a restart, and nothing is waiting to bring
-     * the service back. Whatever sits on the other end of a stop edge follows
-     * it down now -- and a failure is a stop too, which is why Requires= being
-     * a start gate does not silence this: Requires= is not a stop edge. */
-    if (hs_state_is_failed(&svc->rt))
-        hs_supervisor_fail_dependents(sup, svc);
-    else
-        hs_supervisor_stop_dependents(sup, svc);
-    hs_supervisor_maybe_quit(sup);
-}
-
-
 static struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid)
 {
     size_t i;
@@ -525,14 +429,14 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             /* The status is the kill the deadline ordered; keeping it makes
              * the log say "signal 9" instead of leaving the cause blank. */
             svc->rt.last = st;
-            after_stop(svc);
+            hs_service_after_stop(svc);
             continue;
         }
         ev = stop_event(svc, status);
         if (hs_state_apply(&svc->rt, ev, &st) != 0)
             hs_log(HS_LOG_ERR, "service %s: %s in state %s", svc->name,
                    "unexpected exit event", hs_state_name(svc->rt.state));
-        after_stop(svc);
+        hs_service_after_stop(svc);
     }
 }
 
@@ -560,12 +464,15 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     }
 
     if (svc->cfg.kind == HS_UNIT_SOCKET ||
+        svc->cfg.kind == HS_UNIT_TIMER ||
         svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
+        if (svc->cfg.kind == HS_UNIT_TIMER)
+            hs_timer_arm(svc);
         if (svc->cfg.kind == HS_UNIT_SOCKET) {
             rc = hs_socket_open(svc);
             if (rc != 0) {
                 (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
-                after_stop(svc);
+                hs_service_after_stop(svc);
                 return rc;
             }
         }
@@ -579,13 +486,14 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     /* The readiness channel has to exist before the fork: its path is part of
      * the child's environment, and a service that starts without one would be
      * STARTING forever with nothing to be ready on. */
+    hs_timer_notify(svc);
     if (svc->cfg.type == HS_SVC_TYPE_NOTIFY) {
         rc = hs_notify_open(svc);
         if (rc != 0) {
             hs_log_errno(HS_LOG_ERR, -rc, "service %s: no readiness socket",
                          svc->name);
             (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
-            after_stop(svc);
+            hs_service_after_stop(svc);
             return rc;
         }
     }
@@ -608,7 +516,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         if (rc != 0) {
             hs_notify_close(svc);
             (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
-            after_stop(svc);
+            hs_service_after_stop(svc);
             return rc;
         }
         svc->pid = pid;
@@ -672,6 +580,8 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         return -EPERM;
 
     if (hs_socket_unit_stop(svc))
+        return 0;
+    if (hs_timer_unit_stop(svc))
         return 0;
 
     if (svc->pid <= 0) {

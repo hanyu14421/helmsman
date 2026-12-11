@@ -50,6 +50,9 @@ void hs_ini_free(struct hs_ini *ini);
 enum hs_unit_kind {
     HS_UNIT_SERVICE = 0,
     HS_UNIT_SOCKET,
+    /* No process of its own: it starts the service of the same name when a
+     * trigger comes due. */
+    HS_UNIT_TIMER,
 };
 
 enum hs_service_type {
@@ -134,6 +137,15 @@ struct hs_service_config {
     struct hs_strvec listen_datagram;
     /* Root-only listening ports are the default; a unit has to say so. */
     bool socket_world_usable;
+
+    /* [Timer]: offsets in milliseconds from their reference point, and the
+     * calendar expressions. UINT64_MAX means "this trigger was not set",
+     * because zero is a legal offset. */
+    uint64_t on_boot_ms;
+    uint64_t on_active_ms;
+    uint64_t on_unit_active_ms;
+    uint64_t on_unit_inactive_ms;
+    struct hs_strvec on_calendar;
 
     /* [Install] */
     struct hs_strvec wanted_by;

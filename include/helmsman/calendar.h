@@ -92,6 +92,10 @@ void hs_calendar_format(const struct hs_calendar *cal, char *buf, size_t cap);
  * typo is an error at load time, not at 3 a.m.). */
 bool hs_calendar_valid(const struct hs_calendar *cal);
 
+/* True when `text` parses. The load-time gate: a calendar that does not
+ * parse is a typo, and a unit file with a typo is rejected, not ignored. */
+bool hs_calendar_ok(const char *text);
+
 /* Internal to the calendar implementation: weekday parsing lives in its own
  * file so no source crosses the line limit. */
 bool hs_cal_looks_like_weekday(const char *s);

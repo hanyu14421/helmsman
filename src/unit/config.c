@@ -30,6 +30,11 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->restart_limit = -1;
     cfg->auto_start = true;
     cfg->run_as_console = false;
+    /* A trigger is "set" only when the file says so; zero is a legal offset. */
+    cfg->on_boot_ms = UINT64_MAX;
+    cfg->on_active_ms = UINT64_MAX;
+    cfg->on_unit_active_ms = UINT64_MAX;
+    cfg->on_unit_inactive_ms = UINT64_MAX;
 }
 
 void hs_service_config_free(struct hs_service_config *cfg)

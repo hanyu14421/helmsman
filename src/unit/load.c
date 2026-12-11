@@ -5,6 +5,7 @@
  * deliver, and starting the service anyway is the dangerous choice.
  */
 #include "helmsman/compat.h"
+#include "helmsman/calendar.h"
 #include "helmsman/install.h"
 #include "helmsman/env.h"
 #include "helmsman/graph.h"
@@ -113,8 +114,9 @@ static bool parse_duration_ms(const char *value, uint64_t *out)
                 break;
             }
         }
-        if (mul == 0)
-            return false;
+        /* No unit means seconds, as in systemd: `RestartSec=5` is five of
+         * them, and a stray letter still fails on the next round. */
+        if (mul == 0) mul = 1000;
         if (num > UINT64_MAX / mul)
             return false;
         if (total > UINT64_MAX - num * mul)
@@ -443,7 +445,7 @@ static const char *suggest_section(const char *section)
 static bool is_known_section(const char *section)
 {
     return strcmp(section, "Unit") == 0 || strcmp(section, "Service") == 0 ||
-           strcmp(section, "Socket") == 0 ||
+           strcmp(section, "Socket") == 0 || strcmp(section, "Timer") == 0 ||
            strcmp(section, "Install") == 0;
 }
 
@@ -519,27 +521,6 @@ static void check_required(struct hs_service_config *cfg,
  * service unit listens on nothing; either gets an error rather than a unit
  * that silently does half of what the file says.
  */
-void hs_unit_check_kind(const struct hs_service_config *cfg,
-                        struct hs_diag_list *diags)
-{
-    bool listens = cfg->listen_stream.len > 0 ||
-                   cfg->listen_datagram.len > 0;
-
-    if (cfg->kind == HS_UNIT_SOCKET) {
-        if (cfg->exec_start && cfg->exec_start[0])
-            hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                        "a socket unit runs nothing: ExecStart= belongs in the "
-                        ".service of the same name", NULL);
-        if (!listens)
-            hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                        "a socket unit needs ListenStream= or ListenDatagram=",
-                        NULL);
-    } else if (listens) {
-        hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                    "ListenStream= belongs in a .socket unit, not a .service",
-                    NULL);
-    }
-}
 
 int hs_unit_load_kind(const char *text, size_t len,
                       struct hs_service_config *cfg, enum hs_unit_kind kind,
@@ -652,6 +633,10 @@ enum hs_unit_kind hs_unit_kind_of_name(const char *name)
         strcmp(name + len - strlen(HS_UNIT_SUFFIX_SOCKET),
                HS_UNIT_SUFFIX_SOCKET) == 0)
         return HS_UNIT_SOCKET;
+    if (len > strlen(HS_UNIT_SUFFIX_TIMER) &&
+        strcmp(name + len - strlen(HS_UNIT_SUFFIX_TIMER),
+               HS_UNIT_SUFFIX_TIMER) == 0)
+        return HS_UNIT_TIMER;
     return HS_UNIT_SERVICE;
 }
 
