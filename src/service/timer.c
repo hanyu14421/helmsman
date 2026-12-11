@@ -289,6 +289,16 @@ static uint64_t calendar_due(const char *text, uint64_t now_mono,
     return now_mono + (uint64_t)((next - (int64_t)now_real_usec) / 1000) + 1;
 }
 
+/* Is this unit up, on its way up, or on its way down? OnUnitInactiveSec=
+ * means "after it became inactive", and none of these three is inactive: a
+ * service that is running has not been inactive since it started. */
+static bool active(const struct hs_service *svc)
+{
+    return svc->rt.state == HS_SVC_STARTING ||
+           svc->rt.state == HS_SVC_STARTED ||
+           svc->rt.state == HS_SVC_STOPPING;
+}
+
 static uint64_t next_due(struct hs_service *svc, uint64_t now,
                          uint64_t now_real_usec)
 {
@@ -305,8 +315,15 @@ static uint64_t next_due(struct hs_service *svc, uint64_t now,
     if (target && c->on_unit_active_ms != UINT64_MAX && target->started_ms != 0)
         best = consider(best,
                         sat_add(target->started_ms, c->on_unit_active_ms), now);
-    if (target && c->on_unit_inactive_ms != UINT64_MAX) {
-        /* A service that has never stopped since boot counts as having been
+    if (target && c->on_unit_inactive_ms != UINT64_MAX && !active(target)) {
+        /* Only while it is inactive. A service that has been running for an
+         * hour has not been inactive for an hour: its old stopped_ms (or the
+         * boot fallback) is in the past, so the arithmetic would happily
+         * produce a deadline five seconds after boot and fire into a service
+         * that never stopped. Nothing is armed here; hs_timer_notify() arms
+         * this timer when the service really stops.
+         *
+         * A service that has never stopped since boot counts as having been
          * inactive at boot: `OnUnitInactiveSec=5min` alone has to fire five
          * minutes after the machine comes up, not wait for a first run that
          * nothing would ever ask for. */

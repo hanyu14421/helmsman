@@ -179,6 +179,27 @@ static void test_timer_unit_inactive(void)
     HS_EQ_U64(svc->timer_due_ms, target->stopped_ms + 5000);
     HS_CHECK(svc->timer_due_ms > hs_clock_monotonic_msec());
 
+    /* While the service is up -- or coming up, or going down -- there is
+     * nothing to count from: the stale reference point is in the past, so
+     * arming it would fire into a service that never stopped. The timer is
+     * disarmed instead, and hs_timer_notify() arms it when the stop happens. */
+    {
+        static const enum hs_svc_state up[] = {
+            HS_SVC_STARTING, HS_SVC_STARTED, HS_SVC_STOPPING,
+        };
+        size_t i;
+
+        for (i = 0; i < HS_ARRAY_LEN(up); i++) {
+            target->rt.state = up[i];
+            hs_timer_arm(svc);
+            HS_EQ_U64(svc->timer_due_ms, 0);
+            HS_CHECK(svc->timer == NULL);
+        }
+        target->rt.state = HS_SVC_STOPPED;
+    }
+    hs_timer_arm(svc);
+    HS_EQ_U64(svc->timer_due_ms, target->stopped_ms + 5000);
+
     HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
     hs_supervisor_shutdown_force(f.sup);
     for_msec(f.loop, 100);
