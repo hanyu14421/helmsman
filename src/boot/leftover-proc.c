@@ -333,12 +333,30 @@ static bool pid_in(const pid_t *set, size_t n, pid_t pid)
     return false;
 }
 
+/* Append one pid to a growing set, keeping the allocation rules in one place
+ * so the caller has a single `acc` to give away or free. */
+static int acc_add(pid_t **acc, size_t *n, size_t *cap, pid_t pid)
+{
+    if (*n == *cap) {
+        size_t want = *cap ? *cap * 2 : 8;
+        pid_t *grown = realloc(*acc, want * sizeof(**acc));
+
+        if (!grown)
+            return -ENOMEM;
+        *acc = grown;
+        *cap = want;
+    }
+    (*acc)[(*n)++] = pid;
+    return 0;
+}
+
 int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
 {
     pid_t *acc = NULL;
     size_t nacc = 0;
     size_t capacc = 0;
     unsigned round;
+    int rc = 0;
 
     if (!dir || !pids || !n)
         return -EINVAL;
@@ -360,12 +378,10 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
         size_t count = 0;
         size_t i;
         bool grew = false;
-        int rc = read_table(dir, &v, &count);
 
-        if (rc < 0) {
-            free(acc);
-            return rc;
-        }
+        rc = read_table(dir, &v, &count);
+        if (rc < 0)
+            break;
         for (;;) {
             bool changed = false;
 
@@ -390,27 +406,20 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
             if (!changed)
                 break;
         }
-        for (i = 0; i < count; i++) {
+        for (i = 0; i < count && rc == 0; i++) {
             if (!v[i].ours || pid_in(acc, nacc, v[i].pid))
                 continue;
-            if (nacc == capacc) {
-                size_t want = capacc ? capacc * 2 : 8;
-                pid_t *grown = realloc(acc, want * sizeof(*grown));
-
-                if (!grown) {
-                    free(v);
-                    free(acc);
-                    return -ENOMEM;
-                }
-                acc = grown;
-                capacc = want;
-            }
-            acc[nacc++] = v[i].pid;
-            grew = true;
+            rc = acc_add(&acc, &nacc, &capacc, v[i].pid);
+            if (rc == 0)
+                grew = true;
         }
         free(v);
-        if (!grew)
+        if (rc != 0 || !grew)
             break;
+    }
+    if (rc < 0) {
+        free(acc);
+        return rc;
     }
 
     if (nacc > 1)
@@ -418,8 +427,7 @@ int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n)
     *pids = acc;
     *n = nacc;
     return 0;
-}
-/*
+}/*
  * Ownership without a cgroup: the PID namespace.
  *
  * A container that shares the host's PID namespace, or that has the host's
