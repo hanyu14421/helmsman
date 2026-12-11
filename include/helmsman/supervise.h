@@ -113,6 +113,10 @@ struct hs_service {
     size_t nrdep;
 };
 
+/* The service a socket unit starts: `Service=` if it was written, otherwise
+ * the service of the same name. Public because `list-sockets` prints it. */
+void hs_socket_target_name(const struct hs_service *svc, char *buf, size_t cap);
+
 int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out);
 
 /* How the machine is doing, counted rather than remembered: a unit that is

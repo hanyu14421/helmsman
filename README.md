@@ -186,6 +186,15 @@ processes bind one port and the kernel spread connections between them;
 `PassCredentials=` (SO_PASSCRED) lets the service read the uid, gid and pid of
 whoever connected.
 
+```sh
+helmsmanctl list-sockets
+# /run/git.sock   git.socket   git-daemon.service   0660   root:git   started
+# *:22            sshd.socket  sshd.service         0600   -:-        started
+```
+
+One line per address, showing what is configured to listen, which unit owns it,
+which service a connection starts, and the mode and owner of the socket file.
+
 ```ini
 # backup.timer -- a calendar trigger
 [Timer]

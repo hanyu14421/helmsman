@@ -43,6 +43,7 @@ enum hs_ctl_verb {
     HS_CTL_SETENV,
     HS_CTL_UNSETENV,
     HS_CTL_ENV,
+    HS_CTL_LIST_SOCKETS,
     HS_CTL_LOAD,
     HS_CTL_UNLOAD,
     HS_CTL_ENABLE,

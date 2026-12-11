@@ -112,8 +112,9 @@ void hs_socket_service_name(const char *sock_name, char *buf, size_t cap)
  * keep their suffix, so both directions have to strip the one they know. */
 
 /* What a connection starts: Service= if it was written, otherwise the
- * service of the same name. */
-static void target_name(const struct hs_service *svc, char *buf, size_t cap)
+ * service of the same name. Exported for `list-sockets`, which needs the same
+ * answer without starting anything. */
+void hs_socket_target_name(const struct hs_service *svc, char *buf, size_t cap)
 {
     if (svc->cfg.service && svc->cfg.service[0]) {
         /* A bare name means the service of that name, the same rule every
@@ -133,7 +134,7 @@ static bool starts(const struct hs_service *sock, const char *name)
 
     if (sock->cfg.kind != HS_UNIT_SOCKET)
         return false;
-    target_name(sock, target, sizeof(target));
+    hs_socket_target_name(sock, target, sizeof(target));
     return strcmp(target, name) == 0;
 }
 
@@ -378,7 +379,7 @@ static void on_listenable(struct hs_loop *loop, int fd, uint32_t events,
     (void)loop;
     (void)fd;
     (void)events;
-    target_name(svc, name, sizeof(name));
+    hs_socket_target_name(svc, name, sizeof(name));
     target = hs_supervisor_find(svc->sup, name);
     if (!target) {
         hs_log(HS_LOG_WARN, "socket %s: no %s to start", svc->name, name);

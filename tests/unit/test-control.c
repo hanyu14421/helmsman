@@ -44,6 +44,11 @@ static void test_commands(void)
     HS_EQ_I64(req.verb, HS_CTL_LIST);
     HS_EQ_I64(req.id, 0);
 
+    /* The hyphen is part of the verb: the tokenizer splits on spaces. */
+    HS_EQ_ERR(parse("list-sockets", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_LIST_SOCKETS);
+    HS_EQ_ERR(parse("list-sockets echo", &req), EINVAL);
+
     HS_EQ_ERR(parse("status sshd", &req), 0);
     HS_EQ_I64(req.verb, HS_CTL_STATUS);
     HS_EQ_STR(req.arg, "sshd");

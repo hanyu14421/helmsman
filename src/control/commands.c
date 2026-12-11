@@ -108,6 +108,69 @@ static void format_env(struct hs_control *ctl, char *out, size_t cap)
         (void)snprintf(out, cap, "none");
 }
 
+/*
+ * `list-sockets`: one DATA line per listening address, `<address> <unit>
+ * <service> <mode> <owner> <state>`. Streamed rather than packed into one
+ * reply because a unit may hold eight addresses of sixty-four characters, and
+ * because `systemctl list-sockets` shows one address per line for the same
+ * reason: that is how an operator asks "is *:22 there and who does it start?".
+ *
+ * Returns the number of lines sent, or (size_t)-1 when the connection went
+ * away mid-answer -- every further send would be a use-after-free.
+ */
+static size_t send_list_sockets(struct hs_control *ctl, struct conn *c,
+                                unsigned long id, char *reply, size_t cap)
+{
+    size_t rows = 0;
+    /* -1: nothing to send, the caller only has to write DONE. */
+    int failed = 0;
+    size_t i;
+
+    for (i = 0; i < hs_supervisor_service_count(ctl->sup) && !failed; i++) {
+        const struct hs_service *svc = hs_supervisor_service_at(ctl->sup, i);
+        const struct hs_strvec *vecs[2];
+        char target[HS_SERVICE_NAME_MAX];
+        size_t v;
+        size_t a;
+
+        if (!svc || svc->cfg.kind != HS_UNIT_SOCKET)
+            continue;
+        hs_socket_target_name(svc, target, sizeof(target));
+        vecs[0] = &svc->cfg.listen_stream;
+        vecs[1] = &svc->cfg.listen_datagram;
+        for (v = 0; v < 2 && !failed; v++) {
+            for (a = 0; a < vecs[v]->len && !failed; a++) {
+                char line[HS_CTL_LINE_MAX];
+                char esc[HS_CTL_LINE_MAX * 2];
+                /* The newline is part of the line: a DATA chunk carries bytes
+                 * to stdout as they are, and the client adds nothing. */
+                int n = snprintf(line, sizeof(line),
+                                 "%s\t%s\t%s\t0%o\t%s:%s\t%s\n",
+                                 vecs[v]->items[a], svc->name, target,
+                                 svc->cfg.socket_mode,
+                                 svc->cfg.socket_user ? svc->cfg.socket_user
+                                                      : "-",
+                                 svc->cfg.socket_group ? svc->cfg.socket_group
+                                                       : "-",
+                                 state_word(svc));
+
+                if (n < 0 || (size_t)n >= sizeof(line))
+                    continue; /* one address too long to print, not the rest */
+                if (hs_ctl_escape(esc, sizeof(esc), line, (size_t)n) == 0)
+                    continue;
+                n = hs_ctl_reply_data(reply, cap, id, esc);
+                if (n <= 0)
+                    continue;
+                if (hs_ctl_conn_send(ctl, c, reply, (size_t)n) < 0)
+                    failed = 1;
+                else
+                    rows++;
+            }
+        }
+    }
+    return failed ? (size_t)-1 : rows;
+}
+
 static bool do_start(struct hs_control *ctl, const char *name, char *why,
                      size_t whycap)
 {
@@ -211,6 +274,16 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                        "%s %s %s pid=%ld restarts=%u install=%s", svc->name,
                        state_word(svc), hs_stop_reason_name(svc->rt.reason),
                        (long)svc->pid, svc->rt.restarts, install);
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
+        break;
+    }
+    case HS_CTL_LIST_SOCKETS: {
+        size_t rows = send_list_sockets(ctl, c, req.id, reply, sizeof(reply));
+
+        if (rows == (size_t)-1)
+            return; /* the connection is gone, nothing left to answer */
+        (void)snprintf(payload, sizeof(payload), "%zu address%s", rows,
+                       rows == 1 ? "" : "es");
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;
     }

@@ -28,6 +28,7 @@ static void usage(FILE *out)
         "\n"
         "commands:\n"
         "  list                 one line per unit\n"
+        "  list-sockets         address, unit, service, mode and owner\n"
         "  status <unit>        state, reason, pid, restarts\n"
         "  start <unit>         start it and what it requires\n"
         "  stop <unit>          stop it and what requires it\n"

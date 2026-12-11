@@ -187,6 +187,23 @@ done
 grep -q "no orphan.service to start" "$wrk/mgr.log" ||
     fail "a connection to a socket with no service was not reported"
 
+# --- what is listening, and what it starts ----------------------------------
+
+# One line per address, streamed as DATA; the summary goes to stderr because
+# the lines are the answer.
+"$ctl" --socket="$ctl_sock" list-sockets >"$wrk/socks" 2>"$wrk/socks.err" ||
+    fail "list-sockets failed"
+# echo.socket was stopped long before; the address is configuration, so it is
+# still listed, and the state column says what happened to it.
+grep -q "^$sock.*echo.socket.*echo.service.*stopped" "$wrk/socks" ||
+    fail "echo.socket is missing or wrong: $(cat "$wrk/socks")"
+grep -q "started" "$wrk/socks" || fail "no socket is shown as started: $(cat "$wrk/socks")"
+grep -q "alias.socket.*renamed.service" "$wrk/socks" ||
+    fail "Service= target missing from list-sockets"
+grep -q "address" "$wrk/socks.err" ||
+    fail "list-sockets summary missing: $(cat "$wrk/socks.err")"
+
+
 # Both of these are expected to fail; the assertion is about the state they
 # leave, not the exit status.
 "$ctl" --socket="$ctl_sock" start toomany.socket >/dev/null 2>&1 || true
