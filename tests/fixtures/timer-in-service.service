@@ -1,0 +1,5 @@
+[Service]
+Type=internal
+
+[Timer]
+OnCalendar=daily

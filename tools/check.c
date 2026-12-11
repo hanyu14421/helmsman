@@ -61,6 +61,7 @@ static int check_one(const char *path)
     char *text;
     size_t len = 0;
     size_t i;
+    size_t errors;
     int rc;
 
     text = hs_file_read(path, MAX_UNIT_BYTES, &len);
@@ -69,8 +70,14 @@ static int check_one(const char *path)
         return 2;
     }
     hs_service_config_init(&cfg);
-    rc = hs_unit_load(text, len, &cfg, &diags);
+    /* The suffix decides what rules apply, exactly as it does at load time in
+     * PID 1: checking a .timer as if it were a service reported "ExecStart is
+     * required" and never looked at a trigger. */
+    rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(path),
+                           &diags);
     free(text);
+    if (rc == 0)
+        hs_unit_check_kind(&cfg, &diags);
 
     if (rc == -ENOMEM) {
         fprintf(stderr, "%s: out of memory\n", path);
@@ -78,9 +85,12 @@ static int check_one(const char *path)
         return 2;
     }
     hs_unit_name_from_path(path, name, sizeof(name));
+    errors = 0;
     for (i = 0; i < diags.count; i++) {
         const struct hs_diag *d = &diags.items[i];
 
+        if (d->severity == HS_DIAG_ERROR)
+            errors++;
         printf("%s:%u: %s: %s", name, d->lineno,
                d->severity == HS_DIAG_ERROR ? "error" : "warning",
                d->message);
@@ -88,10 +98,13 @@ static int check_one(const char *path)
             printf(" (%s)", d->hint);
         printf("\n");
     }
-    if (rc == 0 && diags.count == 0)
+    if (rc == 0 && errors == 0)
         printf("%s: ok\n", name);
     hs_service_config_free(&cfg);
-    return rc == 0 ? 0 : 1;
+    /* The kind rules report through diags, not through the loader's return
+     * value: a file the parser read happily can still be the wrong kind of
+     * unit, and the exit status has to say so. */
+    return (rc == 0 && errors == 0) ? 0 : 1;
 }
 
 int main(int argc, char **argv)
@@ -102,7 +115,7 @@ int main(int argc, char **argv)
     if (argc < 2 || strcmp(argv[1], "--help") == 0 ||
         strcmp(argv[1], "-h") == 0) {
         fprintf(stderr,
-                "usage: helmsman-check [--fields] FILE.service...\n"
+                "usage: helmsman-check [--fields] FILE...\n"
                 "  --fields  list every key the loader understands\n");
         return argc < 2 ? 2 : 0;
     }

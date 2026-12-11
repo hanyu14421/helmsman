@@ -32,6 +32,19 @@ case "$out" in
     *) echo "$out" >&2; fail "missing ExecStart diagnostic is wrong" ;;
 esac
 
+# The suffix decides the rules. A .timer used to be checked as if it were a
+# service, which reported "ExecStart is required" about a file that may not
+# have one, and never looked at its triggers.
+"$check" "$fixtures/good.timer" >/dev/null || fail "good.timer was rejected"
+
+# The [Timer] section in a .service file is not a syntax error -- the keys
+# exist -- it is a mistake about which kind of unit this is.
+out="$("$check" "$fixtures/timer-in-service.service" 2>&1)" && fail "a timer section inside a .service was accepted"
+case "$out" in
+    *"belong in a .timer"*) ;;
+    *) echo "$out" >&2; fail "trigger-in-service diagnostic is wrong" ;;
+esac
+
 # The field list is the single source of truth and must be printable.
 "$check" --fields | grep -q "ExecStart" || fail "--fields does not list ExecStart"
 
