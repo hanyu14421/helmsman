@@ -366,6 +366,14 @@ static void after_stop(struct hs_service *svc)
         (void)hs_supervisor_start(sup, svc);
         return;
     }
+    /* This stop is final: it is not a restart, and nothing is waiting to bring
+     * the service back. Whatever sits on the other end of a stop edge follows
+     * it down now -- and a failure is a stop too, which is why Requires= being
+     * a start gate does not silence this: Requires= is not a stop edge. */
+    if (hs_state_is_failed(&svc->rt))
+        hs_supervisor_fail_dependents(sup, svc);
+    else
+        hs_supervisor_stop_dependents(sup, svc);
     maybe_quit(sup);
 }
 

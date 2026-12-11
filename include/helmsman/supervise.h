@@ -123,6 +123,15 @@ int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
 void hs_supervisor_stop_dependents(struct hs_supervisor *sup,
                                    struct hs_service *svc);
 
+/*
+ * The same edges, for the case where the service did not stop because anyone
+ * asked: a service on the other end of a BindsTo=/PartOf= edge goes down just
+ * the same, and the log says why. Requires= is not a stop edge, so its failure
+ * leaves the dependent running -- use BindsTo= to get the other behaviour.
+ */
+void hs_supervisor_fail_dependents(struct hs_supervisor *sup,
+                                   struct hs_service *svc);
+
 /* Look up a service by unit name; ".service" may be omitted on either side. */
 struct hs_service *hs_supervisor_find(struct hs_supervisor *sup,
                                       const char *name);

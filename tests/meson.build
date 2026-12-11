@@ -107,6 +107,12 @@ test('reload',
   timeout: 60,
   suite: 'integration')
 
+test('dep-failure',
+  find_program('integration/dep-failure.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('subscribe',
   find_program('integration/subscribe.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

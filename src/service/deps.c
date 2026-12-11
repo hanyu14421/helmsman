@@ -186,7 +186,7 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
     return rc;
 }
 
-static void mark_failed(struct hs_service *svc)
+static void mark_failed(struct hs_supervisor *sup, struct hs_service *svc)
 {
     if (svc->rt.state == HS_SVC_STOPPED &&
         hs_state_apply(&svc->rt, HS_EV_DEP_FAILED, NULL) == 0)
@@ -194,6 +194,10 @@ static void mark_failed(struct hs_service *svc)
         hs_log(HS_LOG_WARN, "service %s: not started, a requirement failed",
                svc->name);
         hs_service_announce(svc, true);
+        /* It never ran, but its own stop edges still point at running
+         * services: a part of something that failed to come up is a part of
+         * nothing. */
+        hs_supervisor_fail_dependents(sup, svc);
     }
 }
 
@@ -269,32 +273,6 @@ int hs_deps_gate(struct hs_supervisor *sup, struct hs_service *svc)
     return 0;
 }
 
-/* A hard dependency died while we were running: we go down too. */
-static void stop_broken_dependents(struct hs_supervisor *sup)
-{
-    size_t i;
-    size_t j;
-
-    for (i = 0; i < sup->count; i++) {
-        struct hs_service *svc = sup->services[i];
-
-        if (svc->rt.state != HS_SVC_STARTED &&
-            svc->rt.state != HS_SVC_STARTING)
-            continue;
-        for (j = 0; j < svc->nreq; j++) {
-            struct hs_service *dep = svc->req[j];
-
-            if (dep->rt.state != HS_SVC_STOPPED ||
-                !hs_state_is_failed(&dep->rt))
-                continue;
-            hs_log(HS_LOG_WARN, "service %s: stopping, %s failed", svc->name,
-                   dep->name);
-            (void)hs_supervisor_stop(sup, svc);
-            break;
-        }
-    }
-}
-
 void hs_deps_notify(struct hs_supervisor *sup)
 {
     size_t round;
@@ -319,7 +297,7 @@ void hs_deps_notify(struct hs_supervisor *sup)
                 (void)hs_supervisor_start(sup, svc);
                 changed = true;
             } else if (rc == -HS_EDEPFAILED) {
-                mark_failed(svc);
+                mark_failed(sup, svc);
                 changed = true;
             } else {
                 changed = true; /* still waiting, but a layer moved */
@@ -328,7 +306,6 @@ void hs_deps_notify(struct hs_supervisor *sup)
         if (!changed)
             break;
     }
-    stop_broken_dependents(sup);
     sup->notifying = false;
 }
 
@@ -349,14 +326,23 @@ int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
     rc = hs_deps_gate(sup, svc);
     if (rc < 0) {
         if (rc == -HS_EDEPFAILED)
-            mark_failed(svc);
+            mark_failed(sup, svc);
         return rc;
     }
     return hs_supervisor_start(sup, svc);
 }
 
+/*
+ * The stop edges are rdep, and rdep is built from BindsTo= and PartOf= only
+ * (hs_supervisor_link_deps). Requires= is a start gate -- the dependent keeps
+ * running when the requirement is stopped, and it keeps running when the
+ * requirement fails: systemd says the same, and BindsTo= exists for the other
+ * wish. So there is exactly one rule here and one edge set: whatever is on the
+ * other end of a stop edge goes down when this service does, and it makes no
+ * difference whether it was asked to stop or died.
+ */
 static void stop_dependents(struct hs_supervisor *sup, struct hs_service *svc,
-                            unsigned depth)
+                            unsigned depth, bool failed)
 {
     size_t i;
 
@@ -367,10 +353,14 @@ static void stop_dependents(struct hs_supervisor *sup, struct hs_service *svc,
 
         if (dep == svc || dep->rt.state == HS_SVC_STOPPED)
             continue;
-        hs_log(HS_LOG_NOTICE, "service %s: stopping, %s is going down",
-               dep->name, svc->name);
+        if (failed)
+            hs_log(HS_LOG_WARN, "service %s: stopping, %s failed", dep->name,
+                   svc->name);
+        else
+            hs_log(HS_LOG_NOTICE, "service %s: stopping, %s is going down",
+                   dep->name, svc->name);
         (void)hs_supervisor_stop(sup, dep);
-        stop_dependents(sup, dep, depth + 1);
+        stop_dependents(sup, dep, depth + 1, failed);
     }
 }
 
@@ -379,5 +369,14 @@ void hs_supervisor_stop_dependents(struct hs_supervisor *sup,
 {
     if (!sup || !svc)
         return;
-    stop_dependents(sup, svc, 0);
+    stop_dependents(sup, svc, 0, false);
+}
+
+/* The failure half: same edges, same order, different wording in the log. */
+void hs_supervisor_fail_dependents(struct hs_supervisor *sup,
+                                   struct hs_service *svc)
+{
+    if (!sup || !svc)
+        return;
+    stop_dependents(sup, svc, 0, true);
 }
