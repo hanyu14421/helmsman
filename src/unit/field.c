@@ -104,9 +104,26 @@ const struct hs_field hs_service_fields[] = {
       "socket, \"@name\" for the abstract namespace. Repeatable."),
     F("Socket", "ListenDatagram", HS_FIELD_STRVEC, listen_datagram, NULL,
       "Same spellings as ListenStream=, for a datagram socket."),
-    F("Socket", "SocketMode", HS_FIELD_BOOL, socket_world_usable, NULL,
-      "Let the socket be reached from anywhere. Default is root-only: a "
-      "listener the manager creates is a privileged object."),
+    F("Socket", "SocketMode", HS_FIELD_MODE, socket_mode, NULL,
+      "The mode of a Unix socket file, octal (0660). Default 0600: a listener "
+      "the manager creates is a privileged object. `true` and `false` are "
+      "still accepted and mean 0666 and 0600."),
+    F("Socket", "SocketUser", HS_FIELD_STRING, socket_user, NULL,
+      "Owner of a Unix socket file, by name or uid. Default: the manager's."),
+    F("Socket", "SocketGroup", HS_FIELD_STRING, socket_group, NULL,
+      "Group of a Unix socket file, by name or gid."),
+    F("Socket", "Service", HS_FIELD_STRING, service, NULL,
+      "The service to start on a connection. Default: the service of the same "
+      "name."),
+    F("Socket", "ReusePort", HS_FIELD_BOOL, reuse_port, NULL,
+      "Set SO_REUSEPORT, so several processes can bind the same port and the "
+      "kernel spreads connections between them. Inert on Unix sockets."),
+    F("Socket", "FreeBind", HS_FIELD_BOOL, free_bind, NULL,
+      "Set IP_FREEBIND: bind an address that is not up yet. Inert on Unix "
+      "sockets."),
+    F("Socket", "PassCredentials", HS_FIELD_BOOL, pass_credentials, NULL,
+      "Set SO_PASSCRED, so the service can read the credentials of whoever "
+      "connected. Inert on IP sockets."),
     F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
       "How long a oneshot may run before it is ended as timed out. "
       "Default 90s."),

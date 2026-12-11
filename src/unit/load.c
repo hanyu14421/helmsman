@@ -12,6 +12,8 @@
 #include "helmsman/str.h"
 #include "helmsman/unit.h"
 
+#include "value.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <limits.h>
@@ -49,103 +51,12 @@ void hs_diag_add(struct hs_diag_list *diags, unsigned lineno,
         (void)snprintf(diag->hint, sizeof(diag->hint), "%s", hint);
 }
 
-static bool parse_bool(const char *value, bool *out)
-{
-    static const char *const yes[] = { "yes", "true", "on", "1" };
-    static const char *const no[] = { "no", "false", "off", "0" };
-    size_t i;
-
-    for (i = 0; i < HS_ARRAY_LEN(yes); i++) {
-        if (strcmp(value, yes[i]) == 0) {
-            *out = true;
-            return true;
-        }
-        if (strcmp(value, no[i]) == 0) {
-            *out = false;
-            return true;
-        }
-    }
-    return false;
-}
 
 /*
  * "200ms", "1s", "1min 30s", "2h". Only whole numbers and no bare "m"
  * (minutes are "min"), so that "5m" is rejected instead of being guessed at.
  */
-static bool parse_duration_ms(const char *value, uint64_t *out)
-{
-    static const struct {
-        const char *name;
-        uint64_t ms;
-    } scales[] = {
-        { "ms", 1 },      { "min", 60000 }, { "s", 1000 },
-        { "h", 3600000 }, { "d", 86400000 },
-    };
-    const char *p = value;
-    uint64_t total = 0;
 
-    if (*p == '\0')
-        return false;
-    for (;;) {
-        uint64_t num = 0;
-        uint64_t mul = 0;
-        size_t i;
-        bool digits = false;
-
-        while (*p == ' ' || *p == '\t')
-            p++;
-        while (*p >= '0' && *p <= '9') {
-            unsigned digit = (unsigned)(*p - '0');
-
-            digits = true;
-            if (num > (UINT64_MAX - digit) / 10)
-                return false;
-            num = num * 10 + digit;
-            p++;
-        }
-        if (!digits)
-            return false;
-        for (i = 0; i < HS_ARRAY_LEN(scales); i++) {
-            size_t n = strlen(scales[i].name);
-
-            if (strncmp(p, scales[i].name, n) == 0) {
-                mul = scales[i].ms;
-                p += n;
-                break;
-            }
-        }
-        /* No unit means seconds, as in systemd: `RestartSec=5` is five of
-         * them, and a stray letter still fails on the next round. */
-        if (mul == 0) mul = 1000;
-        if (num > UINT64_MAX / mul)
-            return false;
-        if (total > UINT64_MAX - num * mul)
-            return false;
-        total += num * mul;
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (*p == '\0')
-            break;
-    }
-    if (total > (uint64_t)365 * 24 * 3600 * 1000)
-        return false;
-    *out = total;
-    return true;
-}
-
-static bool parse_int(const char *value, long *out)
-{
-    char *end = NULL;
-    long v;
-
-    errno = 0;
-    v = strtol(value, &end, 10);
-    if (errno != 0 || end == value || *end != '\0' || v < -1000000L ||
-        v > 1000000L)
-        return false;
-    *out = v;
-    return true;
-}
 
 static int edit_distance(const char *a, const char *b, int limit)
 {
@@ -203,6 +114,10 @@ static const char *suggest_key(const char *section, const char *name)
     return best ? best->name : NULL;
 }
 
+/* Octal, except for the two words the boolean spelling used: a unit file
+ * written before SocketMode= meant a mode keeps working, and one written
+ * against systemd's documentation is right from the start. */
+
 static int apply_scalar(struct hs_service_config *cfg,
                         const struct hs_field *field, const char *value,
                         unsigned lineno, struct hs_diag_list *diags)
@@ -234,7 +149,7 @@ static int apply_scalar(struct hs_service_config *cfg,
     case HS_FIELD_BOOL: {
         bool v;
 
-        if (!parse_bool(value, &v)) {
+        if (!hs_value_bool(value, &v)) {
             hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                         "expected a boolean (yes/no, true/false, on/off, 1/0)",
                         NULL);
@@ -243,10 +158,21 @@ static int apply_scalar(struct hs_service_config *cfg,
         *(bool *)(void *)(base + field->offset) = v;
         return 0;
     }
+    case HS_FIELD_MODE: {
+        unsigned v;
+
+        if (!hs_value_mode(value, &v)) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "expected an octal mode such as 0660", NULL);
+            return -EINVAL;
+        }
+        *(unsigned *)(void *)(base + field->offset) = v;
+        return 0;
+    }
     case HS_FIELD_INT: {
         long v;
 
-        if (!parse_int(value, &v)) {
+        if (!hs_value_int(value, &v)) {
             hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                         "expected an integer between -1000000 and 1000000",
                         NULL);
@@ -258,7 +184,7 @@ static int apply_scalar(struct hs_service_config *cfg,
     case HS_FIELD_DURATION: {
         uint64_t v;
 
-        if (!parse_duration_ms(value, &v)) {
+        if (!hs_value_duration_ms(value, &v)) {
             hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                         "expected a duration such as 200ms, 1s or 1min 30s",
                         "minutes are \"min\"; there is no bare \"m\"");
@@ -615,6 +541,10 @@ int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
             hs_ini_free(&ini);
             return rc;
         }
+        /* The section is the unit's claim about what it is, whatever keys it
+         * ended up with; the kind rules read this. */
+        if (rc == 0 && strcmp(e->section, "Socket") == 0)
+            cfg->socket_seen = true;
     }
 
     hs_ini_free(&ini);

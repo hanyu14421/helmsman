@@ -163,7 +163,28 @@ same name, one when a connection arrives, one when a deadline passes.
 # sshd.socket -- the service starts on the first connection
 [Socket]
 ListenStream=*:22
+SocketMode=0660
+SocketGroup=sshd
 ```
+
+```ini
+# git.socket -- an address with a service that is not named after it
+[Socket]
+ListenStream=/run/git.sock
+Service=git-daemon.service
+PassCredentials=true
+```
+
+`SocketMode=` is octal and defaults to `0600`: a listener the manager creates is
+a privileged object. `SocketUser=`/`SocketGroup=` give a Unix socket file its
+owner, by name or number, before the service starts -- that is how a service
+that dropped privileges can still reach its own socket. `Service=` names the
+service explicitly, so one socket may start a service with a different name and
+a bare name gets `.service` appended. `ReusePort=` (SO_REUSEPORT) lets several
+processes bind one port and the kernel spread connections between them;
+`FreeBind=` (IP_FREEBIND) binds an address that is not up yet; and
+`PassCredentials=` (SO_PASSCRED) lets the service read the uid, gid and pid of
+whoever connected.
 
 ```ini
 # backup.timer -- a calendar trigger

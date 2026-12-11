@@ -142,7 +142,38 @@ cat > "$units/badpath.socket" <<UNIT
 ListenStream=$wrk/missing/here.sock
 UNIT
 
+# Service=: the socket names the service itself, so a socket may be called
+# anything and one service may be started by more than one address.
+cat > "$units/alias.socket" <<UNIT
+[Socket]
+ListenStream=$wrk/alias.sock
+Service=renamed.service
+UNIT
+
+cat > "$units/renamed.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=false
+ExecStart=/usr/bin/env python3 $here/socket_accept.py $wrk/alias-report
+UNIT
+
 "$ctl" --socket="$ctl_sock" reload >/dev/null 2>&1 || fail "reload failed"
+
+"$ctl" --socket="$ctl_sock" start alias.socket >/dev/null 2>&1 ||
+    fail "starting a socket with Service= failed"
+i=0
+while [ ! -S "$wrk/alias.sock" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "Service= socket never bound its address"
+    sleep 0.05
+done
+answer=$(connect "$wrk/alias.sock" pingA) ||
+    fail "the service behind Service= was not started"
+[ "$answer" = "pong:pingA" ] ||
+    fail "Service= started the wrong program: $answer"
+read -r fds _pid <"$wrk/alias-report"
+[ "$fds" = "1" ] ||
+    fail "the renamed service got: $(cat "$wrk/alias-report")"
 
 "$ctl" --socket="$ctl_sock" start orphan.socket >/dev/null 2>&1 ||
     fail "starting an orphan socket failed"

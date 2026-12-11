@@ -48,6 +48,9 @@ static void print_fields(void)
         case HS_FIELD_STRVEC:
             printf("<string, may repeat>");
             break;
+        case HS_FIELD_MODE:
+            printf("<octal mode, e.g. 0660>");
+            break;
         }
         printf("\n    %s\n", f->help);
     }

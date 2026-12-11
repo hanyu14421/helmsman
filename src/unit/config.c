@@ -35,6 +35,8 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->on_active_ms = UINT64_MAX;
     cfg->on_unit_active_ms = UINT64_MAX;
     cfg->on_unit_inactive_ms = UINT64_MAX;
+    /* A listener is root-only until the unit says otherwise. */
+    cfg->socket_mode = 0600;
 }
 
 void hs_service_config_free(struct hs_service_config *cfg)
@@ -53,6 +55,9 @@ void hs_service_config_free(struct hs_service_config *cfg)
     free(cfg->working_directory);
     free(cfg->log_file);
     free(cfg->unit);
+    free(cfg->socket_user);
+    free(cfg->socket_group);
+    free(cfg->service);
     hs_strvec_clear(&cfg->after);
     hs_strvec_clear(&cfg->before);
     hs_strvec_clear(&cfg->requires);
@@ -71,4 +76,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     cfg->working_directory = NULL;
     cfg->log_file = NULL;
     cfg->unit = NULL;
+    cfg->socket_user = NULL;
+    cfg->socket_group = NULL;
+    cfg->service = NULL;
 }

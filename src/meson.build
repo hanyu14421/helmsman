@@ -43,6 +43,7 @@ core_sources = files(
   'unit/install.c',
   'unit/load.c',
   'unit/kind.c',
+  'unit/value.c',
   'unit/calendar.c',
   'unit/calendar-format.c',
   'unit/calendar-weekday.c',

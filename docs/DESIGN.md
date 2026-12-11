@@ -555,24 +555,39 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 到目前为止仓库里只有一种单元：`.service`。`.socket` 是第二种，因此先有一层"单元有 kind"：
 
 - **后缀决定 kind，文件里没有键能改它**。`hs_unit_kind_of_name()` 看 `.socket`，其余都是 service；`hs_unit_scan()` 扫两种后缀，`hs_unit_name_normalize()` 认识 `.socket`（否则它会把 `foo.socket` 当成 `foo.socket.service` 去找，然后静默丢掉——这个坑踩过一次）。
-- **kind 在加载前定好**：`hs_unit_load_kind()` 先写 `cfg->kind` 再解析，因为"`ExecStart=` 是必需的"这条规则本身就依赖 kind。加载后 `hs_unit_check_kind()` 双向检查：socket 单元带 `ExecStart=` 是错误（它没有进程），service 单元带 `ListenStream=` 也是错误（地址属于 socket 单元）。
+- **kind 在加载前定好**：`hs_unit_load_kind()` 先写 `cfg->kind` 再解析，因为"`ExecStart=` 是必需的"这条规则本身就依赖 kind。加载后 `hs_unit_check_kind()` 双向检查：socket 单元带 `ExecStart=` 是错误（它没有进程），非 socket 单元出现过 `[Socket]` 里的键也是错误（地址属于 socket 单元）——判据是 `socket_seen`（解析时"某个 `[Socket]` 键 apply 成功"打的标记），不是"有没有 `ListenStream=`"，这样 `SocketUser=` 单独出现也逃不掉。
 
-配置只有三个键，都在 `[Socket]`：
+配置在 `[Socket]`，九个键：
 
 | 键 | 含义 |
 |---|---|
-| `ListenStream=` | 流式监听，可重复 |
+| `ListenStream=` | 流式监听，可重复（最多 8 个地址） |
 | `ListenDatagram=` | 数据报监听，可重复 |
-| `SocketMode=` | `true` 时 socket 文件 `0666`；默认 `0600`（root 专用） |
+| `SocketMode=` | socket 文件的权限，八进制（`0660`），上限 `07777`；默认 `0600`。`true`/`false` 仍被接受，分别等于 `0666`/`0600`——这是本键还是布尔值时写下的文件 |
+| `SocketUser=` | socket 文件的属主，名字或数字 uid；默认是管理器的 |
+| `SocketGroup=` | 属组，名字或数字 gid |
+| `Service=` | 连接到来时启动的服务；默认同名。裸名补 `.service` |
+| `ReusePort=` | `SO_REUSEPORT`：多个进程绑同一端口，内核在它们之间分流 |
+| `FreeBind=` | `IP_FREEBIND`/`IPV6_FREEBIND`：绑一个还没配上来的地址 |
+| `PassCredentials=` | `SO_PASSCRED`：服务可以读到连接者的 uid/gid/pid（`SCM_CREDENTIALS`） |
+
+`SocketMode=` 必须是八进制是这一层的分界线：systemd 里它确实是八进制，而 helmsman 早先把它当成布尔。既然 INI 只保留 systemd 那一套拼写（见 3.x），就必须是八进制；布尔拼写只作为兼容保留，写 `SocketMode=0644` 的文件在任何一边意思都一样。
+
+属主在 `bind` 之后、`chmod` 之前设置：`chown` 会清掉 set-id 位，反过来做会静默丢掉它们。解析不出用户或组（`getpwnam`/`getgrnam` 返回空）就是 bind 失败，并且把刚创建的 socket 文件删掉——一个权限属于别人的监听器不是"差不多能用"。纯数字按 id 解释，不查名字表：`/etc/passwd` 里不一定有那个名字，而 uid 是内核唯一认的东西。
+
+属主与模式只能按路径改，不能走 fd——这一条是实测出来的：AF_UNIX 的描述符挂的是 sockfs 的 inode，对它 `fchmod`/`fchown` 之后 `fstat` 报 0600、`stat(path)` 仍是创建时的 0755。客户端打开的是路径，所以改动必须落在路径那一侧。
+
+三个 sockopt 只在适用的地址族上生效：`ReusePort=`/`FreeBind=` 对 Unix 套接字是静默忽略（没有端口可复用、没有地址可"未配置"），不报错也不警告——写在一个同时含 TCP 与 Unix 地址的单元里是正常写法。
 
 地址写法三种，都在 `hs_socket_bind()` 里解析：`host:port`（IPv4、`[v6]:port`、`:port`、`*:port`；端口只认十进制）、`/path`（Unix 套接字，`bind` 前先 `unlink` 残留）、`@name`（抽象命名空间，首字节 NUL，没有文件也没有权限）。
 
 机制：
 
 - **bind 发生在 socket 单元被激活时，不是有连接时**。`start` 一个 socket 单元＝把地址占住，状态直接 `started`（它没有进程，`pid` 保持 -1）。任何一个地址绑不上就是 `start-failed` 并关掉已经绑好的那几个——半个监听器等于一半连接被挂住。
-- **连接到达才启动同名 `.service`**：`sshd.socket` → `sshd.service`，后缀就是全部耦合，没有 `Service=` 键。找不到同名服务只记一行警告，监听保持。
+- **连接到达才启动服务**：默认同名，`sshd.socket` → `sshd.service`；写了 `Service=` 就按它来，于是 socket 可以叫任何名字、一个服务也可以被多个地址拉起。反查（"这个地址归哪个服务"、"这个服务该继承哪个 socket"）因此不能靠后缀，改成遍历所有 socket 单元比较目标名。目标服务不存在只记一行警告，监听保持。`Service=` 指向 `.socket`/`.timer` 是加载期错误：那不是能启动的程序。
 - **fd 通过 `$LISTEN_FDS` 传，不从 3 以外的地方传**：fd 落到 3..3+n-1，`close-on-exec` 清掉，`LISTEN_FDS`/`LISTEN_PID` 在 `child_env()` **之后**写入（单元 `Environment=` 覆盖不了），`LISTEN_PID` 用子进程自己的 `getpid()`。手动 `start sshd.service` 也走同一条路：`hs_socket_inherit()` 找不到活动的 socket 单元时会先把它激活。
 - **触发后解除武装，服务停止后重新武装**：监听 fd 是水平触发的，连接没人 accept 就一直可读。第一次触发时 `hs_loop_set_fd_events(src, 0)`，同名服务进入 `stopped`（`after_stop()`）时恢复 `HS_EV_IN`。少了后半句，socket 单元就是一次性的；少了前半句，管理器会按循环轮次反复"启动一个已经启动的服务"。
+- **手动启动的服务照样拿到 fd**：`start sshd.service` 会先激活服务对应的 socket（按 `Service=` 反查），把它的 fd 从 3 开始交出去；socket 绑不上是警告，不是让服务静默地"没有 socket"。
 - **stop socket 不杀服务**：停止只关 fd、删 socket 文件，服务有它自己的停止边。这与 systemd 的默认依赖（socket 停止拖服务）不同，是有意的选择：一个地址与一个进程的生命周期不必然同步，而静默杀进程比多做一步更难查。
 - **不做 `Accept=yes`**：每连接 fork 一个实例是另一套执行模型（实例命名、并发上限、`StandardInput=socket`），不是开关。
 

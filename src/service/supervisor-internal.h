@@ -102,7 +102,20 @@ void hs_notify_close(struct hs_service *svc);
  * unit file, disarm()/rearm() turn the loop watch off while a connection is
  * pending and back on once the service it started is gone. */
 void hs_socket_service_name(const char *sock_name, char *buf, size_t cap);
-int hs_socket_bind(const char *spec, bool stream, bool world, int *out);
+
+/* Everything a [Socket] unit can ask for beyond the address itself. NULL
+ * means the defaults: mode 0600, no chown, no socket options. */
+struct hs_socket_opts {
+    unsigned mode;
+    const char *user;  /* NULL: leave the owner as the manager's */
+    const char *group;
+    bool reuse_port;
+    bool free_bind;
+    bool pass_credentials;
+};
+
+int hs_socket_bind(const char *spec, bool stream,
+                   const struct hs_socket_opts *opts, int *out);
 int hs_socket_open(struct hs_service *svc);
 void hs_socket_close(struct hs_service *svc);
 void hs_socket_disarm(struct hs_service *svc);

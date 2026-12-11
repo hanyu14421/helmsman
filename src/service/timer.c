@@ -21,6 +21,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/calendar.h"
 #include "helmsman/clock.h"
+#include "helmsman/install.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
@@ -181,7 +182,10 @@ void hs_timer_unit_name(const char *service, char *buf, size_t cap)
 static void target_name(const struct hs_service *svc, char *buf, size_t cap)
 {
     if (svc->cfg.unit && svc->cfg.unit[0]) {
-        (void)snprintf(buf, cap, "%s", svc->cfg.unit);
+        /* A bare name means the service of that name, the same rule every
+         * other place that takes a unit name follows. */
+        if (!hs_unit_name_normalize(svc->cfg.unit, buf, cap))
+            (void)snprintf(buf, cap, "%s", svc->cfg.unit);
         return;
     }
     hs_timer_service_name(svc->name, buf, cap);

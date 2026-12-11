@@ -1,0 +1,125 @@
+#include "value.h"
+
+#include "helmsman/compat.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+bool hs_value_bool(const char *value, bool *out)
+{
+    static const char *const yes[] = { "yes", "true", "on", "1" };
+    static const char *const no[] = { "no", "false", "off", "0" };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(yes); i++) {
+        if (strcmp(value, yes[i]) == 0) {
+            *out = true;
+            return true;
+        }
+        if (strcmp(value, no[i]) == 0) {
+            *out = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool hs_value_duration_ms(const char *value, uint64_t *out)
+{
+    static const struct {
+        const char *name;
+        uint64_t ms;
+    } scales[] = {
+        { "ms", 1 },      { "min", 60000 }, { "s", 1000 },
+        { "h", 3600000 }, { "d", 86400000 },
+    };
+    const char *p = value;
+    uint64_t total = 0;
+
+    if (*p == '\0')
+        return false;
+    for (;;) {
+        uint64_t num = 0;
+        uint64_t mul = 0;
+        size_t i;
+        bool digits = false;
+
+        while (*p == ' ' || *p == '\t')
+            p++;
+        while (*p >= '0' && *p <= '9') {
+            unsigned digit = (unsigned)(*p - '0');
+
+            digits = true;
+            if (num > (UINT64_MAX - digit) / 10)
+                return false;
+            num = num * 10 + digit;
+            p++;
+        }
+        if (!digits)
+            return false;
+        for (i = 0; i < HS_ARRAY_LEN(scales); i++) {
+            size_t n = strlen(scales[i].name);
+
+            if (strncmp(p, scales[i].name, n) == 0) {
+                mul = scales[i].ms;
+                p += n;
+                break;
+            }
+        }
+        /* No unit means seconds, as in systemd: `RestartSec=5` is five of
+         * them, and a stray letter still fails on the next round. */
+        if (mul == 0) mul = 1000;
+        if (num > UINT64_MAX / mul)
+            return false;
+        if (total > UINT64_MAX - num * mul)
+            return false;
+        total += num * mul;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0')
+            break;
+    }
+    if (total > (uint64_t)365 * 24 * 3600 * 1000)
+        return false;
+    *out = total;
+    return true;
+}
+
+bool hs_value_int(const char *value, long *out)
+{
+    char *end = NULL;
+    long v;
+
+    errno = 0;
+    v = strtol(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || v < -1000000L ||
+        v > 1000000L)
+        return false;
+    *out = v;
+    return true;
+}
+
+bool hs_value_mode(const char *text, unsigned *out)
+{
+    char *end = NULL;
+    unsigned long v;
+
+    if (strcmp(text, "true") == 0 || strcmp(text, "yes") == 0 ||
+        strcmp(text, "on") == 0) {
+        *out = 0666;
+        return true;
+    }
+    if (strcmp(text, "false") == 0 || strcmp(text, "no") == 0 ||
+        strcmp(text, "off") == 0) {
+        *out = 0600;
+        return true;
+    }
+    if (text[0] < '0' || text[0] > '7')
+        return false;
+    v = strtoul(text, &end, 8);
+    if (!end || *end != '\0' || v > 07777)
+        return false;
+    *out = (unsigned)v;
+    return true;
+}

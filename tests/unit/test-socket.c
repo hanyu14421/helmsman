@@ -26,6 +26,12 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 
+/* Same background as the definition in socket.c: the kernel has it, the libc
+ * hides it without _GNU_SOURCE. */
+#ifndef SO_PASSCRED
+#define SO_PASSCRED 16
+#endif
+
 static void names(void)
 {
     char buf[64];
@@ -60,6 +66,16 @@ static void load_socket(const char *text, enum hs_unit_kind kind,
     hs_diag_init(diags);
     rc = hs_unit_load_kind(text, strlen(text), cfg, kind, diags);
     HS_REQUIRE(rc == 0);
+}
+
+/* For text that must be refused: the loader's return code is part of what is
+ * being tested elsewhere, here only the diagnosis matters. */
+static void load_socket_bad(const char *text, struct hs_service_config *cfg,
+                            struct hs_diag_list *diags)
+{
+    hs_service_config_init(cfg);
+    hs_diag_init(diags);
+    (void)hs_unit_load_kind(text, strlen(text), cfg, HS_UNIT_SOCKET, diags);
 }
 
 static bool has_error(const struct hs_diag_list *diags, const char *needle)
@@ -97,7 +113,7 @@ static void kind_rules(void)
                 "[Socket]\nListenStream=127.0.0.1:0\n",
                 HS_UNIT_SERVICE, &cfg, &diags);
     hs_unit_check_kind(&cfg, &diags);
-    HS_REQUIRE(has_error(&diags, "belongs in a .socket unit"));
+    HS_REQUIRE(has_error(&diags, "belong in a .socket unit"));
     hs_service_config_free(&cfg);
 
     /* The honest file loads with its address kept verbatim. */
@@ -116,12 +132,12 @@ static void bind_errors(void)
     int fd = -1;
 
     /* No colon: not an address. */
-    HS_REQUIRE(hs_socket_bind("nonsense", true, false, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("", true, false, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("nonsense", true, NULL, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("", true, NULL, &fd) == -EINVAL);
     /* A port that is not a port. */
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:", true, false, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:http", true, false, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:70000", true, false, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:", true, NULL, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:http", true, NULL, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:70000", true, NULL, &fd) == -EINVAL);
     /* A path that cannot fit into sun_path. */
     {
         char long_path[160];
@@ -129,7 +145,7 @@ static void bind_errors(void)
         memset(long_path, 'a', sizeof(long_path) - 8);
         long_path[0] = '/';
         (void)strcpy(long_path + sizeof(long_path) - 8, ".sock");
-        HS_REQUIRE(hs_socket_bind(long_path, true, false, &fd) ==
+        HS_REQUIRE(hs_socket_bind(long_path, true, NULL, &fd) ==
                    -ENAMETOOLONG);
     }
 }
@@ -146,7 +162,7 @@ static void bind_works(void)
 
     /* A Unix stream socket nobody can reach is the default: the manager owns
      * what it created. */
-    HS_REQUIRE(hs_socket_bind(path, true, false, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind(path, true, NULL, &fd) == 0);
     HS_REQUIRE(fd >= 3);
     HS_REQUIRE(fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode));
     HS_REQUIRE(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
@@ -155,14 +171,28 @@ static void bind_works(void)
     fd = -1;
 
     /* SocketMode: reachable by anyone who can reach the directory. */
-    HS_REQUIRE(hs_socket_bind(path, false, true, &fd) == 0);
+    {
+        struct hs_socket_opts anyone = { .mode = 0666 };
+
+        HS_REQUIRE(hs_socket_bind(path, false, &anyone, &fd) == 0);
+    }
     HS_REQUIRE(stat(path, &st) == 0 && (st.st_mode & 0777) == 0666);
+    (void)close(fd);
+    fd = -1;
+
+    /* The octal spelling, which is what a systemd unit file says. */
+    {
+        struct hs_socket_opts group = { .mode = 0660 };
+
+        HS_REQUIRE(hs_socket_bind(path, true, &group, &fd) == 0);
+    }
+    HS_REQUIRE(stat(path, &st) == 0 && (st.st_mode & 0777) == 0660);
     (void)close(fd);
     fd = -1;
 
     /* A port on the loopback: 0 asks the kernel for a free one, which is the
      * only spelling a test can use twice. */
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, false, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, NULL, &fd) == 0);
     HS_REQUIRE(fcntl(fd, F_GETFL) >= 0 && (fcntl(fd, F_GETFL) & O_NONBLOCK));
     (void)close(fd);
     (void)unlink(path);
@@ -182,23 +212,23 @@ static void bind_more(void)
 
     /* The abstract namespace: no file, no mode, and the leading NUL is the
      * address itself. */
-    HS_REQUIRE(hs_socket_bind("@hs-test-abstract", true, false, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind("@hs-test-abstract", true, NULL, &fd) == 0);
     (void)close(fd);
     fd = -1;
 
     /* A bracket that does not close, and a host that is not an address. */
-    HS_REQUIRE(hs_socket_bind("[::1:0", true, false, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("not.an.address:80", true, false, &fd) ==
+    HS_REQUIRE(hs_socket_bind("[::1:0", true, NULL, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("not.an.address:80", true, NULL, &fd) ==
                -EINVAL);
 
     /* Two listeners on one port: the second bind is what proves the error
      * path keeps the first descriptor intact and closes nothing it does not
      * own. */
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, false, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, NULL, &fd) == 0);
     HS_REQUIRE(getsockname(fd, (struct sockaddr *)&sa, &slen) == 0);
     (void)snprintf(bound_port, sizeof(bound_port), "127.0.0.1:%u",
                    (unsigned)ntohs(sa.sin_port));
-    HS_REQUIRE(hs_socket_bind(bound_port, true, false, &second) ==
+    HS_REQUIRE(hs_socket_bind(bound_port, true, NULL, &second) ==
                -EADDRINUSE);
     HS_REQUIRE(second == -1);
     (void)close(fd);
@@ -240,6 +270,165 @@ static void nothing_to_do(void)
     hs_loop_destroy(loop);
 }
 
+/* The parts of [Socket] beyond the address: the mode (octal, with the boolean
+ * spelling still understood), ownership, and the three socket options. */
+static void modes_owners_options(void)
+{
+    char dir[] = "/tmp/hsoptsXXXXXX";
+    char path[128];
+    char me[32];
+    struct hs_socket_opts opts;
+    struct stat st;
+    int fd = -1;
+    int on = 0;
+    socklen_t olen = sizeof(on);
+
+    HS_REQUIRE(mkdtemp(dir) != NULL);
+    (void)snprintf(path, sizeof(path), "%s/s", dir);
+    (void)snprintf(me, sizeof(me), "%u", (unsigned)getuid());
+
+    /* Ownership by number, which is the one name every system has. */
+    opts.mode = 0600;
+    opts.user = me;
+    opts.group = NULL;
+    opts.reuse_port = false;
+    opts.free_bind = false;
+    opts.pass_credentials = false;
+    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd) == 0);
+    HS_REQUIRE(stat(path, &st) == 0);
+    HS_REQUIRE(st.st_uid == getuid());
+    HS_REQUIRE((st.st_mode & 0777) == 0600);
+    (void)close(fd);
+    (void)unlink(path);
+    fd = -1;
+
+    /* A user that does not exist is a bind failure, not a socket owned by
+     * root because the chown was skipped. */
+    opts.user = "no-such-user-helmsman";
+    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd) < 0);
+    HS_REQUIRE(fd == -1);
+    /* The file it created before failing must not be left behind. */
+    HS_REQUIRE(stat(path, &st) != 0);
+    opts.user = NULL;
+
+    /* SO_PASSCRED: the service can then read who connected. */
+    opts.pass_credentials = true;
+    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd) == 0);
+    HS_REQUIRE(getsockopt(fd, SOL_SOCKET, SO_PASSCRED, &on, &olen) == 0);
+    HS_REQUIRE(on == 1);
+    (void)close(fd);
+    (void)unlink(path);
+    opts.pass_credentials = false;
+    fd = -1;
+
+    /* IP_FREEBIND: an address that is not on this machine. 192.0.2.0/24 is
+     * reserved for documentation and will not come up by accident. */
+    opts.free_bind = true;
+    HS_REQUIRE(hs_socket_bind("192.0.2.1:0", true, &opts, &fd) == 0);
+    (void)close(fd);
+    fd = -1;
+    opts.free_bind = false;
+    HS_REQUIRE(hs_socket_bind("192.0.2.1:0", true, &opts, &fd) ==
+               -EADDRNOTAVAIL);
+    HS_REQUIRE(fd == -1);
+
+    /* SO_REUSEPORT: two descriptors, one port, both listening. */
+    {
+        struct sockaddr_in sa;
+        socklen_t slen = sizeof(sa);
+        char port[64];
+        int a = -1;
+        int b = -1;
+
+        opts.reuse_port = true;
+        HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, &opts, &a) == 0);
+        HS_REQUIRE(getsockname(a, (struct sockaddr *)&sa, &slen) == 0);
+        (void)snprintf(port, sizeof(port), "127.0.0.1:%u",
+                       (unsigned)ntohs(sa.sin_port));
+        HS_REQUIRE(hs_socket_bind(port, true, &opts, &b) == 0);
+        (void)close(a);
+        (void)close(b);
+    }
+
+    (void)rmdir(dir);
+}
+
+/* The keys that shape the listener rather than name it: the mode, the owner,
+ * the service it starts, and the three socket options. */
+static void socket_keys(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    load_socket("[Socket]\nListenStream=/run/x.sock\n"
+                "SocketMode=0660\nSocketUser=daemon\nSocketGroup=daemon\n"
+                "Service=other\nReusePort=true\nFreeBind=yes\n"
+                "PassCredentials=on\n",
+                HS_UNIT_SOCKET, &cfg, &diags);
+    HS_REQUIRE(diags.errors == 0);
+    HS_REQUIRE(cfg.socket_mode == 0660);
+    HS_REQUIRE(strcmp(cfg.socket_user, "daemon") == 0);
+    HS_REQUIRE(strcmp(cfg.socket_group, "daemon") == 0);
+    /* Kept as written; the suffix is added where the name is used. */
+    HS_REQUIRE(strcmp(cfg.service, "other") == 0);
+    HS_REQUIRE(cfg.reuse_port);
+    HS_REQUIRE(cfg.free_bind);
+    HS_REQUIRE(cfg.pass_credentials);
+    hs_service_config_free(&cfg);
+
+    /* The mode defaults to 0600: a listener the manager creates is a
+     * privileged object, and a socket nobody asked about is not world
+     * writable. */
+    load_socket("[Socket]\nListenStream=/run/x.sock\n", HS_UNIT_SOCKET,
+                &cfg, &diags);
+    HS_REQUIRE(cfg.socket_mode == 0600);
+    HS_REQUIRE(cfg.service == NULL);
+    HS_REQUIRE(!cfg.reuse_port && !cfg.free_bind && !cfg.pass_credentials);
+    hs_service_config_free(&cfg);
+
+    /* The boolean spelling is what helmsman used before the key took a mode;
+     * a file that says true must keep meaning 0666. */
+    load_socket("[Socket]\nListenStream=/run/x.sock\nSocketMode=true\n",
+                HS_UNIT_SOCKET, &cfg, &diags);
+    HS_REQUIRE(cfg.socket_mode == 0666);
+    hs_service_config_free(&cfg);
+
+    load_socket("[Socket]\nListenStream=/run/x.sock\nSocketMode=false\n",
+                HS_UNIT_SOCKET, &cfg, &diags);
+    HS_REQUIRE(cfg.socket_mode == 0600);
+    hs_service_config_free(&cfg);
+
+    load_socket("[Socket]\nListenStream=/run/x.sock\nSocketMode=0777\n",
+                HS_UNIT_SOCKET, &cfg, &diags);
+    HS_REQUIRE(cfg.socket_mode == 0777);
+    hs_service_config_free(&cfg);
+
+    /* Not octal, or wider than a mode: refused with the line number rather
+     * than silently read as something else. 0680 fails on the 8, 10000 on the
+     * width. */
+    load_socket_bad("[Socket]\nListenStream=/run/x.sock\nSocketMode=0680\n",
+                            &cfg, &diags);
+    HS_REQUIRE(has_error(&diags, "expected an octal mode"));
+    hs_service_config_free(&cfg);
+
+    load_socket_bad("[Socket]\nListenStream=/run/x.sock\nSocketMode=10000\n",
+                            &cfg, &diags);
+    HS_REQUIRE(has_error(&diags, "expected an octal mode"));
+    hs_service_config_free(&cfg);
+
+    /* Service= names a service, and only a service: pointing a socket at
+     * another trigger is a loop waiting to be written. */
+    load_socket_bad("[Socket]\nListenStream=/run/x.sock\nService=x.socket\n",
+                            &cfg, &diags);
+    HS_REQUIRE(has_error(&diags, "Service= must name a service"));
+    hs_service_config_free(&cfg);
+
+    load_socket_bad("[Socket]\nListenStream=/run/x.sock\nService=x.timer\n",
+                            &cfg, &diags);
+    HS_REQUIRE(has_error(&diags, "Service= must name a service"));
+    hs_service_config_free(&cfg);
+}
+
 int main(void)
 {
     names();
@@ -247,6 +436,8 @@ int main(void)
     bind_errors();
     bind_works();
     bind_more();
+    socket_keys();
+    modes_owners_options();
     nothing_to_do();
     return 0;
 }

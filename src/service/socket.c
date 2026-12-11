@@ -17,7 +17,9 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <netinet/in.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,8 +30,67 @@
 
 #define HS_SOCK_BACKLOG 64
 
+/*
+ * Three socket options the kernel has always had and neither libc exposes
+ * without _GNU_SOURCE, which this project does not take (see the SO_PASSCRED
+ * note in notify.c). These are the asm-generic numbers, shared by every
+ * architecture the project builds for -- x86_64, i386 and aarch64.
+ */
+#ifndef SO_REUSEPORT
+#define SO_REUSEPORT 15
+#endif
+#ifndef SO_PASSCRED
+#define SO_PASSCRED 16
+#endif
+#ifndef IP_FREEBIND
+#define IP_FREEBIND 15
+#endif
+#ifndef IPV6_FREEBIND
+#define IPV6_FREEBIND 78
+#endif
+
 /* "sshd.socket" starts "sshd.service". The suffix is the whole coupling: a
  * socket unit names its service by being named after it. */
+/* A name or a number, the way systemd takes both. getpwnam is not reentrant,
+ * but there is one thread here and nothing else reads the password database
+ * while a socket is being bound. */
+static int resolve_id(const char *text, bool group, unsigned *out)
+{
+    char *end = NULL;
+    unsigned long v;
+
+    if (!text || !text[0])
+        return -EINVAL;
+    if (text[0] >= '0' && text[0] <= '9') {
+        errno = 0;
+        v = strtoul(text, &end, 10);
+        /* A number the field cannot hold is not an id: refusing it here is
+         * better than handing chown a truncated uid. */
+        if (errno != 0 || v > 0xfffffffeUL)
+            return -ERANGE;
+        if (end && *end == '\0') {
+            *out = (unsigned)v;
+            return 0;
+        }
+    }
+    if (group) {
+        struct group *g = getgrnam(text);
+
+        if (!g)
+            return -ENOENT;
+        *out = (unsigned)g->gr_gid;
+        return 0;
+    }
+    {
+        struct passwd *p = getpwnam(text);
+
+        if (!p)
+            return -ENOENT;
+        *out = (unsigned)p->pw_uid;
+    }
+    return 0;
+}
+
 void hs_socket_service_name(const char *sock_name, char *buf, size_t cap)
 {
     size_t len = sock_name ? strlen(sock_name) : 0;
@@ -49,24 +110,35 @@ void hs_socket_service_name(const char *sock_name, char *buf, size_t cap)
 
 /* The other direction: "sshd.service" is served by "sshd.socket". Unit names
  * keep their suffix, so both directions have to strip the one they know. */
-static void socket_unit_name(const char *service_name, char *buf, size_t cap)
-{
-    size_t len = service_name ? strlen(service_name) : 0;
-    size_t suffix = strlen(HS_UNIT_SUFFIX);
 
-    if (len > suffix &&
-        strcmp(service_name + len - suffix, HS_UNIT_SUFFIX) == 0)
-        len -= suffix;
-    if (cap == 0)
+/* What a connection starts: Service= if it was written, otherwise the
+ * service of the same name. */
+static void target_name(const struct hs_service *svc, char *buf, size_t cap)
+{
+    if (svc->cfg.service && svc->cfg.service[0]) {
+        /* A bare name means the service of that name, the same rule every
+         * other place that takes a unit name follows. */
+        if (!hs_unit_name_normalize(svc->cfg.service, buf, cap))
+            (void)snprintf(buf, cap, "%s", svc->cfg.service);
         return;
-    if (len >= cap)
-        len = cap - 1;
-    memcpy(buf, service_name, len);
-    buf[len] = '\0';
-    (void)snprintf(buf + len, cap - len, "%s", HS_UNIT_SUFFIX_SOCKET);
+    }
+    hs_socket_service_name(svc->name, buf, cap);
 }
 
-static int bind_unix(const char *path, int type, bool world, int *out)
+/* Does this socket unit start that service? Unit names stop being enough when
+ * Service= is in play, so both directions ask this. */
+static bool starts(const struct hs_service *sock, const char *name)
+{
+    char target[HS_SERVICE_NAME_MAX];
+
+    if (sock->cfg.kind != HS_UNIT_SOCKET)
+        return false;
+    target_name(sock, target, sizeof(target));
+    return strcmp(target, name) == 0;
+}
+
+static int bind_unix(const char *path, int type,
+                     const struct hs_socket_opts *opts, int *out)
 {
     struct sockaddr_un sa;
     bool abstract = path[0] == '@';
@@ -99,15 +171,57 @@ static int bind_unix(const char *path, int type, bool world, int *out)
         (void)close(fd);
         return rc;
     }
-    /* The manager creates a listener root-only unless the unit asked
-     * otherwise: an address nobody can reach is a safe default, a world
-     * writable one is not. */
-    if (!abstract && chmod(path, world ? 0666 : 0600) != 0) {
-        int rc = -errno;
+    if (!abstract) {
+        /* Ownership first, then the mode: chown clears the set-id bits, so
+         * doing it the other way round would silently lose them. */
+        if ((opts && opts->user) || (opts && opts->group)) {
+            unsigned uid = (unsigned)-1;
+            unsigned gid = (unsigned)-1;
+            int rc = 0;
 
-        (void)close(fd);
-        (void)unlink(path);
-        return rc;
+            if (opts->user)
+                rc = resolve_id(opts->user, false, &uid);
+            if (rc == 0 && opts->group)
+                rc = resolve_id(opts->group, true, &gid);
+            /* By path, not through fd: an AF_UNIX descriptor carries a sockfs
+             * inode of its own, and fchown/fchmod on it leaves the mode and
+             * owner that path resolution sees untouched (checked on Linux:
+             * fstat said 0600 while stat said 0755). The path is the object
+             * a client opens, so the path is what has to change. */
+            if (rc == 0 && chown(path, (uid_t)uid, (gid_t)gid) != 0)
+                rc = -errno;
+            if (rc != 0) {
+                hs_log_errno(HS_LOG_ERR, -rc,
+                             "socket: cannot give %s to %s:%s", path,
+                             opts->user ? opts->user : "-",
+                             opts->group ? opts->group : "-");
+                (void)close(fd);
+                (void)unlink(path);
+                return rc;
+            }
+        }
+        /* The manager creates a listener for its eyes only unless the unit
+         * says otherwise: an address nobody can reach is a safe default. */
+        if (chmod(path, opts ? (mode_t)opts->mode : 0600) != 0) {
+            int rc = -errno;
+
+            (void)close(fd);
+            (void)unlink(path);
+            return rc;
+        }
+    }
+    if (opts && opts->pass_credentials) {
+        /* SO_PASSCRED is a Unix-socket option: it makes the receiver able to
+         * read the sender's uid, gid and pid from SCM_CREDENTIALS. */
+        if (setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &(int){ 1 },
+                       sizeof(int)) != 0) {
+            int rc = -errno;
+
+            (void)close(fd);
+            if (!abstract)
+                (void)unlink(path);
+            return rc;
+        }
     }
     *out = fd;
     return 0;
@@ -115,7 +229,8 @@ static int bind_unix(const char *path, int type, bool world, int *out)
 
 /* "[::1]:80", "1.2.3.4:80", ":80", "*:80". A bare "::1" is not split: an IPv6
  * address has colons of its own, so it has to be bracketed. */
-static int bind_inet(const char *spec, int type, int *out)
+static int bind_inet(const char *spec, int type,
+                     const struct hs_socket_opts *opts, int *out)
 {
     char host[64];
     const char *colon = strrchr(spec, ':');
@@ -164,6 +279,27 @@ static int bind_inet(const char *spec, int type, int *out)
     if (fd < 0)
         return -errno;
     (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &(int){ 1 }, sizeof(int));
+    if (opts && opts->reuse_port &&
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &(int){ 1 }, sizeof(int)) !=
+            0) {
+        int rc = -errno;
+
+        (void)close(fd);
+        return rc;
+    }
+    if (opts && opts->free_bind) {
+        /* An address that is not up yet, or not on this machine at all: the
+         * unit knows what it wants to serve before the interface exists. */
+        int level = ss.ss_family == AF_INET6 ? IPPROTO_IPV6 : IPPROTO_IP;
+        int name = ss.ss_family == AF_INET6 ? IPV6_FREEBIND : IP_FREEBIND;
+
+        if (setsockopt(fd, level, name, &(int){ 1 }, sizeof(int)) != 0) {
+            int rc = -errno;
+
+            (void)close(fd);
+            return rc;
+        }
+    }
     if (bind(fd, (struct sockaddr *)&ss, slen) != 0) {
         int rc = -errno;
 
@@ -177,7 +313,8 @@ static int bind_inet(const char *spec, int type, int *out)
 /* One ListenStream=/ListenDatagram= value. Returns 0 or a negative errno; the
  * descriptor comes back non-blocking and close-on-exec so it can be handed to
  * the loop and passed on deliberately. */
-int hs_socket_bind(const char *spec, bool stream, bool world, int *out)
+int hs_socket_bind(const char *spec, bool stream,
+                   const struct hs_socket_opts *opts, int *out)
 {
     int type = stream ? SOCK_STREAM : SOCK_DGRAM;
     int fd = -1;
@@ -186,9 +323,9 @@ int hs_socket_bind(const char *spec, bool stream, bool world, int *out)
     if (!spec || !spec[0])
         return -EINVAL;
     if (spec[0] == '/' || spec[0] == '@')
-        rc = bind_unix(spec, type, world, &fd);
+        rc = bind_unix(spec, type, opts, &fd);
     else
-        rc = bind_inet(spec, type, &fd);
+        rc = bind_inet(spec, type, opts, &fd);
     if (rc != 0)
         return rc;
     /* The two helpers only set *out on success; the check is for the
@@ -241,7 +378,7 @@ static void on_listenable(struct hs_loop *loop, int fd, uint32_t events,
     (void)loop;
     (void)fd;
     (void)events;
-    hs_socket_service_name(svc->name, name, sizeof(name));
+    target_name(svc, name, sizeof(name));
     target = hs_supervisor_find(svc->sup, name);
     if (!target) {
         hs_log(HS_LOG_WARN, "socket %s: no %s to start", svc->name, name);
@@ -267,16 +404,18 @@ void hs_socket_disarm(struct hs_service *svc)
 
 void hs_socket_rearm(struct hs_service *svc)
 {
-    struct hs_service *sock;
-    char name[HS_SERVICE_NAME_MAX + sizeof(HS_UNIT_SUFFIX_SOCKET)];
-    size_t i;
+    struct hs_supervisor *sup = svc->sup;
+    size_t n;
 
-    socket_unit_name(svc->name, name, sizeof(name));
-    sock = hs_supervisor_find(svc->sup, name);
-    if (!sock || sock->nlisten == 0)
-        return;
-    for (i = 0; i < sock->nlisten; i++)
-        arm_one(sock, &sock->listen[i]);
+    for (n = 0; n < sup->count; n++) {
+        struct hs_service *sock = sup->services[n];
+        size_t i;
+
+        if (!starts(sock, svc->name) || sock->nlisten == 0)
+            continue;
+        for (i = 0; i < sock->nlisten; i++)
+            arm_one(sock, &sock->listen[i]);
+    }
 }
 
 static void close_all(struct hs_service *svc)
@@ -304,9 +443,16 @@ int hs_socket_open(struct hs_service *svc)
 {
     const struct hs_strvec *vecs[2] = { &svc->cfg.listen_stream,
                                         &svc->cfg.listen_datagram };
+    struct hs_socket_opts opts;
     size_t i;
     int rc = 0;
 
+    opts.mode = svc->cfg.socket_mode;
+    opts.user = svc->cfg.socket_user;
+    opts.group = svc->cfg.socket_group;
+    opts.reuse_port = svc->cfg.reuse_port;
+    opts.free_bind = svc->cfg.free_bind;
+    opts.pass_credentials = svc->cfg.pass_credentials;
     close_all(svc);
     for (i = 0; i < 2 && rc == 0; i++) {
         const struct hs_strvec *vec = vecs[i];
@@ -323,8 +469,7 @@ int hs_socket_open(struct hs_service *svc)
                 break;
             }
             l = &svc->listen[svc->nlisten];
-            rc = hs_socket_bind(vec->items[k], i == 0,
-                                svc->cfg.socket_world_usable, &l->fd);
+            rc = hs_socket_bind(vec->items[k], i == 0, &opts, &l->fd);
             if (rc != 0) {
                 hs_log_errno(HS_LOG_ERR, -rc, "socket %s: cannot listen on %s",
                              svc->name, vec->items[k]);
@@ -352,19 +497,22 @@ int hs_socket_open(struct hs_service *svc)
 size_t hs_socket_inherit(struct hs_supervisor *sup, const char *service_name,
                          int *fds, size_t max)
 {
-    char name[HS_SERVICE_NAME_MAX + sizeof(HS_UNIT_SUFFIX_SOCKET)];
-    struct hs_service *sock;
+    struct hs_service *sock = NULL;
     size_t n = 0;
     size_t i;
 
-    socket_unit_name(service_name, name, sizeof(name));
-    sock = hs_supervisor_find(sup, name);
-    if (!sock || sock->cfg.kind != HS_UNIT_SOCKET)
+    for (i = 0; i < sup->count; i++) {
+        if (starts(sup->services[i], service_name)) {
+            sock = sup->services[i];
+            break;
+        }
+    }
+    if (!sock)
         return 0;
     if (sock->rt.state != HS_SVC_STARTED) {
         if (hs_supervisor_start(sup, sock) != 0) {
             hs_log(HS_LOG_WARN, "service %s: its socket %s did not start",
-                   service_name, name);
+                   service_name, sock->name);
             return 0;
         }
     }

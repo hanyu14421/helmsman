@@ -135,8 +135,23 @@ struct hs_service_config {
      * does not poison the unit file. */
     struct hs_strvec listen_stream;
     struct hs_strvec listen_datagram;
-    /* Root-only listening ports are the default; a unit has to say so. */
-    bool socket_world_usable;
+    /* SocketMode= as a file mode, default 0600: a listener the manager
+     * creates is a privileged object until the unit says otherwise. */
+    unsigned socket_mode;
+    /* Owner of a Unix socket file. Empty means "whoever the manager is". */
+    char *socket_user;
+    char *socket_group;
+    /* [Socket] Service=: what to start on a connection. NULL means the
+     * service of the same name. */
+    char *service;
+    /* SO_REUSEPORT, IP_FREEBIND, SO_PASSCRED. Each is meaningful on one
+     * address family and silently inert on the other. */
+    bool reuse_port;
+    bool free_bind;
+    bool pass_credentials;
+    /* Set when the file had a [Socket] section: what a unit of another kind
+     * must not have, whatever keys it used. */
+    bool socket_seen;
 
     /* [Timer]: offsets in milliseconds from their reference point, and the
      * calendar expressions. UINT64_MAX means "this trigger was not set",
@@ -187,6 +202,9 @@ enum hs_field_kind {
     HS_FIELD_STDOUT,
     HS_FIELD_ENUM,
     HS_FIELD_STRVEC,
+    /* A file mode: octal, with the two words the earlier boolean spelling
+     * used still understood. */
+    HS_FIELD_MODE,
 };
 
 struct hs_field_choice {
