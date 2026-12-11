@@ -5,6 +5,8 @@
  * without a manager: a suffix that maps to the wrong unit, a key the kind does
  * not allow, an address spelled as a file when it means a port. */
 #include "helmsman/install.h"
+#include "helmsman/loop.h"
+#include "helmsman/supervise.h"
 #include "helmsman/str.h"
 #include "helmsman/unit.h"
 
@@ -16,6 +18,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <netinet/in.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -166,11 +169,84 @@ static void bind_works(void)
     (void)rmdir(dir);
 }
 
+/* The other half of the parser: the addresses that are legal but read
+ * differently from a path, and the failures that only show up once a real
+ * bind() is attempted. */
+static void bind_more(void)
+{
+    char bound_port[64];
+    struct sockaddr_in sa;
+    socklen_t slen = sizeof(sa);
+    int fd = -1;
+    int second = -1;
+
+    /* The abstract namespace: no file, no mode, and the leading NUL is the
+     * address itself. */
+    HS_REQUIRE(hs_socket_bind("@hs-test-abstract", true, false, &fd) == 0);
+    (void)close(fd);
+    fd = -1;
+
+    /* A bracket that does not close, and a host that is not an address. */
+    HS_REQUIRE(hs_socket_bind("[::1:0", true, false, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("not.an.address:80", true, false, &fd) ==
+               -EINVAL);
+
+    /* Two listeners on one port: the second bind is what proves the error
+     * path keeps the first descriptor intact and closes nothing it does not
+     * own. */
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, false, &fd) == 0);
+    HS_REQUIRE(getsockname(fd, (struct sockaddr *)&sa, &slen) == 0);
+    (void)snprintf(bound_port, sizeof(bound_port), "127.0.0.1:%u",
+                   (unsigned)ntohs(sa.sin_port));
+    HS_REQUIRE(hs_socket_bind(bound_port, true, false, &second) ==
+               -EADDRINUSE);
+    HS_REQUIRE(second == -1);
+    (void)close(fd);
+}
+
+/* The two places the manager asks the socket layer a question it may answer
+ * "there is nothing here": a service with no socket unit, and a stop of a
+ * unit that is not a socket. Both have to be silent no-ops, not crashes. */
+static void nothing_to_do(void)
+{
+    struct hs_loop *loop = hs_loop_new();
+    struct hs_supervisor *sup = NULL;
+    struct hs_service *svc;
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+    int fds[HS_LISTEN_MAX];
+    char buf[8];
+
+    HS_REQUIRE(loop != NULL);
+    HS_REQUIRE(hs_supervisor_new(loop, &sup) == 0);
+
+    /* No "nosuch.socket": the caller inherits nothing and is not an error. */
+    HS_REQUIRE(hs_socket_inherit(sup, "nosuch.service", fds, HS_LISTEN_MAX) ==
+               0);
+
+    svc = hs_service_create(sup, "plain.service");
+    HS_REQUIRE(svc != NULL);
+    load_socket("[Service]\nType=internal\n", HS_UNIT_SERVICE, &cfg, &diags);
+    hs_service_config_free(&svc->cfg);
+    svc->cfg = cfg;
+    HS_REQUIRE(!hs_socket_unit_stop(svc));
+
+    /* A buffer too small for the name: truncated, still terminated, never
+     * written past. */
+    hs_socket_service_name("a-long-socket-name.socket", buf, sizeof(buf));
+    HS_REQUIRE(strlen(buf) == sizeof(buf) - 1);
+
+    hs_supervisor_free(sup);
+    hs_loop_destroy(loop);
+}
+
 int main(void)
 {
     names();
     kind_rules();
     bind_errors();
     bind_works();
+    bind_more();
+    nothing_to_do();
     return 0;
 }

@@ -191,6 +191,10 @@ int hs_socket_bind(const char *spec, bool stream, bool world, int *out)
         rc = bind_inet(spec, type, &fd);
     if (rc != 0)
         return rc;
+    /* The two helpers only set *out on success; the check is for the
+     * analyzer, which cannot see through the out-parameter. */
+    if (fd < 0)
+        return -EIO;
     if (stream && listen(fd, HS_SOCK_BACKLOG) != 0) {
         rc = -errno;
         (void)close(fd);

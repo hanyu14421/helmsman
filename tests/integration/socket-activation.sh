@@ -109,4 +109,55 @@ answer=$(connect "$sock" ping2) || fail "the second connection was not served"
     fail "stopping the socket unit failed"
 [ -S "$sock" ] && fail "the socket file survived a stop"
 
+# --- the failures a socket unit can be born with ---------------------------
+
+# No service of that name: the connection is not an error, the warning is the
+# whole reaction, and the listener stays up for the next one.
+cat > "$units/orphan.socket" <<UNIT
+[Socket]
+ListenStream=$wrk/orphan.sock
+UNIT
+
+# Nine addresses where the cap is eight: the unit cannot be activated at all.
+{
+    printf '[Socket]\n'
+    i=1
+    while [ "$i" -le 9 ]; do
+        printf 'ListenStream=%s/many%d.sock\n' "$wrk" "$i"
+        i=$((i + 1))
+    done
+} >"$units/toomany.socket"
+
+# A path in a directory that does not exist: bind fails, and the unit has to
+# say so instead of coming up half bound.
+cat > "$units/badpath.socket" <<UNIT
+[Socket]
+ListenStream=$wrk/missing/here.sock
+UNIT
+
+"$ctl" --socket="$ctl_sock" reload >/dev/null 2>&1 || fail "reload failed"
+
+"$ctl" --socket="$ctl_sock" start orphan.socket >/dev/null 2>&1 ||
+    fail "starting an orphan socket failed"
+connect "$wrk/orphan.sock" ping >/dev/null 2>&1 || true
+i=0
+while [ "$i" -lt 60 ]; do
+    grep -q "no orphan.service to start" "$wrk/mgr.log" && break
+    i=$((i + 1))
+    sleep 0.05
+done
+grep -q "no orphan.service to start" "$wrk/mgr.log" ||
+    fail "a connection to a socket with no service was not reported"
+
+# Both of these are expected to fail; the assertion is about the state they
+# leave, not the exit status.
+"$ctl" --socket="$ctl_sock" start toomany.socket >/dev/null 2>&1 || true
+"$ctl" --socket="$ctl_sock" start badpath.socket >/dev/null 2>&1 || true
+sleep 0.2
+"$ctl" --socket="$ctl_sock" list >"$wrk/list2" 2>&1 || fail "list failed"
+grep -q "toomany.socket=failed" "$wrk/list2" ||
+    fail "nine addresses did not fail the unit: $(cat "$wrk/list2")"
+grep -q "badpath.socket=failed" "$wrk/list2" ||
+    fail "a missing directory did not fail the unit: $(cat "$wrk/list2")"
+
 echo "socket-activation: ok"
