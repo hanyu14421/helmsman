@@ -388,7 +388,9 @@ static void on_listenable(struct hs_loop *loop, int fd, uint32_t events,
     }
     hs_socket_disarm(svc);
     hs_log(HS_LOG_INFO, "socket %s: connection, starting %s", svc->name, name);
-    if (hs_supervisor_start(svc->sup, target) != 0)
+    /* The same door a manual `start` uses: a connection is a reason to want
+     * the service running, not a reason to skip its requirements. */
+    if (hs_supervisor_start_with_deps(svc->sup, target) != 0)
         hs_log(HS_LOG_WARN, "socket %s: %s did not start", svc->name, name);
 }
 
@@ -511,7 +513,7 @@ size_t hs_socket_inherit(struct hs_supervisor *sup, const char *service_name,
     if (!sock)
         return 0;
     if (sock->rt.state != HS_SVC_STARTED) {
-        if (hs_supervisor_start(sup, sock) != 0) {
+        if (hs_supervisor_start_with_deps(sup, sock) != 0) {
             hs_log(HS_LOG_WARN, "service %s: its socket %s did not start",
                    service_name, sock->name);
             return 0;

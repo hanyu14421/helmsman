@@ -33,7 +33,7 @@ static void on_restart_timer(struct hs_loop *loop, void *user)
     }
     hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)", svc->name,
            svc->rt.restarts);
-    (void)hs_supervisor_start(svc->sup, svc);
+    (void)hs_supervisor_start_with_deps(svc->sup, svc);
 }
 
 
@@ -95,7 +95,7 @@ void hs_service_after_stop(struct hs_service *svc)
      * it is set by start-while-stopping and read exactly once. */
     if (svc->start_pending) {
         svc->start_pending = false;
-        (void)hs_supervisor_start(sup, svc);
+        (void)hs_supervisor_start_with_deps(sup, svc);
         return;
     }
     if (action == HS_RESTART_NOW) {
@@ -108,7 +108,7 @@ void hs_service_after_stop(struct hs_service *svc)
                               &svc->restart_timer) == 0)
             return;
         svc->restart_timer = NULL;
-        (void)hs_supervisor_start(sup, svc);
+        (void)hs_supervisor_start_with_deps(sup, svc);
         return;
     }
     /* This stop is final: it is not a restart, and nothing is waiting to bring

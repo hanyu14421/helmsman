@@ -381,7 +381,7 @@ static void on_timer_due(struct hs_loop *loop, void *user)
         hs_log(HS_LOG_WARN, "timer %s: no %s to start", svc->name, name);
     } else {
         hs_log(HS_LOG_INFO, "timer %s: due, starting %s", svc->name, name);
-        if (hs_supervisor_start(svc->sup, target) != 0)
+        if (hs_supervisor_start_with_deps(svc->sup, target) != 0)
             hs_log(HS_LOG_WARN, "timer %s: %s did not start", svc->name, name);
     }
     hs_timer_arm(svc);

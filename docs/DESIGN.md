@@ -274,6 +274,8 @@ static inline bool is_failure(stopped_reason_t r) {
 
 好处：转换矩阵只有 4×4，可穷举测试；`failed` 永远不需要"往哪儿转"。
 
+失败类原因**带着它的事实一起落下**：`exec-failed` 记住 `ExecStartPre=` 的真实退出码或信号（fork 都没成功时才是空的），`timed-out` 记住它是启动预算还是停止预算用完。原因词说"哪一类失败"，`rt.last` 说"哪一次"——只留前者等于把最有用的一半丢掉。
+
 ### 6.2 状态不能就地修改
 
 每一次状态变化都**入队**，每个循环迭代只处理一步。
@@ -311,6 +313,9 @@ static inline bool is_failure(stopped_reason_t r) {
 - **图在 `unit/graph.c`**，只认名字与边，不认识服务；Kahn 拓扑 + 环检测，成环时把剩余节点名字拼进诊断。自环直接拒绝。依赖名在**加载期**校验（非空、不以 `.`/`@` 开头、无 `/`），带行号。
 - **边方向永远是"from 必须先于 to"**：`Before=` 存成反向边；`Requires=` 同时是顺序边与依赖边。
 - **oneshot 完成即满足依赖**：oneshot 正常退出后落在 STOPPED，`reason == normal` 视作"已就绪"，不会被依赖方再拉起来一次。没有第五个状态，也没有 `ever_started` 标志。
+- **所有启动意图走同一道闸门**：手动 `start`、`.socket` 的连接、`.timer` 的到期、`Restart=` 的再来一次、`start_pending` 的补上、以及闸门自己去拉起一个 `Requires=` 目标，全部落进 `hs_supervisor_start_with_deps()`。底层的 `hs_supervisor_start()` 因此只是"按此刻的依赖结论执行一代进程"，不再是任何外部意图的入口——否则同一个服务会因为"谁叫它起来"而拿到不同的依赖保证，而这种差别只有出问题时才看得见。
+- **闸门递归**：拉起一个 `Requires=` 目标本身也过闸门，它的 `Requires=` 同样要满足，否则 A 会架在一个自己都没落地的东西上。递归终止靠环检测（见下条）与 `-EAGAIN` 停靠：目标在等它自己的依赖时，本服务也只置 `waiting_deps`，等 `hs_deps_notify()` 一起唤醒。
+- **启动边上的环是加载期结论**：`link_deps()` 末尾用三色 DFS 走一遍硬边与里程碑边，成环时把环上一次边写成 `a -> b` 记一条 ERR，并把环上的服务标 `dep_missing`——它们和"点名了一个不存在的目标"是同一种不可满足，`start` 因此返回 `-HS_EDEPFAILED`、记 `dependency-failed`，递归也就没有下一步可走。
 - **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 对象、没有转换队列。
 - **缺 `Requires=` 目标**不是加载错误（文件可能只是没装），但服务被标 `dep_missing`，`start` 返回 `-HS_EDEPFAILED` 并记 `dependency-failed`。缺 `Wants=` 只警告。
 - **停止边只有一套，就是 `BindsTo=` / `PartOf=`**，存在 `svc->rdep` 里：
@@ -321,6 +326,7 @@ static inline bool is_failure(stopped_reason_t r) {
   - 依赖失败被标 `dep_failed` 的服务自己也没起来，但它的停止边照样传播：一个"整体"没起来，它的"部分"没有存在的理由。
 - **没有 `target_state`，只有四个优先级**（见 §7.2）。
 - **`--once`**：启动全部 `AutoStart` 后，等所有服务进入 started/stopped 且无等待即退出，用于开发与集成测试。它与 `quit_when_idle` 的区别是"启动完成"而不是"全部停止"。
+- **"静止"包含还没回收的 `ExecStartPre=` 子进程**：`hs_supervisor_idle()` / `hs_supervisor_settled()` 除了 pid、`ExecStop=` 子进程、重启定时器与 `waiting_deps`，也看 `pre_pid`。状态可以先回到 `Stopped`，进程不行：把"状态已停"当成"我的子进程都没了"会让管理器在自己的孩子还活着的时候退出。
 
 ### 7.2 为什么没有 `target_state`，以及优先级
 

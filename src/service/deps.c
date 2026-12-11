@@ -19,8 +19,11 @@
 
 #include "supervisor-internal.h"
 
+#include "core/alloc.h"
+
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define HS_SERVICE_SUFFIX ".service"
@@ -140,6 +143,78 @@ static int add_reverse(struct hs_supervisor *sup, struct hs_service *svc,
     return rc;
 }
 
+/*
+ * A cycle in the start gates is not a slow start, it is a start that can never
+ * happen: with the gate recursing into a requirement's own gate, it is also an
+ * endless one. Walk the hard and milestone edges once, and mark every service
+ * on a loop as having a dependency that cannot be met -- nothing on the loop
+ * then even tries, and everything above it fails for the honest reason.
+ */
+enum { CYCLE_WHITE = 0, CYCLE_GRAY, CYCLE_BLACK };
+
+static bool cycle_visit(struct hs_supervisor *sup, size_t v,
+                        unsigned char *color, char *names, size_t cap)
+{
+    struct hs_service *svc = sup->services[v];
+    size_t k;
+
+    color[v] = CYCLE_GRAY;
+    for (k = 0; k < svc->nreq + svc->nmil; k++) {
+        struct hs_service *dep = k < svc->nreq ? svc->req[k]
+                                               : svc->mil[k - svc->nreq];
+        size_t d;
+
+        for (d = 0; d < sup->count && sup->services[d] != dep; d++)
+            ;
+        if (d >= sup->count)
+            continue;
+        if (color[d] == CYCLE_GRAY) {
+            size_t n = strlen(names);
+
+            svc->dep_missing = true;
+            dep->dep_missing = true;
+            (void)snprintf(names + n, cap - n, "%s%s -> %s", n ? ", " : "",
+                           svc->name, dep->name);
+            continue;
+        }
+        if (color[d] == CYCLE_WHITE && cycle_visit(sup, d, color, names, cap))
+            svc->dep_missing = true;
+    }
+    color[v] = CYCLE_BLACK;
+    return svc->dep_missing;
+}
+
+static void refuse_cycles(struct hs_supervisor *sup)
+{
+    unsigned char *color;
+    char *names;
+    size_t i;
+
+    if (sup->count == 0)
+        return;
+    color = hs_alloc(sup->count);
+    names = hs_alloc(512);
+    if (!color || !names) {
+        free(color);
+        free(names);
+        return;
+    }
+    memset(color, CYCLE_WHITE, sup->count);
+    names[0] = '\0';
+    for (i = 0; i < sup->count; i++) {
+        if (color[i] == CYCLE_WHITE)
+            (void)cycle_visit(sup, i, color, names, 512);
+    }
+    if (names[0] && !sup->cycle_reported) {
+        hs_log(HS_LOG_ERR, "dependency cycle: %s", names);
+        sup->cycle_reported = true;
+    } else if (!names[0]) {
+        sup->cycle_reported = false;
+    }
+    free(color);
+    free(names);
+}
+
 int hs_supervisor_link_deps(struct hs_supervisor *sup)
 {
     size_t i;
@@ -183,6 +258,7 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
             rc = rc == 0 ? -ENOSPC : rc;
     }
     sup->deps_linked = true;
+    refuse_cycles(sup);
     return rc;
 }
 
@@ -227,12 +303,18 @@ static int wait_for(struct hs_supervisor *sup, struct hs_service *dep,
     if (hs_state_is_failed(&dep->rt))
         return -HS_EDEPFAILED;
     if (dep->rt.state == HS_SVC_STOPPED) {
-        int rc = hs_supervisor_start(sup, dep);
+        /* A requirement is started the way anybody starts a service, gate and
+         * all: its own Requires= must hold before it runs, or this service
+         * would come up on top of something that never had its own ground.
+         * -EAGAIN means the requirement is itself parked on a dependency: it
+         * is on its way, and hs_deps_notify() will wake both. */
+        int rc = hs_supervisor_start_with_deps(sup, dep);
 
         if (rc == -HS_EDEPFAILED || rc == -ESHUTDOWN)
             return -HS_EDEPFAILED;
         /* -EBUSY: it is stopping and will be started again by the queued
-         * request, so we keep waiting. */
+         * request; -EAGAIN: its own gate parked it. Either way we keep
+         * waiting. */
     }
     if (!dep_satisfied(dep))
         *waiting = true;

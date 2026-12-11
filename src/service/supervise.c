@@ -221,8 +221,12 @@ bool hs_supervisor_settled(const struct hs_supervisor *sup)
     for (i = 0; i < sup->count; i++) {
         const struct hs_service *svc = sup->services[i];
 
+        /* "Settled" is about the world being quiet, and a preparation command
+         * is a live child of ours: the unit may already be back in Stopped
+         * while that child has not been reaped. Returning true here would let
+         * the manager exit with its own process still running. */
         if (svc->waiting_deps || svc->restart_timer != NULL ||
-            svc->stop_pid > 0)
+            svc->stop_pid > 0 || svc->pre_pid > 0)
             return false;
         if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STOPPING)
             return false;
@@ -255,7 +259,7 @@ bool hs_supervisor_idle(const struct hs_supervisor *sup)
     for (i = 0; i < sup->count; i++) {
         const struct hs_service *svc = sup->services[i];
 
-        if (svc->pid >= 0 || svc->stop_pid > 0 ||
+        if (svc->pid >= 0 || svc->stop_pid > 0 || svc->pre_pid > 0 ||
             svc->restart_timer != NULL || svc->rt.state != HS_SVC_STOPPED)
             return false;
     }
@@ -337,7 +341,7 @@ static void on_stop_command_done(struct hs_service *svc, int status)
         if (svc->rt.state == HS_SVC_STOPPED && svc->start_pending &&
             !svc->sup->shutting_down) {
             svc->start_pending = false;
-            (void)hs_supervisor_start(svc->sup, svc);
+            (void)hs_supervisor_start_with_deps(svc->sup, svc);
         }
         return;
     }

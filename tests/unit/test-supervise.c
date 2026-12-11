@@ -118,6 +118,30 @@ static void test_internal_lifecycle(void)
     fixture_close(&f);
 }
 
+/* A unit can be back in Stopped while its ExecStartPre= child has not been
+ * reaped: the state is settled, the world is not. A manager that took Stopped
+ * for "nothing of mine is running" would exit with its own child alive. */
+static void test_idle_counts_preparation(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "preparing");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.type = HS_SVC_TYPE_SIMPLE;
+    svc->pre_pid = 4242;
+
+    HS_CHECK(!hs_supervisor_idle(f.sup));
+    HS_CHECK(!hs_supervisor_settled(f.sup));
+
+    svc->pre_pid = -1;
+    HS_CHECK(hs_supervisor_idle(f.sup));
+    HS_CHECK(hs_supervisor_settled(f.sup));
+
+    fixture_close(&f);
+}
+
 static void test_shutdown_latch(void)
 {
     struct fixture f;
@@ -638,6 +662,7 @@ int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "create-and-count", test_create_and_count },
+        { "idle-counts-preparation", test_idle_counts_preparation },
         { "internal-lifecycle", test_internal_lifecycle },
         { "shutdown-latch", test_shutdown_latch },
         { "quit-when-idle", test_quit_when_idle },

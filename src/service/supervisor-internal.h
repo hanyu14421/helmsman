@@ -54,6 +54,9 @@ struct hs_supervisor {
     /* Monotonic milliseconds at construction: the reference for OnBootSec=. */
     uint64_t boot_ms;
     bool shutting_down;
+    /* The cycle in the start gates has already been reported once: re-linking
+     * the same broken graph on every reload must not repeat the paragraph. */
+    bool cycle_reported;
     bool quit_when_idle;
     bool quit_when_settled;
     bool deps_linked;

@@ -129,6 +129,19 @@ static void test_reasons(void)
     HS_EQ_I64(rt.reason, HS_STOP_EXECFAILED);
     HS_CHECK(hs_state_is_failed(&rt));
 
+    /* A failed preparation that exited has a number, and `status` shows it:
+     * exec-failed without the code is a sentence with the reason cut off. */
+    {
+        struct hs_svc_status pre = { 3, 0 };
+
+        hs_svc_runtime_init(&rt);
+        (void)hs_state_apply(&rt, HS_EV_START, NULL);
+        (void)hs_state_apply(&rt, HS_EV_START_FAILED, &pre);
+        HS_EQ_I64(rt.reason, HS_STOP_EXECFAILED);
+        HS_EQ_I64(rt.last.exit_code, 3);
+        HS_EQ_I64(rt.last.term_signal, 0);
+    }
+
     /* an ignored SIGTERM escalates and is reported as timed out */
     hs_svc_runtime_init(&rt);
     (void)hs_state_apply(&rt, HS_EV_START, NULL);
