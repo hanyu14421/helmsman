@@ -390,6 +390,12 @@ static void late_shutdown(void)
                    strerror(-rc));
         else if (left.found == 0)
             hs_log(HS_LOG_INFO, "shutdown: nothing left running");
+        else if (left.refused > 0)
+            /* EPERM counted as still running, so the count below is honest
+             * about a process this machine cannot reach. */
+            hs_log(HS_LOG_WARN,
+                   "shutdown: %zu could not be signalled, %zu still running",
+                   left.refused, left.survived);
         else if (left.survived > 0)
             hs_log(HS_LOG_WARN, "shutdown: %zu survived SIGKILL", left.survived);
         else

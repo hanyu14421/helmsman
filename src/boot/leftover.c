@@ -118,7 +118,7 @@ int hs_leftover_end(const struct hs_leftover_ops *ops, void *user,
                     unsigned grace_ms, unsigned wait_ms,
                     struct hs_leftover_report *out)
 {
-    struct hs_leftover_report rep = { 0, 0, 0, 0 };
+    struct hs_leftover_report rep = { 0, 0, 0, 0, 0 };
     pid_t *pids = NULL;
     bool *gone = NULL;
     size_t n = 0;
@@ -145,22 +145,38 @@ int hs_leftover_end(const struct hs_leftover_ops *ops, void *user,
     }
 
     for (i = 0; i < n; i++) {
+        int src;
+
         if (!ops->alive(pids[i], user)) {
             gone[i] = true; /* left between being listed and being asked */
             continue;
         }
-        if (ops->send(pids[i], SIGTERM, user) == 0)
+        src = ops->send(pids[i], SIGTERM, user);
+        if (src == 0) {
             rep.termed++;
-        else
-            gone[i] = true; /* ESRCH and friends: it is not there any more */
+            continue;
+        }
+        if (src == -ESRCH) {
+            gone[i] = true; /* it left on its own between the two calls */
+            continue;
+        }
+        /* Not allowed to ask -- EPERM, or something stranger. It is still
+         * running, so it stays in the set: the escalation tries again below
+         * and the report says what happened instead of assuming it left. */
+        rep.refused++;
     }
     wait_until_gone(ops, user, pids, n, gone, &left, grace_ms, 100);
     if (left > 0) {
         for (i = 0; i < n; i++) {
+            int src;
+
             if (gone[i])
                 continue;
-            if (ops->send(pids[i], SIGKILL, user) == 0)
+            src = ops->send(pids[i], SIGKILL, user);
+            if (src == 0)
                 rep.killed++;
+            else if (src == -ESRCH)
+                gone[i] = true;
         }
         wait_until_gone(ops, user, pids, n, gone, &left, wait_ms, 50);
     }
@@ -174,25 +190,40 @@ int hs_leftover_end(const struct hs_leftover_ops *ops, void *user,
 
 /* ---- the real machine ---------------------------------------------------- */
 
-/* The list does not signal anything, so it is safe to call and safe to test. */
-int hs_leftover_list_rest(pid_t **pids, size_t *n)
+/* The list does not signal anything, so it is safe to call and safe to test.
+ * A directory that cannot be finished being read is an error, not a short
+ * list: "these are all the processes" and "these are the ones I got through"
+ * are not the same answer, and the caller acts on the difference. */
+int hs_leftover_list_dir(const char *dir, pid_t **pids, size_t *n)
 {
     pid_t self = getpid();
     pid_t *v = NULL;
     size_t count = 0;
     size_t cap = 0;
-    struct dirent *de;
-    DIR *dir;
+    DIR *d;
 
-    if (!pids || !n)
+    if (!dir || !pids || !n)
         return -EINVAL;
-    dir = opendir("/proc");
-    if (!dir)
+    d = opendir(dir);
+    if (!d)
         return -errno;
-    while ((de = readdir(dir)) != NULL) {
+    for (;;) {
+        struct dirent *de;
         long pid;
         char *end;
 
+        errno = 0;
+        de = readdir(d);
+        if (!de) {
+            int err = errno;
+
+            if (err != 0) {
+                free(v);
+                (void)closedir(d);
+                return -err;
+            }
+            break;
+        }
         if (de->d_name[0] < '0' || de->d_name[0] > '9')
             continue;
         pid = strtol(de->d_name, &end, 10);
@@ -206,7 +237,7 @@ int hs_leftover_list_rest(pid_t **pids, size_t *n)
 
             if (!grown) {
                 free(v);
-                (void)closedir(dir);
+                (void)closedir(d);
                 return -ENOMEM;
             }
             v = grown;
@@ -214,10 +245,15 @@ int hs_leftover_list_rest(pid_t **pids, size_t *n)
         }
         v[count++] = (pid_t)pid;
     }
-    (void)closedir(dir);
+    (void)closedir(d);
     *pids = v;
     *n = count;
     return 0;
+}
+
+int hs_leftover_list_rest(pid_t **pids, size_t *n)
+{
+    return hs_leftover_list_dir("/proc", pids, n);
 }
 
 /* kill(pid, 0) answers "could I signal it", which a zombie also says yes to.

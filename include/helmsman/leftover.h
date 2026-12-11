@@ -36,6 +36,7 @@ struct hs_leftover_report {
     size_t found;    /* processes the pass started with */
     size_t termed;   /* SIGTERM delivered */
     size_t killed;   /* SIGKILL sent after the grace period */
+    size_t refused;  /* signal not allowed: EPERM, not ESRCH */
     size_t survived; /* still alive after SIGKILL and its wait */
 };
 
@@ -43,6 +44,12 @@ struct hs_leftover_report {
  * SIGTERM, wait up to `grace_ms` in `wait_ms` steps, SIGKILL what is left,
  * wait up to `wait_ms` again. Sets *out and returns 0, or -EINVAL / -ENOMEM.
  * Surviving processes are reported, not an error: the caller logs and goes on.
+ *
+ * A signal that cannot be sent is only "it is gone" when it failed with ESRCH.
+ * Anything else -- EPERM, most obviously -- means the process is still there
+ * and we were not allowed to ask it to leave, so it keeps its place in the
+ * escalation and in the count; pretending it left would make the report lie
+ * about a line the shutdown is supposed to guarantee.
  */
 int hs_leftover_end(const struct hs_leftover_ops *ops, void *user,
                     unsigned grace_ms, unsigned wait_ms,
@@ -78,6 +85,9 @@ int hs_leftover_signal(pid_t pid, int sig);
  * box is the wrong machine.
  */
 int hs_leftover_list_rest(pid_t **pids, size_t *n);
+/* The same scan, read from `dir` instead of /proc, so the arithmetic around an
+ * empty, a full or an unreadable directory can be had without a /proc. */
+int hs_leftover_list_dir(const char *dir, pid_t **pids, size_t *n);
 bool hs_leftover_alive_rest(pid_t pid);
 void hs_leftover_wait_ms(unsigned ms);
 

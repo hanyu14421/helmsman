@@ -32,6 +32,7 @@ struct fake_proc {
     bool term_kills;
     bool kill_kills;
     bool alive;
+    bool refuse; /* EPERM: not ours to end */
     int terms;
     int kills;
 };
@@ -77,13 +78,17 @@ static int fake_send(pid_t pid, int sig, void *user)
     if (!p || !p->alive)
         return -ESRCH;
     if (sig == SIGTERM) {
-        p->terms++;
+        p->terms++; /* attempts, not deliveries: a refusal is an attempt */
+        if (p->refuse)
+            return -EPERM;
         if (p->term_kills)
             p->alive = false;
         return 0;
     }
     if (sig == SIGKILL) {
         p->kills++;
+        if (p->refuse)
+            return -EPERM;
         if (p->kill_kills)
             p->alive = false;
         return 0;
@@ -180,6 +185,33 @@ static void test_grace_is_a_budget(void)
     /* 250 of grace plus one 50 ms wait for the kill to be noticed. */
     HS_EQ_U64(t.waited_ms, 300);
     HS_EQ_U64(t.waits, 4);
+}
+
+/* A refused signal is not a departure. EPERM means the process is still
+ * there and not ours to end: dropping it would let the escalation skip it and
+ * the report claim the machine has nothing left running. */
+static void test_refused_is_not_gone(void)
+{
+    struct fake_table t;
+    struct hs_leftover_report rep;
+    struct fake_proc *p;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 501, true, true);
+    put(&t, 502, false, false);
+    p = fake_find(&t, 502);
+    p->refuse = true;
+    HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 100, 100, &rep), 0);
+    HS_EQ_U64(rep.found, 2);
+    HS_EQ_U64(rep.termed, 1);
+    HS_EQ_U64(rep.refused, 1);
+    HS_EQ_U64(rep.killed, 0);
+    /* Still running, and said so. */
+    HS_EQ_U64(rep.survived, 1);
+    HS_CHECK(p->alive);
+    /* Both signals were attempted: it was not written off after the first. */
+    HS_EQ_I64(p->terms, 1);
+    HS_EQ_I64(p->kills, 1);
 }
 
 /* A process that survives SIGKILL too is reported, not looped on forever. */
@@ -351,6 +383,71 @@ static void test_list_rest(void)
     HS_EQ_I64((int)waitpid(child, &status, 0), (int)child);
 }
 
+/* The /proc scan with the directory pointed at a temp one: the filter is the
+ * part worth pinning, and every name in it can be chosen. */
+static void test_list_dir_filters(void)
+{
+    char dir[] = "/tmp/hs-leftover-XXXXXX";
+    char path[256];
+    pid_t child = fork();
+    pid_t *pids = NULL;
+    size_t n = 0;
+    int status = 0;
+
+    HS_REQUIRE(child >= 0);
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    HS_REQUIRE(mkdtemp(dir) != NULL);
+    /* A live child, in a directory under our control. */
+    (void)snprintf(path, sizeof(path), "%s/%ld", dir, (long)child);
+    HS_EQ_I64(symlink("/nonexistent", path), 0);
+    /* Plus everything the scan must skip: init, ourselves, a non-numeric
+     * name, a name with a tail, and a pid that cannot exist. */
+    (void)snprintf(path, sizeof(path), "%s/1", dir);
+    (void)symlink("/nonexistent", path);
+    (void)snprintf(path, sizeof(path), "%s/%ld", dir, (long)getpid());
+    (void)symlink("/nonexistent", path);
+    (void)snprintf(path, sizeof(path), "%s/self", dir);
+    (void)symlink("/nonexistent", path);
+    (void)snprintf(path, sizeof(path), "%s/%ldx", dir, (long)child);
+    (void)symlink("/nonexistent", path);
+    (void)snprintf(path, sizeof(path), "%s/%ld", dir, (long)child + 1000000);
+    (void)symlink("/nonexistent", path);
+
+    HS_EQ_I64(hs_leftover_list_dir(dir, &pids, &n), 0);
+    HS_EQ_U64(n, 1);
+    HS_CHECK(pids != NULL && pids[0] == child);
+    free(pids);
+
+    /* A directory that is not there, and a file instead of one. */
+    pids = NULL;
+    n = 0;
+    HS_EQ_I64(hs_leftover_list_dir("/nonexistent/hs-leftover", &pids, &n),
+              -ENOENT);
+    (void)snprintf(path, sizeof(path), "%s/plain", dir);
+    {
+        FILE *f = fopen(path, "w");
+
+        HS_REQUIRE(f != NULL);
+        (void)fclose(f);
+    }
+    HS_EQ_I64(hs_leftover_list_dir(path, &pids, &n), -ENOTDIR);
+    HS_EQ_I64(hs_leftover_list_dir(NULL, &pids, &n), -EINVAL);
+
+    /* Clean up: the entries, then the directory. */
+    {
+        char cmd[300];
+
+        (void)snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
+        if (system(cmd) != 0)
+            HS_CHECK(!"could not remove the temp directory");
+    }
+    HS_EQ_I64(hs_leftover_signal(child, SIGTERM), 0);
+    HS_EQ_I64((int)waitpid(child, &status, 0), (int)child);
+}
+
 static void test_alive_rest(void)
 {
     pid_t child = fork();
@@ -399,7 +496,9 @@ static const struct hs_test_case cases[] = {
     { "list_error", test_list_error },
     { "bad_args", test_bad_args },
     { "kind_real", test_kind_real },
+    { "refused_is_not_gone", test_refused_is_not_gone },
     { "list_rest", test_list_rest },
+    { "list_dir_filters", test_list_dir_filters },
     { "alive_rest", test_alive_rest },
     { "wait_ms_real", test_wait_ms_real },
 };
