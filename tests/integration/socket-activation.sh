@@ -94,9 +94,16 @@ read -r fds pid <"$wrk/report"
 
 # The service is oneshot: once it exits the unit is stopped, and the next
 # connection has to bring it back.
-"$ctl" --socket="$ctl_sock" list >"$wrk/list" 2>&1 || fail "list failed"
-grep -q "echo.service=stopped" "$wrk/list" ||
-    fail "the oneshot service is not stopped: $(cat "$wrk/list")"
+# The reply arrives before the helper's exit does, so wait for the state
+# instead of sampling it once and calling a slow machine a failure.
+i=0
+while :; do
+    "$ctl" --socket="$ctl_sock" list >"$wrk/list" 2>&1 || fail "list failed"
+    grep -q "echo.service=stopped" "$wrk/list" && break
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "the oneshot service did not stop: $(cat "$wrk/list")"
+    sleep 0.05
+done
 grep -q "echo.socket=started" "$wrk/list" ||
     fail "the socket unit is not started: $(cat "$wrk/list")"
 
