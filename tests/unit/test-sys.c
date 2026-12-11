@@ -390,13 +390,20 @@ static void test_machine_id_failures(void)
     HS_CHECK(st->verify(&b) < 0);
 
     /* A /run that cannot be written is the stage's failure, with the errno of
-     * the thing that failed. */
+     * the thing that failed. A file where the directory should be, not a
+     * chmod: root ignores permission bits, and CI runs as root. */
     (void)snprintf(path, sizeof(path), "%s/run/helmsman", root);
     HS_REQUIRE(rmdir(path) == 0);
     (void)snprintf(path, sizeof(path), "%s/run", root);
-    HS_REQUIRE(chmod(path, 0555) == 0);
+    HS_REQUIRE(rmdir(path) == 0);
+    {
+        FILE *f = fopen(path, "w");
+
+        HS_REQUIRE(f != NULL);
+        (void)fclose(f);
+    }
     HS_CHECK(st->exec(&b) < 0);
-    HS_REQUIRE(chmod(path, 0755) == 0);
+    (void)unlink(path);
     cleanup();
 }
 
