@@ -152,6 +152,17 @@ struct hs_service_config {
      * offset has no "while the machine was off" to speak of. */
     bool persistent;
 
+    /* The wake-up window. Zero accuracy means "wake exactly when due", which
+     * is deliberately not systemd's default: a `OnActiveSec=1` that quietly
+     * becomes sixty seconds is a surprise nobody asked for. */
+    uint64_t accuracy_ms;
+    uint64_t randomized_delay_ms;
+
+    /* [Timer] Unit=: what to start when the trigger fires. NULL means the
+     * service of the same name, which is the case worth optimizing because it
+     * is almost all of them. */
+    char *unit;
+
     /* [Install] */
     struct hs_strvec wanted_by;
 };

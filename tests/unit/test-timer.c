@@ -92,6 +92,16 @@ static void accepts(void)
                     HS_UNIT_TIMER) == 0);
     HS_REQUIRE(!cfg.persistent);
     hs_service_config_free(&cfg);
+
+    /* Unit= names what to start; absent, the service of the same name. */
+    HS_REQUIRE(load("[Timer]\nOnCalendar=daily\nUnit=backup-job.service\n",
+                    &cfg, &diags, HS_UNIT_TIMER) == 0);
+    HS_REQUIRE(cfg.unit != NULL && strcmp(cfg.unit, "backup-job.service") == 0);
+    hs_service_config_free(&cfg);
+    HS_REQUIRE(load("[Timer]\nOnCalendar=daily\n", &cfg, &diags,
+                    HS_UNIT_TIMER) == 0);
+    HS_REQUIRE(cfg.unit == NULL);
+    hs_service_config_free(&cfg);
 }
 
 static void rejects(void)
@@ -103,6 +113,8 @@ static void rejects(void)
         "[Timer]\nOnActiveSec=1\n[Service]\nExecStart=/bin/true\n",
         "[Timer]\nOnActiveSec=1\n[Socket]\nListenStream=/tmp/x.sock\n",
         "[Timer]\nOnCalendar=daily\nPersistent=maybe\n",
+        "[Timer]\nOnCalendar=daily\nUnit=other.timer\n",
+        "[Timer]\nOnCalendar=daily\nUnit=other.socket\n",
     };
     size_t i;
 

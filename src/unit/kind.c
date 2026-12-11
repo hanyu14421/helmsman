@@ -33,6 +33,20 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
         if (!triggers)
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
                         "a timer needs at least one trigger", NULL);
+        /* `Unit=` with nothing after it is already "unset" by the loader, so
+         * only a name that names the wrong kind of thing is left to reject. */
+        if (cfg->unit && cfg->unit[0]) {
+            size_t len = strlen(cfg->unit);
+            const char *t = ".timer";
+            const char *s = ".socket";
+
+            if ((len > 6 && strcmp(cfg->unit + len - 6, t) == 0) ||
+                (len > 7 && strcmp(cfg->unit + len - 7, s) == 0))
+                hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                            "Unit= must name a service: a timer starts a "
+                            "program, not another trigger",
+                            NULL);
+        }
         {
             size_t i;
 

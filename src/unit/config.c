@@ -52,6 +52,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     cfg->cmd_stop.argc = 0;
     free(cfg->working_directory);
     free(cfg->log_file);
+    free(cfg->unit);
     hs_strvec_clear(&cfg->after);
     hs_strvec_clear(&cfg->before);
     hs_strvec_clear(&cfg->requires);
@@ -69,4 +70,5 @@ void hs_service_config_free(struct hs_service_config *cfg)
     cfg->exec_stop = NULL;
     cfg->working_directory = NULL;
     cfg->log_file = NULL;
+    cfg->unit = NULL;
 }

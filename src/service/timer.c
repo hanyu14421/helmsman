@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -175,12 +176,36 @@ void hs_timer_unit_name(const char *service, char *buf, size_t cap)
     (void)snprintf(buf, cap, "%s%s", service, HS_TIMER_SUFFIX);
 }
 
+/* What this timer starts: Unit= if it was written, otherwise the service of
+ * the same name. */
+static void target_name(const struct hs_service *svc, char *buf, size_t cap)
+{
+    if (svc->cfg.unit && svc->cfg.unit[0]) {
+        (void)snprintf(buf, cap, "%s", svc->cfg.unit);
+        return;
+    }
+    hs_timer_service_name(svc->name, buf, cap);
+}
+
 static struct hs_service *target_of(struct hs_service *svc)
 {
     char name[HS_SERVICE_NAME_MAX];
 
-    hs_timer_service_name(svc->name, name, sizeof(name));
+    target_name(svc, name, sizeof(name));
     return hs_supervisor_find(svc->sup, name);
+}
+
+/* Does this timer start that unit? Asked the long way because Unit= breaks
+ * the name mapping: the timer that watches `backup.service` may be called
+ * anything at all. */
+static bool starts(const struct hs_service *timer, const char *name)
+{
+    char target[HS_SERVICE_NAME_MAX];
+
+    if (timer->cfg.kind != HS_UNIT_TIMER)
+        return false;
+    target_name(timer, target, sizeof(target));
+    return strcmp(target, name) == 0;
 }
 
 /* The earliest candidate strictly in the future, or UINT64_MAX. */
@@ -189,6 +214,41 @@ static uint64_t consider(uint64_t best, uint64_t cand, uint64_t now)
     if (cand > now && cand < best)
         return cand;
     return best;
+}
+
+/* A number in [0, bound]. Jitter does not need to be unpredictable, only
+ * different on every boot and every machine: getrandom when the kernel has
+ * it, the clock and the pid otherwise. */
+static uint64_t rand_up_to(uint64_t bound)
+{
+    uint64_t v;
+
+    if (bound == 0)
+        return 0;
+    if (getrandom(&v, sizeof(v), 0) != (ssize_t)sizeof(v))
+        v = hs_clock_monotonic_msec() * 1103515245u + (uint64_t)getpid();
+    return v % (bound + 1);
+}
+
+/*
+ * The wake-up window. AccuracySec= pushes the deadline to the next multiple
+ * of itself, so timers armed for the same window come due at the same
+ * instant; the loop then serves all of them in one epoll_wait instead of
+ * waking the machine once per timer. RandomizedDelaySec= scatters the result
+ * inside a further delay, which is about a fleet of machines rather than one.
+ *
+ * Rounding up never makes a timer early, and a deadline that rounds to
+ * exactly now fires now: the arithmetic stays monotonic.
+ */
+static uint64_t grain(const struct hs_service *svc, uint64_t due)
+{
+    uint64_t acc = svc->cfg.accuracy_ms;
+
+    if (due == UINT64_MAX)
+        return due;
+    if (acc > 1)
+        due = (due + acc - 1) / acc * acc;
+    return due + rand_up_to(svc->cfg.randomized_delay_ms);
 }
 
 static uint64_t calendar_due(const char *text, uint64_t now_mono,
@@ -254,7 +314,7 @@ static void on_timer_due(struct hs_loop *loop, void *user)
     svc->timer_boot_done = true;
     svc->timer_active_done = true;
 
-    hs_timer_service_name(svc->name, name, sizeof(name));
+    target_name(svc, name, sizeof(name));
     target = hs_supervisor_find(svc->sup, name);
     if (!target) {
         hs_log(HS_LOG_WARN, "timer %s: no %s to start", svc->name, name);
@@ -297,6 +357,7 @@ void hs_timer_arm(struct hs_service *svc)
         svc->timer_due_ms = 0;
         return;
     }
+    due = grain(svc, due);
     if (hs_loop_timer_add(svc->sup->loop, due, on_timer_due, svc,
                           &svc->timer) != 0) {
         svc->timer = NULL;
@@ -330,16 +391,19 @@ bool hs_timer_unit_stop(struct hs_service *svc)
 /* A service started or stopped: any timer watching it may have a new answer. */
 void hs_timer_notify(struct hs_service *svc)
 {
-    struct hs_service *timer;
-    char name[HS_SERVICE_NAME_MAX];
+    struct hs_supervisor *sup;
+    size_t i;
 
     if (!svc || svc->sup->shutting_down)
         return;
-    hs_timer_unit_name(svc->name, name, sizeof(name));
-    timer = hs_supervisor_find(svc->sup, name);
-    if (!timer || timer->cfg.kind != HS_UNIT_TIMER)
-        return;
-    if (timer->rt.state != HS_SVC_STARTED)
-        return;
-    hs_timer_arm(timer);
+    sup = svc->sup;
+    for (i = 0; i < sup->count; i++) {
+        struct hs_service *timer = sup->services[i];
+
+        if (!starts(timer, svc->name))
+            continue;
+        if (timer->rt.state != HS_SVC_STARTED)
+            continue;
+        hs_timer_arm(timer);
+    }
 }

@@ -68,6 +68,22 @@ AutoStart=false
 ExecStart=/bin/sh -c 'echo cycle >> $wrk/cycle.log'
 UNIT
 
+# Unit= breaks the name mapping: a timer may start a service called anything.
+# The repeating trigger is what proves the reverse lookup also honours it --
+# OnUnitActiveSec= only advances if the timer learned that *its* target ran.
+cat > "$units/indirect.timer" <<UNIT
+[Timer]
+Unit=renamed.service
+OnActiveSec=1
+OnUnitActiveSec=1
+UNIT
+cat > "$units/renamed.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=false
+ExecStart=/bin/sh -c 'echo indirect >> $wrk/indirect.log'
+UNIT
+
 # A timer whose service does not exist: a warning, not a crash, and the timer
 # stays started.
 cat > "$units/orphan.timer" <<UNIT
@@ -121,6 +137,17 @@ done
 sleep 2.5
 runs=$(grep -c cycle "$wrk/cycle.log")
 [ "$runs" -ge 2 ] || fail "OnUnitActiveSec fired only $runs time(s)"
+
+# The indirect timer repeats too, which can only happen if the service it
+# started was matched back to it through Unit=.
+i=0
+while :; do
+    runs=$(grep -c indirect "$wrk/indirect.log" 2>/dev/null || true)
+    [ "${runs:-0}" -ge 2 ] && break
+    i=$((i + 1))
+    [ "$i" -gt 60 ] && fail "Unit= did not drive a repeating trigger"
+    sleep 0.1
+done
 
 # Stopping the timer stops the repetition, and the count stops moving.
 "$ctl" --socket="$ctl_sock" stop cycle.timer >/dev/null 2>&1 ||

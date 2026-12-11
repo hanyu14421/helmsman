@@ -90,6 +90,15 @@ const struct hs_field hs_service_fields[] = {
       "run a calendar trigger that fell due while the manager was down, as "
       "soon as the machine is back. The record is the mtime of a stamp file "
       "under the state directory."),
+    F("Timer", "AccuracySec", HS_FIELD_DURATION, accuracy_ms, NULL,
+      "how coarse the wake-up may be: the deadline moves to the next multiple "
+      "of this, so timers armed for the same window are served by one wake-up. "
+      "Default 0, meaning exact."),
+    F("Timer", "RandomizedDelaySec", HS_FIELD_DURATION, randomized_delay_ms,
+      NULL, "scatter the deadline by up to this much, so a thousand machines "
+      "with the same unit do not all wake at once."),
+    F("Timer", "Unit", HS_FIELD_STRING, unit, NULL,
+      "the service to start. Default: the service of the same name."),
     F("Socket", "ListenStream", HS_FIELD_STRVEC, listen_stream, NULL,
       "An address to listen on: \"host:port\" for TCP, \"/path\" for a Unix "
       "socket, \"@name\" for the abstract namespace. Repeatable."),

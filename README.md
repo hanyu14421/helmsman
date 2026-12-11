@@ -154,6 +154,48 @@ quotes group arguments the way systemd's do (`"..."`, `'...'`,
 `\` before a quote, a backslash or a space); an unclosed quote is a load-time
 error.
 
+## Starting on demand
+
+Two unit kinds run nothing themselves: they exist to start the service of the
+same name, one when a connection arrives, one when a deadline passes.
+
+```ini
+# sshd.socket -- the service starts on the first connection
+[Socket]
+ListenStream=*:22
+```
+
+```ini
+# backup.timer -- a calendar trigger
+[Timer]
+OnCalendar=Mon..Fri *-*-* 03:30:00
+OnCalendar=Sat,Sun *-*-* 05:00:00
+Persistent=true
+AccuracySec=1min
+RandomizedDelaySec=5min
+```
+
+`Persistent=true` runs a calendar trigger that fell due while the machine was
+off -- once, on the next boot -- instead of waiting a whole period for the
+next one. `AccuracySec=` coarsens the wake-up so timers armed for the same
+window are served by a single wake-up; it defaults to 0 (exact), unlike
+systemd's one minute, because a one-second trigger that quietly becomes sixty
+is a surprise. `RandomizedDelaySec=` scatters the result so a fleet with the
+same unit does not wake all at once. `Unit=` points the timer at a service
+with a different name.
+
+The calendar grammar is systemd.time's, whole:
+
+```ini
+OnCalendar=hourly                     # aliases: minutely, daily, weekly,
+OnCalendar=Mon..Fri 09:00             #   monthly, quarterly, semiannually,
+OnCalendar=*-*-1,15 02:00:00          #   yearly
+OnCalendar=Sat,Sun *-*-* 04:00        # weekday lists and ranges
+OnCalendar=Mon *-05~07/1 12:00        # last Monday of May
+OnCalendar=*-02~03 23:59:59.5         # third-to-last day of February
+OnCalendar=Thu,Fri 2012-*-1,5 11:12:13 UTC
+```
+
 ## Installing units
 
 Units live in `/etc/helmsman` (yours) and `/usr/lib/helmsman` (packages'); a
