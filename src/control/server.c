@@ -410,6 +410,8 @@ int hs_control_open(struct hs_loop *loop, struct hs_supervisor *sup,
     ctl->sup = sup;
     ctl->listen_fd = -1;
     ctl->nconns = 0;
+    ctl->boot_ran = false;
+    ctl->boot_failure[0] = '\0';
     hs_unit_dirs_default(&ctl->dirs);
     (void)snprintf(ctl->path, sizeof(ctl->path), "%s", path);
 
@@ -461,6 +463,19 @@ void hs_control_close(struct hs_control *ctl)
         (void)unlink(ctl->path);
     }
     free(ctl);
+}
+
+void hs_control_set_boot_state(struct hs_control *ctl, bool ran,
+                               const char *failed_stage)
+{
+    if (!ctl)
+        return;
+    ctl->boot_ran = ran;
+    ctl->boot_failure[0] = '\0';
+    if (failed_stage) {
+        (void)snprintf(ctl->boot_failure, sizeof(ctl->boot_failure), "%s",
+                       failed_stage);
+    }
 }
 
 void hs_control_set_unit_dirs(struct hs_control *ctl, const char *etc,

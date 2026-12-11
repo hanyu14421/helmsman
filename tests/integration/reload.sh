@@ -106,4 +106,46 @@ out=$("$ctl" --socket="$sock" reload 2>&1) || fail "idle reload failed: $out"
 echo "$out" | grep -q "0 new, 0 updated, 0 removed, 0 active" ||
     fail "an idle reload reported changes: $out"
 
+# --- the machine's own status, and SIGHUP as the same reload ----------------
+
+out=$("$ctl" --socket="$sock" status 2>&1) || fail "status without a unit failed: $out"
+echo "$out" | grep -qE "^(running|degraded) units=[0-9]+ started=[0-9]+ failed=0 boot=dev$" ||
+    fail "status without a unit was not a machine line: $out"
+
+# A unit that fails is what turns running into degraded, and it has to be
+# visible without asking about that unit.
+cat > "$units/boom.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=false
+ExecStart=/bin/sh -c "exit 4"
+UNIT
+"$ctl" --socket="$sock" reload >/dev/null 2>&1 || fail "reload boom failed"
+"$ctl" --socket="$sock" start boom >/dev/null 2>&1 || true
+i=0
+while [ "$i" -lt 40 ]; do i=$((i + 1)); sleep 0.05; done
+out=$("$ctl" --socket="$sock" status 2>&1) || fail "status after a failure failed: $out"
+echo "$out" | grep -q "^degraded " ||
+    fail "a failed unit did not make the machine degraded: $out"
+echo "$out" | grep -q "failed=1" ||
+    fail "the failed count is wrong: $out"
+
+# SIGHUP goes through the same reload as the verb: a new file shows up.
+rm -f "$units/boom.service"
+cat > "$units/hup.service" <<UNIT
+[Service]
+Type=internal
+AutoStart=false
+UNIT
+kill -HUP "$mgr"
+i=0
+while [ "$i" -lt 40 ]; do i=$((i + 1)); sleep 0.05; done
+grep -q "received SIGHUP, reloaded:" "$wrk/mgr.log" ||
+    fail "SIGHUP did not reload: $(grep SIGHUP "$wrk/mgr.log" || echo absent)"
+"$ctl" --socket="$sock" list >"$wrk/list2" 2>&1 || fail "list after SIGHUP failed"
+grep -q "hup.service=" "$wrk/list2" ||
+    fail "the unit added before SIGHUP was not loaded"
+grep -q "boom.service=" "$wrk/list2" &&
+    fail "the unit deleted before SIGHUP is still loaded"
+
 echo "reload: ok"

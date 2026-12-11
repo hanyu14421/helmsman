@@ -169,4 +169,13 @@ void hs_control_close(struct hs_control *ctl);
 void hs_control_set_unit_dirs(struct hs_control *ctl, const char *etc,
                               const char *lib);
 
+/*
+ * What the early boot did, for `status` without a unit name. The control plane
+ * cannot ask the boot machine afterwards -- it has finished and its state is
+ * gone -- so the answer is handed over once, at open. `failed_stage` is NULL
+ * when every stage ran.
+ */
+void hs_control_set_boot_state(struct hs_control *ctl, bool ran,
+                               const char *failed_stage);
+
 #endif /* HELMSMAN_CONTROL_H */

@@ -25,6 +25,10 @@ struct hs_control {
     size_t nconns;
     char path[108];
     struct hs_unit_dirs dirs;
+    /* The early boot's verdict, handed over at open: `status` without a unit
+     * is the only place it is needed, and nothing else can answer for it. */
+    bool boot_ran;
+    char boot_failure[16];
 };
 
 /*

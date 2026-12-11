@@ -50,6 +50,10 @@ struct runtime {
     uint64_t started_msec;
     struct hs_supervisor *sup;
     struct hs_control *ctl;
+    /* Where SIGHUP looks for units. Empty when the units came from --unit
+     * paths: those are a development fixture, not a directory to rescan. */
+    struct hs_unit_dirs reload;
+    bool reload_set;
 };
 
 static void usage(FILE *out)
@@ -187,9 +191,26 @@ static void on_signal(struct hs_loop *loop, int fd, uint32_t events, void *user)
     case SIGINT:
         hs_log(HS_LOG_NOTICE, "received SIGINT, shutting down");
         break;
-    case SIGHUP:
-        hs_log(HS_LOG_NOTICE, "received SIGHUP, reload not implemented yet");
+    case SIGHUP: {
+        /*
+         * SIGHUP is the same reload the control verb does, reachable from a
+         * console or a terminal that has no socket: one implementation, two
+         * doors. Units given by path have nothing to rescan, so there is
+         * nothing to pretend about either.
+         */
+        char summary[192] = "";
+
+        if (!rt->sup || !rt->reload_set) {
+            hs_log(HS_LOG_NOTICE,
+                   "received SIGHUP: no unit directories to reload (units were "
+                   "given by path)");
+            return;
+        }
+        (void)hs_supervisor_reload_dirs(rt->sup, &rt->reload, summary,
+                                        sizeof(summary));
+        hs_log(HS_LOG_NOTICE, "received SIGHUP, reloaded: %s", summary);
         return;
+    }
     default:
         hs_log(HS_LOG_NOTICE, "received signal %d", (int)info.ssi_signo);
         break;
@@ -285,6 +306,13 @@ static void load_unit_dirs(struct runtime *rt, const struct options *opts)
         (void)hs_supervisor_load_dirs(rt->sup, &dirs, summary, sizeof(summary));
         hs_log(HS_LOG_NOTICE, "units in %s: %s", opts->unit_dir_args[i],
                summary);
+        /* SIGHUP rescans the first directory given; more than one is a
+         * development convenience and the last one does not own the tree. */
+        if (!rt->reload_set) {
+            rt->reload.etc = opts->unit_dir_args[i];
+            rt->reload.lib = opts->unit_dir_args[i];
+            rt->reload_set = true;
+        }
     }
 }
 
@@ -380,6 +408,11 @@ int main(int argc, char **argv)
     struct runtime rt;
     char buf[64];
     bool bare_metal = false;
+    /* The early boot finishes before `rt` exists; its verdict has to survive
+     * long enough to be handed to the control plane, which is the only thing
+     * that asks for it. */
+    bool boot_ran = false;
+    char boot_failure[16] = "";
     int rc;
 
     rc = parse_args(argc, argv, &opts);
@@ -443,11 +476,14 @@ int main(int argc, char **argv)
             size_t n = 0;
             const struct hs_stage *stages = hs_boot_stages(&n);
 
+            boot_ran = true;
             if (hs_boot_run(&boot, stages, n) != 0) {
                 /* A failed stage is not a reason to skip the services: boot
                  * without /proc is broken, but a machine that starts nothing
                  * at all is worse. The failure is recorded and reported. */
                 (void)hs_boot_record_failure(&boot);
+                (void)snprintf(boot_failure, sizeof(boot_failure), "%s",
+                               boot.failure.stage);
                 hs_log(HS_LOG_ERR,
                        "boot stopped at %s; starting the services anyway",
                        boot.failure.stage);
@@ -506,6 +542,8 @@ int main(int argc, char **argv)
 
         defaults.unit_dir_args[0] = HS_UNIT_DIR_ETC;
         defaults.unit_dir_count = 1;
+        /* load_unit_dirs() records the tree for SIGHUP, so the real machine
+         * needs nothing extra here. */
         load_unit_dirs(&rt, &defaults);
         (void)run_units(&rt, opts.once, opts.control_path != NULL);
     }
@@ -524,6 +562,8 @@ int main(int argc, char **argv)
             if (opts.unit_dir_count > 0)
                 hs_control_set_unit_dirs(rt.ctl, opts.unit_dir_args[0],
                                          opts.unit_dir_args[0]);
+            hs_control_set_boot_state(rt.ctl, boot_ran,
+                                      boot_failure[0] ? boot_failure : NULL);
             hs_log(HS_LOG_NOTICE, "control socket listening on %s",
                    opts.control_path);
         }

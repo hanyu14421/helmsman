@@ -170,8 +170,36 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;
     case HS_CTL_STATUS: {
-        struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+        struct hs_service *svc;
 
+        /*
+         * No unit named: the machine. The word is computed, not stored --
+         * `maintenance` when the early boot did not finish (a machine without
+         * /proc is being repaired, not running), `degraded` when the boot is
+         * fine but something failed to start, `running` otherwise.
+         */
+        if (req.arg[0] == '\0') {
+            struct hs_supervisor_counts counts = { 0, 0, 0 };
+            const char *word;
+
+            hs_supervisor_counts(ctl->sup, &counts);
+            if (ctl->boot_ran && ctl->boot_failure[0] != '\0')
+                word = "maintenance";
+            else if (counts.failed > 0)
+                word = "degraded";
+            else
+                word = "running";
+            (void)snprintf(payload, sizeof(payload),
+                           "%s units=%zu started=%zu failed=%zu boot=%s", word,
+                           counts.total, counts.started, counts.failed,
+                           !ctl->boot_ran ? "dev"
+                                          : (ctl->boot_failure[0] != '\0'
+                                                 ? ctl->boot_failure
+                                                 : "ok"));
+            n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
+            break;
+        }
+        svc = hs_supervisor_find(ctl->sup, req.arg);
         if (!svc) {
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "no such unit");
             break;

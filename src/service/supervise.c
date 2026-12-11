@@ -23,6 +23,29 @@
 
 static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user);
 
+void hs_supervisor_counts(struct hs_supervisor *sup,
+                          struct hs_supervisor_counts *out)
+{
+    size_t i;
+
+    if (!out)
+        return;
+    out->total = 0;
+    out->started = 0;
+    out->failed = 0;
+    if (!sup)
+        return;
+    for (i = 0; i < sup->count; i++) {
+        const struct hs_service *svc = sup->services[i];
+
+        out->total++;
+        if (svc->rt.state == HS_SVC_STARTED)
+            out->started++;
+        if (svc->rt.state == HS_SVC_STOPPED && hs_state_is_failed(&svc->rt))
+            out->failed++;
+    }
+}
+
 int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out)
 {
     struct hs_supervisor *sup;

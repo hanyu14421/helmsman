@@ -67,6 +67,18 @@ struct hs_service {
 
 int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out);
 
+/* How the machine is doing, counted rather than remembered: a unit that is
+ * stopped with a failure reason is a failed unit, and nothing has to keep a
+ * tally in sync with the state machine for `status` to be right. */
+struct hs_supervisor_counts {
+    size_t total;
+    size_t started;
+    size_t failed;
+};
+
+void hs_supervisor_counts(struct hs_supervisor *sup,
+                          struct hs_supervisor_counts *out);
+
 /*
  * Where to announce state changes. Passing NULL (or closing the control
  * plane) turns publishing off again; every call site tolerates a missing

@@ -8,7 +8,7 @@ unit loader with its checker, four-state state machine, process supervision
 (fork/exec, reaping, TERM→KILL escalation, restart policy), and the dependency
 graph with its scheduler (Requires= / Wants= / Depends-ms= / After= / Before=,
 cycle detection, stop propagation), and the control socket with its client
-(`helmsmanctl`: list, status, start, stop, restart, signal, setenv, unsetenv,
+(`helmsmanctl`: list, status [unit], start, stop, restart, signal, setenv, unsetenv,
 env, load, unload, enable, disable, mask, unmask, reload, catlog, subscribe,
 shutdown). `subscribe` keeps the connection open and prints one `EVENT` line per
 state change, so nothing has to poll.

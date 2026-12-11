@@ -118,6 +118,29 @@ static void test_signal_numbers(void)
     HS_EQ_I64(hs_ctl_signal_number("SEGV"), 0); /* an accident, not a request */
 }
 
+/* `status` is the one verb whose argument is optional: alone it asks about the
+ * machine, with a name about a unit. "Optional" must mean exactly that --
+ * absent is fine, two names is still a client bug. */
+static void test_status_optional_arg(void)
+{
+    struct hs_ctl_request req;
+
+    HS_EQ_ERR(parse("status", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_STATUS);
+    HS_EQ_STR(req.arg, "");
+
+    HS_EQ_ERR(parse("9 status", &req), 0);
+    HS_EQ_I64(req.id, 9);
+    HS_EQ_STR(req.arg, "");
+
+    HS_EQ_ERR(parse("status sshd", &req), 0);
+    HS_EQ_STR(req.arg, "sshd");
+
+    HS_CHECK(parse("status sshd dbus", &req) < 0);
+    /* The verbs that always needed a name still do. */
+    HS_CHECK(parse("start", &req) < 0);
+}
+
 static void test_rejects(void)
 {
     struct hs_ctl_request req;
@@ -375,6 +398,7 @@ int main(int argc, char **argv)
     static const struct hs_test_case cases[] = {
         { "hello", test_hello },
         { "commands", test_commands },
+        { "status-optional-arg", test_status_optional_arg },
         { "two-fields", test_two_fields },
         { "signal-numbers", test_signal_numbers },
         { "rejects", test_rejects },

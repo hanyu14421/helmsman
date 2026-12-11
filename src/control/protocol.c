@@ -34,28 +34,32 @@ static const struct {
     bool needs_arg;
     bool needs_rest;
     bool rest_optional; /* the rest may be absent: `catlog` with no count */
+    /* The argument may be absent: `status` alone asks about the machine,
+     * `status <unit>` about one unit. Missing trailing fields keep their
+     * zero value, so only the rows that need this say anything. */
+    bool arg_optional;
 } verbs[] = {
-    { "list", HS_CTL_LIST, false, false, false },
-    { "status", HS_CTL_STATUS, true, false, false },
-    { "start", HS_CTL_START, true, false, false },
-    { "stop", HS_CTL_STOP, true, false, false },
-    { "restart", HS_CTL_RESTART, true, false, false },
-    { "signal", HS_CTL_SIGNAL, true, true, false },
-    { "setenv", HS_CTL_SETENV, false, true, false },
-    { "unsetenv", HS_CTL_UNSETENV, true, false, false },
-    { "env", HS_CTL_ENV, false, false, false },
-    { "load", HS_CTL_LOAD, true, false, false },
-    { "unload", HS_CTL_UNLOAD, true, false, false },
-    { "enable", HS_CTL_ENABLE, true, false, false },
-    { "disable", HS_CTL_DISABLE, true, false, false },
-    { "mask", HS_CTL_MASK, true, false, false },
-    { "unmask", HS_CTL_UNMASK, true, false, false },
-    { "reload", HS_CTL_RELOAD, false, false, false },
-    { "catlog", HS_CTL_CATLOG, true, true, true },
-    { "subscribe", HS_CTL_SUBSCRIBE, false, false, false },
-    { "unsubscribe", HS_CTL_UNSUBSCRIBE, false, false, false },
-    { "shutdown", HS_CTL_SHUTDOWN, false, false, false },
-    { "version", HS_CTL_VERSION, false, false, false },
+    { "list", HS_CTL_LIST, false, false, false, false },
+    { "status", HS_CTL_STATUS, true, false, false, true },
+    { "start", HS_CTL_START, true, false, false, false },
+    { "stop", HS_CTL_STOP, true, false, false, false },
+    { "restart", HS_CTL_RESTART, true, false, false, false },
+    { "signal", HS_CTL_SIGNAL, true, true, false, false },
+    { "setenv", HS_CTL_SETENV, false, true, false, false },
+    { "unsetenv", HS_CTL_UNSETENV, true, false, false, false },
+    { "env", HS_CTL_ENV, false, false, false, false },
+    { "load", HS_CTL_LOAD, true, false, false, false },
+    { "unload", HS_CTL_UNLOAD, true, false, false, false },
+    { "enable", HS_CTL_ENABLE, true, false, false, false },
+    { "disable", HS_CTL_DISABLE, true, false, false, false },
+    { "mask", HS_CTL_MASK, true, false, false, false },
+    { "unmask", HS_CTL_UNMASK, true, false, false, false },
+    { "reload", HS_CTL_RELOAD, false, false, false, false },
+    { "catlog", HS_CTL_CATLOG, true, true, true, false },
+    { "subscribe", HS_CTL_SUBSCRIBE, false, false, false, false },
+    { "unsubscribe", HS_CTL_UNSUBSCRIBE, false, false, false, false },
+    { "shutdown", HS_CTL_SHUTDOWN, false, false, false, false },
+    { "version", HS_CTL_VERSION, false, false, false, false },
 };
 
 static bool parse_ulong(const char *s, size_t len, unsigned long *out);
@@ -291,6 +295,8 @@ int hs_ctl_parse(const char *line, size_t len, struct hs_ctl_request *req,
             return 0;
         }
         if (!next_token(&p, end, &tok, &tok_len)) {
+            if (verbs[i].arg_optional)
+                return 0; /* req->arg stays empty: the "whole machine" form */
             set_err(err, errcap, "command needs a unit name");
             return -EINVAL;
         }
