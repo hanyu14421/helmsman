@@ -383,12 +383,25 @@ static void test_list_rest(void)
     HS_EQ_I64((int)waitpid(child, &status, 0), (int)child);
 }
 
+/* One entry in the temp directory. symlink() is warn_unused_result on newer
+ * glibc, and a directory the test failed to build is not a directory worth
+ * scanning, so a failure here is a failed check rather than a silent skip. */
+static void entry(const char *dir, const char *name)
+{
+    char path[256];
+
+    (void)snprintf(path, sizeof(path), "%s/%s", dir, name);
+    if (symlink("/nonexistent", path) != 0)
+        HS_CHECK(!"could not create a directory entry");
+}
+
 /* The /proc scan with the directory pointed at a temp one: the filter is the
  * part worth pinning, and every name in it can be chosen. */
 static void test_list_dir_filters(void)
 {
     char dir[] = "/tmp/hs-leftover-XXXXXX";
     char path[256];
+    char name[64];
     pid_t child = fork();
     pid_t *pids = NULL;
     size_t n = 0;
@@ -401,20 +414,18 @@ static void test_list_dir_filters(void)
     }
     HS_REQUIRE(mkdtemp(dir) != NULL);
     /* A live child, in a directory under our control. */
-    (void)snprintf(path, sizeof(path), "%s/%ld", dir, (long)child);
-    HS_EQ_I64(symlink("/nonexistent", path), 0);
+    (void)snprintf(name, sizeof(name), "%ld", (long)child);
+    entry(dir, name);
     /* Plus everything the scan must skip: init, ourselves, a non-numeric
      * name, a name with a tail, and a pid that cannot exist. */
-    (void)snprintf(path, sizeof(path), "%s/1", dir);
-    (void)symlink("/nonexistent", path);
-    (void)snprintf(path, sizeof(path), "%s/%ld", dir, (long)getpid());
-    (void)symlink("/nonexistent", path);
-    (void)snprintf(path, sizeof(path), "%s/self", dir);
-    (void)symlink("/nonexistent", path);
-    (void)snprintf(path, sizeof(path), "%s/%ldx", dir, (long)child);
-    (void)symlink("/nonexistent", path);
-    (void)snprintf(path, sizeof(path), "%s/%ld", dir, (long)child + 1000000);
-    (void)symlink("/nonexistent", path);
+    entry(dir, "1");
+    (void)snprintf(name, sizeof(name), "%ld", (long)getpid());
+    entry(dir, name);
+    entry(dir, "self");
+    (void)snprintf(name, sizeof(name), "%ldx", (long)child);
+    entry(dir, name);
+    (void)snprintf(name, sizeof(name), "%ld", (long)child + 1000000);
+    entry(dir, name);
 
     HS_EQ_I64(hs_leftover_list_dir(dir, &pids, &n), 0);
     HS_EQ_U64(n, 1);
