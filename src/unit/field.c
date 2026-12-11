@@ -86,6 +86,10 @@ const struct hs_field hs_service_fields[] = {
       NULL, "... after the service it starts was last stopped"),
     F("Timer", "OnCalendar", HS_FIELD_STRVEC, on_calendar, NULL,
       "calendar expression such as \"Mon..Fri 09:00\""),
+    F("Timer", "Persistent", HS_FIELD_BOOL, persistent, NULL,
+      "run a calendar trigger that fell due while the manager was down, as "
+      "soon as the machine is back. The record is the mtime of a stamp file "
+      "under the state directory."),
     F("Socket", "ListenStream", HS_FIELD_STRVEC, listen_stream, NULL,
       "An address to listen on: \"host:port\" for TCP, \"/path\" for a Unix "
       "socket, \"@name\" for the abstract namespace. Repeatable."),

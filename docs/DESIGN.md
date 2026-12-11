@@ -608,6 +608,7 @@ Thu,Fri 2012-*-1,5 11:12:13
 | `OnUnitActiveSec=` | 同名服务上次启动 | 是 |
 | `OnUnitInactiveSec=` | 同名服务上次停止 | 是 |
 | `OnCalendar=` | 墙上时钟 | 是 |
+| `Persistent=` | 不是触发器，是 `OnCalendar=` 的修饰：停机期间错过的要补 | — |
 
 时间跨度复用 `[Service]` 那套解析（`200ms`/`1s`/`1min 30s`），并且和 systemd 一样接受不带单位的纯数字（按秒）。`UINT64_MAX` 表示"这个键没写"，因为 0 是合法偏移。
 
@@ -617,7 +618,11 @@ Thu,Fri 2012-*-1,5 11:12:13
 - **`OnCalendar=` 在装定时器时就把墙上时间换算成单调截止时刻**（`now_mono + (next_real - now_real)/1000`）。装好之后时钟被拨动不会让定时器漂移；下一次触发重新取墙上时间。
 - **一次性与重复的区分**：`OnBootSec=`/`OnActiveSec=` 在第一次触发后标记为已用；`OnCalendar=` 与两个 `OnUnit*Sec=` 每次都重算，所以它们会周期触发。一个只响一次就沉默的定时器看起来"测试通过"，在生产里是无用的。
 - **stop timer 只拆定时器**，不碰服务：与 socket 同一个理由，触发器和被触发者各有自己的生命周期。
-- **不做的**：`Persistent=`（停机期间错过的触发是否补跑）需要持久化状态文件；`AccuracySec=`/`RandomizedDelaySec=` 的合并窗口；`Unit=` 指向不同名服务。这三项都是"以后要就说"。
+- **`Persistent=` 的判断从"上次触发"往后看，不是从"现在"往前看**。启动定时器时读 `/var/lib/helmsman/timers/stamp-<unit>` 的 mtime 作为上次触发时刻；若 `hs_calendar_next(上次触发)` 已经早于现在，说明中间至少错过一次，立刻补跑一次。反过来用"现在"判断会得到恒真的结论——`next(now)` 永远在未来——那样每次开机都会多跑一次。没有 stamp 文件视为从未跑过，也补一次（systemd 同此）。补跑触发后立刻把 stamp 写成现在，所以同一天内重启 timer 单元不会再补。
+- **stamp 记录"消费掉的触发"而不是"成功的执行"**：写在启动服务之前。服务启动失败时这一跳仍然算用掉了，否则一个坏单元会变成每次开机重试的循环。
+- **stamp 目录可以用 `HELMSMAN_STATE_DIR` 覆盖**，默认 `/var/lib/helmsman`。目录建不出来只是丢掉下一次的补跑，不阻止定时器工作，所以 `mkdir -p` 是尽力而为。
+- **`Persistent=` 只对 `OnCalendar=` 有意义**：`OnBootSec=` 这类单调偏移没有"机器关着时"可言。写了 `Persistent=yes` 而没有 `OnCalendar=` 不报错，只是什么也不做。
+- **不做的**：`AccuracySec=`/`RandomizedDelaySec=` 的合并窗口；`Unit=` 指向不同名服务。
 
 ---
 

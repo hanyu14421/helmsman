@@ -147,6 +147,11 @@ struct hs_service_config {
     uint64_t on_unit_inactive_ms;
     struct hs_strvec on_calendar;
 
+    /* Whether a calendar trigger missed while the manager was down is made up
+     * for on the next start. Only meaningful with OnCalendar=: a monotonic
+     * offset has no "while the machine was off" to speak of. */
+    bool persistent;
+
     /* [Install] */
     struct hs_strvec wanted_by;
 };

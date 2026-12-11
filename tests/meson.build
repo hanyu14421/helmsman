@@ -157,6 +157,12 @@ test('timer-activation',
   timeout: 60,
   suite: 'integration')
 
+test('timer-persistent',
+  find_program('integration/timer-persistent.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('hangup',
   find_program('integration/hangup.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

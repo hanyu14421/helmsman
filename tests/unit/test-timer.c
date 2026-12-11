@@ -81,6 +81,17 @@ static void accepts(void)
     HS_EQ_U64(cfg.on_boot_ms, 5000);
     HS_EQ_U64(cfg.on_active_ms, UINT64_MAX);
     hs_service_config_free(&cfg);
+
+    /* Persistent= is a plain boolean and off unless written: a timer that
+     * catches up by default would run a daily job on every single boot. */
+    HS_REQUIRE(load("[Timer]\nOnCalendar=daily\nPersistent=yes\n", &cfg,
+                    &diags, HS_UNIT_TIMER) == 0);
+    HS_REQUIRE(cfg.persistent);
+    hs_service_config_free(&cfg);
+    HS_REQUIRE(load("[Timer]\nOnCalendar=daily\n", &cfg, &diags,
+                    HS_UNIT_TIMER) == 0);
+    HS_REQUIRE(!cfg.persistent);
+    hs_service_config_free(&cfg);
 }
 
 static void rejects(void)
@@ -91,6 +102,7 @@ static void rejects(void)
         "[Timer]\nDescription=no triggers\n",     /* nothing to fire on */
         "[Timer]\nOnActiveSec=1\n[Service]\nExecStart=/bin/true\n",
         "[Timer]\nOnActiveSec=1\n[Socket]\nListenStream=/tmp/x.sock\n",
+        "[Timer]\nOnCalendar=daily\nPersistent=maybe\n",
     };
     size_t i;
 
