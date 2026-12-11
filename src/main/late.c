@@ -65,17 +65,22 @@ void hs_main_late_shutdown(void)
         else if (left.survived > 0)
             hs_log(HS_LOG_WARN, "shutdown: %zu survived SIGKILL", left.survived);
         else if (left.cg_killed)
-            /* The subtree was ended in one write on top of the signals: the
-             * line says so, because "how" is the only thing that separates a
-             * clean end from one that left a forked child behind. */
+            /* The per-process pass did not converge and the subtree was ended
+             * in one write: the line says so, because "how" is the only thing
+             * that separates a named end from a blunt one. */
             hs_log(HS_LOG_INFO,
                    "shutdown: ended %zu leftover process(es), %zu needed "
-                   "SIGKILL, cgroup subtree killed",
+                   "SIGKILL, the subtree ended in one write",
                    left.found, left.killed);
         else
             hs_log(HS_LOG_INFO,
                    "shutdown: ended %zu leftover process(es), %zu needed "
                    "SIGKILL", left.found, left.killed);
+        /* Named, not swept: these were found after the list was taken, and
+         * each one was asked to leave by pid. */
+        if (left.swept > 0)
+            hs_log(HS_LOG_INFO, "shutdown: %zu swept after the list",
+                   left.swept);
         /* The kernel's answer, and the only one that can speak for a process
          * that was forked after the list was taken: `survived` counts the list,
          * this counts the subtree. */

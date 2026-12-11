@@ -26,7 +26,8 @@ struct fake_proc {
     bool term_kills;
     bool kill_kills;
     bool alive;
-    bool refuse; /* EPERM: not ours to end */
+    bool in_scope; /* lives in the fixture cgroup, so cgroup.procs lists it */
+    bool refuse;   /* EPERM: not ours to end */
     int terms;
     int kills;
 };
@@ -37,14 +38,18 @@ struct fake_table {
     unsigned waited_ms;
     unsigned waits;
     unsigned reaps;
-    /* Set when the table plays a cgroup: the reap is the kernel having ended
-     * the subtree and the children having been collected, so the fixture is
-     * emptied at that point. */
+    /* Set when the table plays a cgroup: its files then follow the table. */
     const char *scope_dir;
+    /* A process that was not there when the list was taken: it appears on the
+     * first wait, the way a parent that forks on its way out leaves one. */
+    pid_t appears_later;
+    bool appeared;
     /* The subtree that does not empty: the kernel keeps reporting processes
      * after the write, which is the one thing a pid list cannot show. */
     bool stay_populated;
 };
+
+static void scope_sync(struct fake_table *t);
 
 static int fake_list(pid_t **pids, size_t *n, void *user)
 {
@@ -85,6 +90,7 @@ static int fake_send(pid_t pid, int sig, void *user)
             return -EPERM;
         if (p->term_kills)
             p->alive = false;
+        scope_sync(t);
         return 0;
     }
     if (sig == SIGKILL) {
@@ -93,6 +99,7 @@ static int fake_send(pid_t pid, int sig, void *user)
             return -EPERM;
         if (p->kill_kills)
             p->alive = false;
+        scope_sync(t);
         return 0;
     }
     return -EINVAL;
@@ -112,6 +119,72 @@ static void fake_wait(unsigned ms, void *user)
 
     t->waited_ms += ms;
     t->waits++;
+    /* The fork on the way out: it happens while we are waiting, which is the
+     * whole reason it is not in the list we took. */
+    if (t->appears_later && !t->appeared && t->n < FAKE_MAX) {
+        struct fake_proc *p = &t->procs[t->n++];
+
+        (void)memset(p, 0, sizeof(*p));
+        p->pid = t->appears_later;
+        p->alive = true;
+        p->in_scope = true;
+        p->term_kills = true;
+        p->kill_kills = true;
+        t->appeared = true;
+        scope_sync(t);
+    }
+}
+
+/* The kernel's view, kept in the fixture files: who is in the subtree, and
+ * whether the subtree still has anyone in it. A process the kernel ends with a
+ * write is marked dead here first, which is the only way a fixture can play
+ * the one act it cannot observe. */
+static void scope_sync(struct fake_table *t)
+{
+    char path[400];
+    char kill[8] = "";
+    FILE *f;
+    size_t i;
+    bool any = false;
+
+    if (!t->scope_dir)
+        return;
+    /* A cgroup.kill that has been written ends every member: this is the
+     * fixture's kernel, and it is the only way the write can be tested. */
+    (void)snprintf(path, sizeof(path), "%s/cgroup.kill", t->scope_dir);
+    f = fopen(path, "r");
+    if (f) {
+        size_t got = fread(kill, 1, sizeof(kill) - 1, f);
+
+        kill[got] = '\0';
+        (void)fclose(f);
+    }
+    if (kill[0] == '1') {
+        for (i = 0; i < t->n; i++) {
+            if (t->procs[i].in_scope)
+                t->procs[i].alive = false;
+        }
+    }
+    (void)snprintf(path, sizeof(path), "%s/cgroup.procs", t->scope_dir);
+    f = fopen(path, "w");
+    if (f) {
+        for (i = 0; i < t->n; i++) {
+            if (t->procs[i].in_scope && t->procs[i].alive) {
+                (void)fprintf(f, "%ld\n", (long)t->procs[i].pid);
+                any = true;
+            }
+        }
+        (void)fclose(f);
+    }
+    (void)snprintf(path, sizeof(path), "%s/cgroup.events", t->scope_dir);
+    f = fopen(path, "w");
+    if (f) {
+        (void)fputs((any && !t->stay_populated) || t->stay_populated
+                        ? "populated 1\nfrozen 0\n"
+                        : "populated 0\nfrozen 0\n",
+                    f);
+        (void)fclose(f);
+    }
 }
 
 static void fake_reap(void *user)
@@ -119,29 +192,15 @@ static void fake_reap(void *user)
     struct fake_table *t = user;
 
     t->reaps++;
-    if (!t->scope_dir)
-        return;
-    {
-        char path[400];
-        FILE *f;
-
-        (void)snprintf(path, sizeof(path), "%s/cgroup.procs", t->scope_dir);
-        f = fopen(path, "w");
-        if (f)
-            (void)fclose(f);
-        (void)snprintf(path, sizeof(path), "%s/cgroup.events", t->scope_dir);
-        f = fopen(path, "w");
-        if (f) {
-            (void)fputs(t->stay_populated ? "populated 1\nfrozen 0\n"
-                                          : "populated 0\nfrozen 0\n", f);
-            (void)fclose(f);
-        }
-    }
+    scope_sync(t);
 }
 
 static const struct hs_leftover_ops fake_ops = {
     fake_list, fake_send, fake_alive, fake_wait, fake_reap,
 };
+
+static void put_in_scope(struct fake_table *t, pid_t pid, bool term_kills,
+                         bool kill_kills);
 
 static void put(struct fake_table *t, pid_t pid, bool term_kills,
                 bool kill_kills)
@@ -155,6 +214,13 @@ static void put(struct fake_table *t, pid_t pid, bool term_kills,
     p->term_kills = term_kills;
     p->kill_kills = kill_kills;
     p->alive = true;
+}
+
+static void put_in_scope(struct fake_table *t, pid_t pid, bool term_kills,
+                         bool kill_kills)
+{
+    put(t, pid, term_kills, kill_kills);
+    t->procs[t->n - 1].in_scope = true;
 }
 
 /* ---- the same pass, with a cgroup as the list ---------------------------- */
@@ -212,11 +278,16 @@ static void test_scope_list(void)
     drop_scope(dir);
 }
 
-/* The escalation ends with cgroup.kill as a mop-up, and the kernel's own
- * "populated 0" overrules a pid that still answers kill(pid, 0) -- which is the
- * point of asking the kernel instead of guessing. The scope sits in a parent
- * directory because leaving it means writing to the parent's cgroup.procs --
- * which a real cgroup always has and a fixture therefore has to create. */
+/*
+ * One process at a time is the rule; the single write is what is left when
+ * that does not converge.
+ *
+ * The escalation ends with cgroup.kill, and the kernel's own "populated 0"
+ * overrules a pid that still answers kill(pid, 0) -- which is the point of
+ * asking the kernel instead of guessing. The scope sits in a parent directory
+ * because leaving it means writing to the parent's cgroup.procs, which a real
+ * cgroup always has and a fixture therefore has to create.
+ */
 static void test_scope_kill(void)
 {
     char root[] = "/tmp/hs-scope-kill-XXXXXX";
@@ -229,28 +300,31 @@ static void test_scope_kill(void)
     FILE *f;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 201, false, false); /* ignores SIGTERM, and the poll never sees it go */
+    /* Ignores SIGTERM and SIGKILL, and the subtree keeps reporting it: the one
+     * shape a per-process pass cannot finish. */
+    put_in_scope(&t, 201, false, false);
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
     t.scope_dir = dir;
     scope_file(root, "cgroup.procs", "1\n");
-    scope_file(dir, "cgroup.procs", "201\n");
-    scope_file(dir, "cgroup.events", "populated 1\nfrozen 0\n");
     scope_file(dir, "cgroup.kill", "0\n");
+    scope_sync(&t);
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
     HS_CHECK(sc.have_kill);
 
     HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 200, &rep), 0);
     HS_CHECK(rep.by_cgroup);
-    HS_CHECK(rep.cg_killed); /* the subtree was ended by the kernel */
+    HS_CHECK(rep.cg_killed); /* the per-process pass could not finish it */
     HS_EQ_U64(rep.found, 1);
     HS_EQ_U64(rep.termed, 1);
-    /* Per-pid polling still says alive; the kernel says the cgroup is empty,
-     * and the kernel is the one that knows. */
+    HS_EQ_U64(rep.swept, 0); /* it was in the list; nothing new appeared */
     HS_EQ_U64(rep.survived, 0);
     HS_EQ_I64(fake_find(&t, 201)->kills, 1);
     HS_CHECK(t.reaps > 0);
+    /* The pass really did try to go one at a time before reaching for the
+     * write: it spent its budget polling, it did not write immediately. */
+    HS_CHECK(t.waited_ms >= 200);
     (void)snprintf(path, sizeof(path), "%s/cgroup.kill", dir);
     f = fopen(path, "r");
     HS_REQUIRE(f != NULL);
@@ -278,8 +352,9 @@ static void test_scope_kill(void)
     drop_scope(root);
 }
 
-/* No cgroup.kill (kernel older than 5.14): the old escalation, one signal per
- * pid, and the report says the subtree was not ended in one write. */
+/* No cgroup.kill (kernel older than 5.14): the per-process escalation and the
+ * sweep, one signal at a time, and the report says the subtree was not ended in
+ * one write -- because it was not available, not because it was not needed. */
 static void test_scope_kill_missing(void)
 {
     char dir[] = "/tmp/hs-scope-left-XXXXXX";
@@ -288,7 +363,7 @@ static void test_scope_kill_missing(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 301, false, true);
+    put_in_scope(&t, 301, false, true);
     HS_REQUIRE(mkdtemp(dir) != NULL);
     scope_file(dir, "cgroup.procs", "301\n");
     scope_file(dir, "cgroup.events", "populated 1\n");
@@ -305,13 +380,14 @@ static void test_scope_kill_missing(void)
 }
 
 /*
- * The case the cgroup is for: a process that forks on its way out.
+ * The case the cgroup is for, and the reason the sweep is per process: a
+ * process that forks on its way out.
  *
- * The parent leaves on SIGTERM, so the pid list we took is empty by the end of
- * the grace period -- and the child it forked, which no list ever held, is
- * still in the subtree. The write must therefore not be conditioned on the
- * list: this is the regression the review found (the old code only escalated
- * when something from the snapshot was still alive).
+ * The parent leaves on SIGTERM, so the list we took is empty by the end of the
+ * grace period. The child it forked was never in that list; the subtree lists
+ * it, so it is found by re-reading, gets its own SIGTERM, and dies. No
+ * cgroup.kill write is needed -- and that is the point: the file stays "0",
+ * because nothing was ended that could not be named.
  */
 static void test_scope_escape(void)
 {
@@ -322,48 +398,48 @@ static void test_scope_escape(void)
     struct fake_table t;
     struct hs_leftover_report rep;
     char buf[8] = "";
+    FILE *f;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 501, true, true); /* leaves on SIGTERM: nothing left in the list */
+    put_in_scope(&t, 501, true, true); /* leaves on SIGTERM */
+    t.appears_later = 502;             /* forked while we were waiting */
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
     t.scope_dir = dir;
     scope_file(root, "cgroup.procs", "1\n");
-    scope_file(dir, "cgroup.procs", "501\n");
-    scope_file(dir, "cgroup.events", "populated 1\n");
     scope_file(dir, "cgroup.kill", "0\n");
+    scope_sync(&t);
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
 
     HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 200, &rep), 0);
     HS_CHECK(rep.by_cgroup);
+    HS_EQ_U64(rep.found, 1); /* the child was not in the list */
     HS_EQ_U64(rep.termed, 1);
     HS_EQ_U64(rep.killed, 0); /* the list was empty before the escalation */
-    /* …and still the subtree was ended, because "the list is empty" and "the
-     * subtree is empty" are different sentences. */
-    HS_CHECK(rep.cg_killed);
+    /* …and the child still went, one process at a time. */
+    HS_EQ_U64(rep.swept, 1);
+    HS_CHECK(t.appeared);
+    HS_EQ_I64(fake_find(&t, 502)->terms, 1);
+    HS_CHECK(!rep.cg_killed); /* the blunt write was never reached */
     HS_CHECK(!rep.scope_populated);
     HS_EQ_U64(rep.survived, 0);
+    (void)snprintf(path, sizeof(path), "%s/cgroup.kill", dir);
+    f = fopen(path, "r");
+    HS_REQUIRE(f != NULL);
     {
-        FILE *f;
+        size_t got = fread(buf, 1, sizeof(buf) - 1, f);
 
-        (void)snprintf(path, sizeof(path), "%s/cgroup.kill", dir);
-        f = fopen(path, "r");
-        HS_REQUIRE(f != NULL);
-        {
-            size_t got = fread(buf, 1, sizeof(buf) - 1, f);
-
-            buf[got] = '\0';
-        }
-        (void)fclose(f);
+        buf[got] = '\0';
     }
-    HS_EQ_STR(buf, "1\n");
+    (void)fclose(f);
+    HS_EQ_STR(buf, "0\n");
     drop_scope(root);
 }
 
-/* The same machine without cgroup.kill: the escalation still runs, the child
- * forked on the way out is beyond our reach, and the report does not claim
- * otherwise. */
+/* The same machine without cgroup.kill: the child forked on the way out can
+ * still be found, because the list comes from cgroup.procs, and it is ended one
+ * signal at a time -- the missing file only costs the last resort. */
 static void test_scope_escape_without_kill(void)
 {
     char root[] = "/tmp/hs-scope-nowrite-XXXXXX";
@@ -373,21 +449,23 @@ static void test_scope_escape_without_kill(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 601, true, true);
+    put_in_scope(&t, 601, true, true);
+    t.appears_later = 602;
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
     t.scope_dir = dir;
     scope_file(root, "cgroup.procs", "1\n");
-    scope_file(dir, "cgroup.procs", "601\n");
-    scope_file(dir, "cgroup.events", "populated 0\n");
+    scope_sync(&t);
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
     HS_CHECK(!sc.have_kill);
 
-    HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep), 0);
+    HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 200, &rep), 0);
+    HS_EQ_U64(rep.swept, 1);
+    HS_EQ_I64(fake_find(&t, 602)->terms, 1);
     HS_CHECK(!rep.cg_killed);
     HS_CHECK(!rep.scope_populated);
-    HS_EQ_U64(rep.survived, 0); /* nothing we could see is running */
+    HS_EQ_U64(rep.survived, 0);
     drop_scope(root);
 }
 
@@ -403,16 +481,15 @@ static void test_scope_still_populated(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 701, true, true);
+    put_in_scope(&t, 701, true, true);
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
     t.scope_dir = dir;
     t.stay_populated = true;
     scope_file(root, "cgroup.procs", "1\n");
-    scope_file(dir, "cgroup.procs", "701\n");
-    scope_file(dir, "cgroup.events", "populated 1\n");
     scope_file(dir, "cgroup.kill", "0\n");
+    scope_sync(&t);
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
 
     HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 150, &rep), 0);
@@ -420,8 +497,8 @@ static void test_scope_still_populated(void)
     HS_CHECK(rep.scope_populated);
     HS_EQ_U64(rep.survived, 0); /* nothing from the list, and the report says
                                  * so -- scope_populated is the other half */
-    /* The budget was spent waiting, not skipped. */
-    HS_CHECK(t.waited_ms >= 100);
+    /* The budget was spent going one at a time before the write. */
+    HS_CHECK(t.waited_ms >= 150);
     drop_scope(root);
 }
 

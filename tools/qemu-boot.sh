@@ -143,20 +143,29 @@ cat >"$work/init.c" <<'EOF'
  * in the shutdown's list -- the list was taken before -- so only the cgroup
  * can end it. It says so on the kernel log while it waits, which gives the
  * runner a line number to compare against the sweep: everything it printed
- * must come before "cgroup subtree killed", and nothing after.
+ * must come before the leftover report, and nothing after.
  */
 static void escapee(int sig)
 {
     int fd;
+    char line[96];
+    long parent = (long)getppid();
 
-    (void)sig;
     if (fork() != 0)
         _exit(0);
     fd = open("/dev/kmsg", O_WRONLY);
+    if (fd >= 0) {
+        int n = snprintf(line, sizeof(line),
+                         "helmsman-escapee born: sig %d parent %ld\n", sig,
+                         parent);
+
+        if (n > 0)
+            (void)write(fd, line, (size_t)n);
+    }
     for (;;) {
         if (fd >= 0)
             (void)write(fd, "helmsman-escapee alive\n", 23);
-        usleep(100000);
+        usleep(800000); /* under printk's ratelimit: every line must land */
     }
 }
 
@@ -410,24 +419,27 @@ assert_clean_boot() {
     # leaves on SIGTERM, the other ignores it and gets SIGKILL.
     grep -q "shutdown: ended 3 leftover process(es), 1 needed SIGKILL" "$log" ||
         fail "leftovers were not ended: $(grep "shutdown: .*leftover" "$log")"
-    # The child forked on the way out was never in the list, so its end can only
-    # have come from the cgroup write. It talks until it dies: every line it
-    # printed has to sit above the sweep, and none of them may outlive it.
-    sweep=$(grep -n "cgroup subtree killed" "$log" | tail -1 | cut -d: -f1)
+    # The child forked on the way out was never in the list: it is found by
+    # re-reading the subtree and ended one at a time, by pid. It talks until it
+    # dies, so every line it printed has to sit above the report, and none of
+    # them may outlive it.
+    grep -q "shutdown: 1 swept after the list" "$log" ||
+        fail "the forked child was not swept: $(grep "shutdown: .*swept" "$log")"
+    grep -q "the subtree ended in one write" "$log" &&
+        fail "a subtree that emptied one at a time was killed in one write"
+    report=$(grep -n "shutdown: ended 3 leftover" "$log" | tail -1 | cut -d: -f1)
     last_escapee=$(grep -n "helmsman-escapee alive" "$log" | tail -1 |
                    cut -d: -f1)
     first_escapee=$(grep -n "helmsman-escapee alive" "$log" | head -1 |
                     cut -d: -f1)
-    [ -n "$sweep" ] || fail "the cgroup sweep never reported"
+    [ -n "$report" ] || fail "the leftover report never appeared"
     [ -n "$first_escapee" ] || fail "the forked child never ran"
-    [ "${last_escapee:-0}" -lt "$sweep" ] ||
+    [ "${last_escapee:-0}" -lt "$report" ] ||
         fail "a process forked on its way out outlived the sweep"
-    # cgroup2 was mounted at S5.3, so the end of the machine knows how to empty
-    # a subtree in one write as well as signal it pid by pid.
+    # cgroup2 was mounted at S5.3 and the scope joined at S5.4: the shutdown had
+    # the option of one write, and chose the per-process pass instead.
     grep -q "boot S5.4: joined /sys/fs/cgroup/helmsman.scope" "$log" ||
         fail "the boot did not join a scope: $(grep "S5.4" "$log")"
-    grep -q "cgroup subtree killed" "$log" ||
-        fail "the cgroup escalation did not run"
 }
 
 build_initramfs

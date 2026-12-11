@@ -44,11 +44,16 @@ struct hs_leftover_report {
     size_t killed;   /* SIGKILL sent after the grace period */
     size_t refused;  /* signal not allowed: EPERM, not ESRCH */
     size_t survived; /* still alive after SIGKILL and its wait */
+    /* Processes that were not in the list at all: a child forked on the way
+     * out, discovered by re-reading the subtree and ended one at a time. */
+    size_t swept;
     /* Where the list came from, and whether the end was one write instead of
      * one signal per pid. Both are facts about *how* the machine was cleared,
      * which a log line is allowed to mention and a test is allowed to check. */
     bool by_cgroup;  /* the list came from cgroup.procs, not /proc */
-    bool cg_killed;  /* cgroup.kill ended the subtree, not a list of signals */
+    /* One write to cgroup.kill was needed after the per-process pass: the
+     * subtree would not empty one at a time, so it was ended as a subtree. */
+    bool cg_killed;
     /* The kernel still reports processes in the subtree after the write. It
      * counts things the pid list never saw, so it is the only field that can
      * speak for a child forked on its way out; `survived` cannot. */
@@ -65,8 +70,12 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
 
 /*
  * SIGTERM, wait up to `grace_ms` in `wait_ms` steps, SIGKILL what is left,
- * wait up to `wait_ms` again. Sets *out and returns 0, or -EINVAL / -ENOMEM.
- * Surviving processes are reported, not an error: the caller logs and goes on.
+ * then keep re-reading the subtree for up to `wait_ms` and end whatever
+ * appeared since the list was taken -- one process at a time, the way a
+ * service is stopped. A single write to cgroup.kill is the last resort, for a
+ * subtree that will not empty one at a time. Sets *out and returns 0, or
+ * -EINVAL / -ENOMEM. Surviving processes are reported, not an error: the
+ * caller logs and goes on.
  *
  * A signal that cannot be sent is only "it is gone" when it failed with ESRCH.
  * Anything else -- EPERM, most obviously -- means the process is still there

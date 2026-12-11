@@ -182,12 +182,123 @@ static int merge_pids(pid_t **v, size_t *n, const pid_t *more, size_t m)
     return 0;
 }
 
+/*
+ * The processes that appear after the list was taken.
+ *
+ * A parent forks on its way out and leaves a child no list ever held. The
+ * blunt answer is one write to cgroup.kill, and it is the wrong first move:
+ * it ends processes nobody named, including whatever happened to be flushing
+ * data in the same subtree, and a log line about "the subtree" is not an
+ * account of what was ended. So each one is treated the way a service is --
+ * SIGTERM, a moment, then SIGKILL -- one at a time, and the write is kept for
+ * the case where they keep forking.
+ *
+ * Bounded on purpose. A process that forks faster than we can signal is a fork
+ * storm; past the cap we stop keeping score and say so, which is the caller's
+ * cue to reach for the write.
+ */
+#define HS_SWEEP_MAX 256
+#define HS_SWEEP_STEP_MS 50
+
+struct swept_pid {
+    pid_t pid;
+    bool escalated; /* SIGKILL already sent: asking again is noise */
+};
+
+struct sweep {
+    struct swept_pid seen[HS_SWEEP_MAX];
+    size_t n;
+    size_t ended; /* signalled for the first time by this pass */
+    bool capped;  /* more than HS_SWEEP_MAX: no longer keeping score */
+};
+
+static bool sweep_known(const struct sweep *sw, pid_t pid, size_t *at)
+{
+    size_t i;
+
+    for (i = 0; i < sw->n; i++) {
+        if (sw->seen[i].pid == pid) {
+            *at = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* One round: whatever the two lists say is running, treated once. `asked` is
+ * what appeared for the first time; the return value is whether this round did
+ * anything at all, which is what tells the caller it is finished. */
+static bool sweep_round(const struct hs_scope *scope,
+                        const struct hs_leftover_ops *ops, void *user,
+                        struct sweep *sw, struct hs_leftover_report *rep,
+                        size_t *asked)
+{
+    pid_t *found = NULL;
+    pid_t *scoped = NULL;
+    size_t m = 0;
+    size_t k = 0;
+    size_t i;
+    bool did = false;
+
+    /* Both lists again, for the same reason the first pass read both: a child
+     * forked by a process that was never in the scope (something /init left
+     * behind before the scope existed) is only in /proc, and a child forked by
+     * one that was is in both. A snapshot is a snapshot either way; this one
+     * is taken now. */
+    if (ops->list(&found, &m, user) < 0) {
+        m = 0;
+        found = NULL;
+    }
+    if (hs_scope_pids(scope, &scoped, &k) == 0 && k > 0) {
+        if (merge_pids(&found, &m, scoped, k) < 0) {
+            free(scoped);
+            free(found);
+            return false;
+        }
+    }
+    free(scoped);
+    if (!found)
+        return false;
+    for (i = 0; i < m; i++) {
+        size_t at = 0;
+        int src;
+
+        if (sweep_known(sw, found[i], &at)) {
+            if (sw->seen[at].escalated)
+                continue; /* asked twice already: it is not listening */
+            if (!ops->alive(found[i], user))
+                continue;
+            if (ops->send(found[i], SIGKILL, user) == 0)
+                sw->seen[at].escalated = true;
+            did = true;
+            continue;
+        }
+        if (sw->n == HS_SWEEP_MAX) {
+            sw->capped = true;
+            continue;
+        }
+        if (!ops->alive(found[i], user))
+            continue;
+        /* First sighting: the gentle signal, as for any service. */
+        src = ops->send(found[i], SIGTERM, user);
+        if (src < 0 && src != -ESRCH)
+            rep->refused++;
+        sw->seen[sw->n].pid = found[i];
+        sw->seen[sw->n].escalated = false;
+        sw->n++;
+        (*asked)++;
+        did = true;
+    }
+    free(found);
+    return did;
+}
+
 int hs_leftover_scope_end(const struct hs_scope *scope,
                           const struct hs_leftover_ops *ops, void *user,
                           unsigned grace_ms, unsigned wait_ms,
                           struct hs_leftover_report *out)
 {
-    struct hs_leftover_report rep = { 0, 0, 0, 0, 0, false, false, false };
+    struct hs_leftover_report rep = { 0, 0, 0, 0, 0, 0, false, false, false };
     pid_t *pids = NULL;
     pid_t *scoped = NULL;
     bool *gone = NULL;
@@ -266,42 +377,89 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
         }
     }
     /*
-     * The last act is the subtree, and it is not conditional on `left`.
+     * What is left is answered by the kernel where there is a kernel answer,
+     * and the list is taken again either way.
      *
-     * `left` counts the processes we listed. A parent that forks on its way
-     * out leaves a child nobody listed; by the time the grace period is over
-     * the parent is gone, `left` is zero, and a write gated on `left > 0`
-     * would skip exactly the case a cgroup exists to catch. So the write
-     * happens whenever there is a scope that can take it -- cheap on an empty
-     * subtree, and the kernel's answer afterwards is worth having either way.
+     * `left` counts the processes the first list held. A parent that forks on
+     * its way out leaves a child nobody listed; by the end of the grace period
+     * the parent is gone and `left` is zero, so a decision gated on it would
+     * skip exactly the case this pass exists for. A cgroup is the sharper
+     * instrument -- it names the subtree and says when it is empty -- so it is
+     * stepped out of first: the subtree contains this process, and "is the
+     * subtree empty" cannot be true while we are still in it. Killing ourselves
+     * before the mounts come down is the failure this file exists to prevent,
+     * so a scope we cannot leave is a scope we do not write to.
      *
-     * It is not a replacement for the signals above: it ends the subtree,
-     * which is where a process that forked between the list and the kill ends
-     * up, and it is also how the machine is declared empty. Step out first --
-     * the subtree contains this process, and killing ourselves before the
-     * mounts come down is the failure this file exists to prevent.
+     * The re-read does not need the cgroup: without one, /proc is still a list,
+     * and a newcomer is still one signal away. What the cgroup adds is the
+     * stopping condition.
      */
-    if (scope && hs_scope_leave(scope) == 0 && hs_scope_kill(scope) == 0)
-        rep.cg_killed = true;
-    if (rep.cg_killed) {
-        /* The kernel's count beats our poll: a pid we cannot see any more is
-         * not the same as a subtree the kernel has not finished emptying. */
-        wait_scope_empty(scope, ops, user, wait_ms);
-        if (hs_scope_empty(scope)) {
-            left = 0;
-        } else {
-            rep.scope_populated = true;
+    {
+        struct sweep sw;
+        unsigned waited = 0;
+        bool in_scope = scope && hs_scope_leave(scope) == 0;
+
+        (void)memset(&sw, 0, sizeof(sw));
+        /* The first list is in the sweep already: it has had its SIGTERM and,
+         * if it is still here, its SIGKILL. Seeding keeps this pass from asking
+         * a second time and counting it as new work. */
+        for (i = 0; i < n && sw.n < HS_SWEEP_MAX; i++) {
+            sw.seen[sw.n].pid = pids[i];
+            sw.seen[sw.n].escalated = !gone[i];
+            sw.n++;
+        }
+        if (n > HS_SWEEP_MAX)
+            sw.capped = true;
+        /* One at a time, and only what the lists still hold. A round that found
+         * nothing to do ends the pass when there is nothing left to wait for:
+         * the subtree empty, or -- without one -- the list empty. */
+        while (!sw.capped) {
+            size_t asked = 0;
+            bool did;
+
+            did = sweep_round(in_scope ? scope : NULL, ops, user, &sw, &rep,
+                              &asked);
+            rep.swept += asked;
+            if (ops->reap)
+                ops->reap(user);
             left = 0;
             for (i = 0; i < n; i++) {
-                if (!gone[i] && ops->alive(pids[i], user))
+                if (!gone[i] && !ops->alive(pids[i], user))
+                    gone[i] = true;
+                if (!gone[i])
                     left++;
             }
+            if (!did && (in_scope ? hs_scope_empty(scope) : left == 0))
+                break;
+            if (waited >= wait_ms)
+                break;
+            {
+                unsigned step = HS_SWEEP_STEP_MS;
+
+                if (step > wait_ms - waited)
+                    step = wait_ms - waited;
+                ops->wait_ms(step, user);
+                waited += step;
+            }
         }
-    } else if (left > 0) {
-        /* No subtree to end, so the pid list is the only answer there is.
-         * Whatever is left when the wait is over is reported, not hidden: a
-         * machine without cgroup.kill can only end what it was able to see. */
-        wait_until_gone(ops, user, pids, n, gone, &left, wait_ms, 50);
+        /* Only now, and only if they are still there: the subtree in one
+         * write. A fork storm is the one thing a per-process pass cannot
+         * outrun, and a machine that will not go down because of one is the
+         * worse failure. */
+        if (in_scope && !hs_scope_empty(scope) && hs_scope_kill(scope) == 0) {
+            rep.cg_killed = true;
+            wait_scope_empty(scope, ops, user, wait_ms);
+        }
+        if (in_scope) {
+            if (hs_scope_empty(scope)) {
+                left = 0;
+            } else {
+                /* The kernel's count beats our poll, and `survived` cannot
+                 * speak for a process the list never held -- that is what this
+                 * flag is for. */
+                rep.scope_populated = true;
+            }
+        }
     }
     rep.survived = left;
     free(gone);

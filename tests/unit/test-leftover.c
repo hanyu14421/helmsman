@@ -36,6 +36,9 @@ struct fake_proc {
     bool refuse; /* EPERM: not ours to end */
     int terms;
     int kills;
+    /* How many more waits it takes to die once the fatal signal is in: a real
+     * SIGKILL is not observed as a departure the instant it is sent. */
+    int lives_for_waits;
 };
 
 struct fake_table {
@@ -95,7 +98,7 @@ static int fake_send(pid_t pid, int sig, void *user)
         p->kills++;
         if (p->refuse)
             return -EPERM;
-        if (p->kill_kills)
+        if (p->kill_kills && p->lives_for_waits == 0)
             p->alive = false;
         return 0;
     }
@@ -113,9 +116,18 @@ static bool fake_alive(pid_t pid, void *user)
 static void fake_wait(unsigned ms, void *user)
 {
     struct fake_table *t = user;
+    size_t i;
 
     t->waited_ms += ms;
     t->waits++;
+    for (i = 0; i < t->n; i++) {
+        struct fake_proc *p = &t->procs[i];
+
+        if (!p->alive || p->lives_for_waits <= 0 || p->kills == 0)
+            continue;
+        if (--p->lives_for_waits == 0)
+            p->alive = false;
+    }
 }
 
 static void fake_reap(void *user)
@@ -210,11 +222,13 @@ static void test_grace_is_a_budget(void)
 
     (void)memset(&t, 0, sizeof(t));
     put(&t, 401, false, true);
+    fake_find(&t, 401)->lives_for_waits = 1; /* dies one wait after the kill */
     HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 250, 50, &rep), 0);
     HS_EQ_U64(rep.killed, 1);
     /* 250 of grace plus one 50 ms wait for the kill to be noticed. */
     HS_EQ_U64(t.waited_ms, 300);
     HS_EQ_U64(t.waits, 4);
+    HS_EQ_U64(rep.survived, 0);
 }
 
 /* A refused signal is not a departure. EPERM means the process is still
