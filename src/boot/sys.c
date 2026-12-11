@@ -11,6 +11,8 @@
  */
 #include "helmsman/boot.h"
 
+#include "internal.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -28,7 +30,6 @@
 #define SYSFS_MAGIC 0x62656572
 #define DEVPTS_SUPER_MAGIC 0x1cd1
 
-#define BOOT_PATH_MAX 256
 
 static int pjoin(char *out, size_t cap, const struct hs_boot *b, const char *p)
 {
@@ -338,20 +339,43 @@ static int s4_verify(struct hs_boot *b)
  * do not need the flag either -- inside a container they are already done, and
  * the prechecks below notice that without being told.
  */
-static const struct hs_stage stages[] = {
-    { "S0", "console", false, false, s0_pre, s0_exec, s0_verify },
-    { "S1", "proc", false, false, s1_pre, s1_exec, s1_verify },
-    { "S2", "sys", false, false, s2_pre, s2_exec, s2_verify },
-    { "S3", "dev", false, false, s3_pre, s3_exec, s3_verify },
-    { "S3b", "devpts", false, false, s3b_pre, s3b_exec, s3b_verify },
-    { "S3c", "shm", false, false, s3c_pre, s3c_exec, s3c_verify },
+/* Pointers, not copies: the stages from the other boot files are objects with
+ * their own storage, and a struct initializer has to be constant. The table
+ * the caller gets is copied once, out of these. */
+static const struct hs_stage *const stage_list[] = {
+    &(const struct hs_stage){ "S0", "console", false, false, s0_pre, s0_exec,
+                              s0_verify },
+    &(const struct hs_stage){ "S1", "proc", false, false, s1_pre, s1_exec,
+                              s1_verify },
+    &(const struct hs_stage){ "S2", "sys", false, false, s2_pre, s2_exec,
+                              s2_verify },
+    &(const struct hs_stage){ "S3", "dev", false, false, s3_pre, s3_exec,
+                              s3_verify },
+    &(const struct hs_stage){ "S3b", "devpts", false, false, s3b_pre, s3b_exec,
+                              s3b_verify },
+    &(const struct hs_stage){ "S3c", "shm", false, false, s3c_pre, s3c_exec,
+                              s3c_verify },
     /* S4 replaces the filesystem the progress file lives on. */
-    { "S4", "run", false, true, s4_pre, s4_exec, s4_verify },
+    &(const struct hs_stage){ "S4", "run", false, true, s4_pre, s4_exec,
+                              s4_verify },
+    /* From here on the root is the subject: read-only for the check, writable
+     * again after it, then everything fstab asks for in one pass. */
+    &hs_stage_s5, &hs_stage_s5_1, &hs_stage_s5_2, &hs_stage_s5_3,
+    &hs_stage_s5_5, &hs_stage_s6, &hs_stage_s8,
 };
 
 const struct hs_stage *hs_boot_stages(size_t *n)
 {
+    static struct hs_stage table[HS_ARRAY_LEN(stage_list)];
+    static bool filled;
+    size_t i;
+
+    if (!filled) {
+        for (i = 0; i < HS_ARRAY_LEN(stage_list); i++)
+            table[i] = *stage_list[i];
+        filled = true;
+    }
     if (n)
-        *n = sizeof(stages) / sizeof(stages[0]);
-    return stages;
+        *n = HS_ARRAY_LEN(stage_list);
+    return table;
 }

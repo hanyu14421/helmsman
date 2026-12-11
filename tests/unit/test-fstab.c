@@ -1,0 +1,249 @@
+/*
+ * fstab, without mounting anything: the parse, the escapes, the collapse of
+ * duplicate mount points, the mount order, and the translation of an option
+ * string into mount(2) flags and data.
+ *
+ * These are the decisions S5.5 gets wrong in ways nobody notices until a
+ * machine boots with /var mounted over /usr: pure functions, so they are
+ * tested here on a machine that is allowed to mount nothing at all.
+ */
+#include "helmsman/boot.h"
+
+#include "framework/hs_test.h"
+
+#include <errno.h>
+#include <string.h>
+
+#include <sys/mount.h>
+
+static void test_parse_basics(void)
+{
+    static const char text[] = "# a comment\n"
+                               "\n"
+                               "/dev/sda2 / ext4 defaults 0 1\n"
+                               "UUID=1234 /home ext4 rw,noatime 0 2\n";
+    struct hs_fstab f;
+    const struct hs_fstab_entry *e;
+
+    HS_EQ_I64(hs_fstab_parse(text, &f), 0);
+    HS_EQ_U64(f.len, 2);
+    HS_EQ_U64(f.skipped, 0);
+
+    e = hs_fstab_find(&f, "/");
+    HS_REQUIRE(e != NULL);
+    HS_EQ_STR(e->what, "/dev/sda2");
+    HS_EQ_STR(e->fstype, "ext4");
+    HS_EQ_STR(e->options, "defaults");
+    HS_EQ_I64(e->passno, 1);
+    HS_CHECK(!e->noauto && !e->nofail && !e->network);
+
+    e = hs_fstab_find(&f, "/home");
+    HS_REQUIRE(e != NULL);
+    HS_EQ_STR(e->what, "UUID=1234");
+    HS_EQ_I64(e->passno, 2);
+    hs_fstab_free(&f);
+}
+
+static void test_parse_escapes(void)
+{
+    /* \040 is how fstab spells a space, \011 a tab, \134 a backslash. */
+    static const char text[] =
+        "LABEL=my\\040disk /mnt/my\\040disk ext4 defaults 0 0\n"
+        "//srv/share /mnt/smb cifs user=me,pass=x\\134y 0 0\n";
+    struct hs_fstab f;
+    const struct hs_fstab_entry *e;
+
+    HS_EQ_I64(hs_fstab_parse(text, &f), 0);
+    HS_EQ_U64(f.len, 2);
+    e = hs_fstab_find(&f, "/mnt/my disk");
+    HS_REQUIRE(e != NULL);
+    HS_EQ_STR(e->what, "LABEL=my disk");
+    e = hs_fstab_find(&f, "/mnt/smb");
+    HS_REQUIRE(e != NULL);
+    HS_EQ_STR(e->options, "user=me,pass=x\\y");
+    hs_fstab_free(&f);
+}
+
+static void test_parse_skips(void)
+{
+    /* Too few fields, a relative mount point, and a dot component are all
+     * "not an entry". Nothing here may become a mount. */
+    static const char text[] = "tmpfs /tmp\n"
+                               "tmpfs tmp ext4 defaults 0 0\n"
+                               "tmpfs /a/./b tmpfs defaults 0 0\n"
+                               "tmpfs /a/../b tmpfs defaults 0 0\n"
+                               "/dev/sdb1 /data ext4 defaults 0 0\n";
+    struct hs_fstab f;
+
+    HS_EQ_I64(hs_fstab_parse(text, &f), 0);
+    HS_EQ_U64(f.len, 1);
+    HS_EQ_U64(f.skipped, 4);
+    HS_CHECK(hs_fstab_find(&f, "/data") != NULL);
+    hs_fstab_free(&f);
+}
+
+static void test_parse_duplicates(void)
+{
+    /* Mounting the same point twice nests one filesystem in the other. The
+     * last line wins, which is what fstab(5) does for the root. */
+    static const char text[] = "/dev/sda1 /srv ext4 ro 0 0\n"
+                               "/dev/sdb1 /srv ext4 rw 0 0\n";
+    struct hs_fstab f;
+    const struct hs_fstab_entry *e;
+
+    HS_EQ_I64(hs_fstab_parse(text, &f), 0);
+    HS_EQ_U64(f.len, 1);
+    e = hs_fstab_find(&f, "/srv");
+    HS_REQUIRE(e != NULL);
+    HS_EQ_STR(e->what, "/dev/sdb1");
+    HS_EQ_STR(e->options, "rw");
+    hs_fstab_free(&f);
+}
+
+static void test_parse_network_and_noauto(void)
+{
+    static const char text[] = "/dev/sdb1 /mnt/usb ext4 noauto,nofail 0 0\n"
+                               "srv:/export /mnt/nfs nfs4 defaults 0 0\n"
+                               "/dev/sdc1 /mnt/net ext4 _netdev 0 0\n"
+                               "/dev/sdd1 /mnt/auto ext4 "
+                               "x-systemd.automount,noauto 0 0\n";
+    struct hs_fstab f;
+    const struct hs_fstab_entry *e;
+
+    HS_EQ_I64(hs_fstab_parse(text, &f), 0);
+    HS_EQ_U64(f.len, 4);
+
+    e = hs_fstab_find(&f, "/mnt/usb");
+    HS_REQUIRE(e != NULL);
+    HS_CHECK(e->noauto && e->nofail && !e->network);
+
+    /* nfs4 is named a network filesystem by its type alone. */
+    e = hs_fstab_find(&f, "/mnt/nfs");
+    HS_REQUIRE(e != NULL);
+    HS_CHECK(e->network && !e->noauto);
+
+    e = hs_fstab_find(&f, "/mnt/net");
+    HS_REQUIRE(e != NULL);
+    HS_CHECK(e->network);
+
+    e = hs_fstab_find(&f, "/mnt/auto");
+    HS_REQUIRE(e != NULL);
+    HS_CHECK(e->noauto && !e->nofail);
+    hs_fstab_free(&f);
+}
+
+static void test_order_by_depth(void)
+{
+    /* Parents before children, siblings by name, whatever the file order. */
+    static const char text[] = "/dev/sdz1 /a/b/c ext4 defaults 0 0\n"
+                               "/dev/sdz2 /a/b ext4 defaults 0 0\n"
+                               "/dev/sdz3 / ext4 defaults 0 1\n"
+                               "/dev/sdz4 /a ext4 defaults 0 0\n"
+                               "/dev/sdz5 /var ext4 defaults 0 0\n";
+    static const char *const want[] = { "/", "/a", "/var", "/a/b", "/a/b/c" };
+    struct hs_fstab f;
+    size_t i;
+
+    HS_EQ_I64(hs_fstab_parse(text, &f), 0);
+    hs_fstab_order(&f);
+    HS_EQ_U64(f.len, HS_ARRAY_LEN(want));
+    for (i = 0; i < HS_ARRAY_LEN(want); i++)
+        HS_EQ_STR(f.items[i].where, want[i]);
+    hs_fstab_free(&f);
+}
+
+static void test_flags_and_data(void)
+{
+    char data[HS_FSTAB_OPTS_MAX];
+    unsigned long flags;
+
+    flags = hs_fstab_mount_flags("ro,nosuid,nodev,noexec", data, sizeof(data));
+    HS_CHECK((flags & MS_RDONLY) != 0);
+    HS_CHECK((flags & MS_NOSUID) != 0);
+    HS_CHECK((flags & MS_NODEV) != 0);
+    HS_CHECK((flags & MS_NOEXEC) != 0);
+    HS_EQ_STR(data, "");
+
+    flags = hs_fstab_mount_flags("rw,noauto,nofail,defaults", data,
+                                 sizeof(data));
+    HS_CHECK((flags & MS_RDONLY) == 0);
+    HS_EQ_STR(data, "");
+
+    /* What mount(2) does not know as a flag has to reach the filesystem as
+     * data, and what belongs to fstab or to us must not. */
+    flags = hs_fstab_mount_flags("rw,errors=remount-ro,_netdev,"
+                                 "x-systemd.device-timeout=10,"
+                                 "comment=scratch,suid,dev", data,
+                                 sizeof(data));
+    HS_EQ_STR(data, "errors=remount-ro");
+    HS_CHECK((flags & MS_RDONLY) == 0);
+
+    /* The whole flag vocabulary, so a typo in the table shows up as data
+     * leaking to the filesystem or as a flag that never gets set. */
+    flags = hs_fstab_mount_flags("sync,dirsync,noatime,nodiratime,relatime,"
+                                 "strictatime,lazytime,mand,nomand,silent,"
+                                 "suid,dev,exec,user,owner,group,nouser,"
+                                 "auto,comment=hi,remount", data,
+                                 sizeof(data));
+    HS_CHECK((flags & MS_SYNCHRONOUS) != 0);
+    HS_CHECK((flags & MS_DIRSYNC) != 0);
+    HS_CHECK((flags & MS_NOATIME) != 0);
+    HS_CHECK((flags & MS_NODIRATIME) != 0);
+    HS_CHECK((flags & MS_RELATIME) != 0);
+    HS_CHECK((flags & MS_STRICTATIME) != 0);
+    HS_CHECK((flags & MS_MANDLOCK) != 0);
+    HS_CHECK((flags & MS_SILENT) != 0);
+    HS_CHECK((flags & MS_REMOUNT) != 0);
+    /* Every one of those is consumed: none of it may reach the filesystem as
+     * data (an unknown ext4 option is a failed mount). */
+    HS_EQ_STR(data, "");
+
+    flags = hs_fstab_mount_flags("rbind", data, sizeof(data));
+    HS_CHECK((flags & MS_BIND) != 0);
+    HS_CHECK((flags & MS_REC) != 0);
+
+    flags = hs_fstab_mount_flags("bind", data, sizeof(data));
+    HS_CHECK((flags & MS_BIND) != 0);
+}
+
+static void test_find_missing(void)
+{
+    static const char text[] = "/dev/sda2 / ext4 defaults 0 1\n";
+    struct hs_fstab f;
+
+    HS_EQ_I64(hs_fstab_parse(text, &f), 0);
+    HS_CHECK(hs_fstab_find(&f, "/nope") == NULL);
+    HS_CHECK(hs_fstab_find(NULL, "/") == NULL);
+    hs_fstab_free(&f);
+    /* Freeing twice, and freeing a zeroed struct, are both fine. */
+    hs_fstab_free(&f);
+}
+
+static void test_bad_arguments(void)
+{
+    struct hs_fstab f;
+    char data[8];
+
+    HS_EQ_I64(hs_fstab_parse(NULL, &f), -EINVAL);
+    /* A data buffer too small drops the option instead of truncating it into
+     * something the filesystem would misread. */
+    (void)hs_fstab_mount_flags("errors=remount-ro", data, sizeof(data));
+    HS_EQ_STR(data, "");
+}
+
+int main(int argc, char **argv)
+{
+    static const struct hs_test_case cases[] = {
+        { "parse-basics", test_parse_basics },
+        { "parse-escapes", test_parse_escapes },
+        { "parse-skips", test_parse_skips },
+        { "parse-duplicates", test_parse_duplicates },
+        { "parse-options", test_parse_network_and_noauto },
+        { "order-by-depth", test_order_by_depth },
+        { "flags-and-data", test_flags_and_data },
+        { "find-missing", test_find_missing },
+        { "bad-arguments", test_bad_arguments },
+    };
+
+    return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
+}

@@ -108,6 +108,63 @@ struct hs_boot {
  * mounts that are already done. Deferred stages are retried once at the end. */
 int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n);
 
+/* ---- /etc/fstab ---------------------------------------------------------
+ *
+ * S5.5 mounts what fstab asks for, so fstab has to be read, decoded and
+ * ordered before anything is mounted. Those three steps are pure: they take
+ * text and give back a plan, which is why they can be tested on a machine that
+ * will not let anyone mount anything.
+ */
+
+/* The longest path a stage builds: /run/helmsman/... with room to spare. */
+#define BOOT_PATH_MAX 256
+
+#define HS_FSTAB_WHAT_MAX 256
+#define HS_FSTAB_WHERE_MAX 256
+#define HS_FSTAB_TYPE_MAX 64
+#define HS_FSTAB_OPTS_MAX 512
+#define HS_FSTAB_MAX_ENTRIES 64
+
+struct hs_fstab_entry {
+    char what[HS_FSTAB_WHAT_MAX];   /* device, LABEL=..., //host/share */
+    char where[HS_FSTAB_WHERE_MAX]; /* mount point, decoded, absolute */
+    char fstype[HS_FSTAB_TYPE_MAX];
+    char options[HS_FSTAB_OPTS_MAX];
+    bool noauto;  /* in the file, not mounted at boot */
+    bool nofail;  /* a failure here must not stop the boot */
+    bool network; /* _netdev, or a filesystem that needs the network first */
+    int passno;   /* fsck order; 0 means "do not check" */
+};
+
+struct hs_fstab {
+    struct hs_fstab_entry *items;
+    size_t len;
+    size_t cap;
+    size_t skipped; /* lines that were not entries, for the log */
+};
+
+/* Parses fstab text. Comments, blank lines and malformed lines are skipped
+ * (counted), escapes are decoded (\040 space, \011 tab, \012 newline,
+ * \134 backslash), and duplicate mount points are collapsed: the last one
+ * wins, as it does for the root entry. Never fails on bad input. */
+int hs_fstab_parse(const char *text, struct hs_fstab *out);
+void hs_fstab_free(struct hs_fstab *f);
+
+/* Orders the entries the way they have to be mounted: by mount point depth,
+ * parents before children, then by path so the order is deterministic. */
+void hs_fstab_order(struct hs_fstab *f);
+
+/* The entry for `where`, or NULL. */
+const struct hs_fstab_entry *hs_fstab_find(const struct hs_fstab *f,
+                                           const char *where);
+
+/* mount(2) flags / data implied by an option string. Flags cover ro, rw, the
+ * no* set and the atime family; everything not interpreted as a flag is left
+ * in `data` (NUL-terminated, empty when nothing is left). `data` must hold
+ * HS_FSTAB_OPTS_MAX bytes. */
+unsigned long hs_fstab_mount_flags(const char *options, char *data,
+                                   size_t cap);
+
 /* The real stage table (S0..S9), for --early-boot and PID 1 boot. */
 const struct hs_stage *hs_boot_stages(size_t *n);
 

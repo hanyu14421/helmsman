@@ -18,6 +18,8 @@ unit_tests = {
   'virt': {'src': files('test-virt.c')},
   'stage': {'src': files('test-stage.c')},
   'sys': {'src': files('test-sys.c')},
+  'fstab': {'src': files('test-fstab.c')},
+  'bootutil': {'src': files('test-bootutil.c')},
   'file': {'src': files('test-file.c')},
   'supervise': {'src': files('test-supervise.c')},
   'graph': {'src': files('test-graph.c'), 'fault': true},

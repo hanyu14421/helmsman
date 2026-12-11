@@ -500,7 +500,25 @@ static const boot_stage_t stages[] = {
 - **PID 1 检查在一切之先**：`main.c` 里 PID 1 判定已提到容器检测与 `--early-boot` 之前。非 PID 1 且没给 `--allow-non-pid1` 的进程现在在任何 `mount(2)` 之前就退出，`helmsman --early-boot` 不再"先挂载再拒绝"。
 - **`--early-boot` 的挂载边界**：即使有 `--allow-non-pid1`，只要不是 PID 1、不在容器里、mount namespace 与 PID 1 相同、又没有给 `--root=`，就直接拒绝——普通进程在宿主上跑阶段机会把 `/proc`、`/dev`、`/run` 挂到它运行的那台机器上。判定集中在 `hs_virt_may_mount_root()`（纯函数，真值表有单测），命名空间比较用 `/proc/self/ns/mnt` 与 `/proc/1/ns/mnt` 的 inode。
 - `main.c`：`--early-boot` 走一遍阶段机再继续；`--root=PATH` 把整棵树挪到临时目录，是测试入口。**阶段失败不退出**：记录、打一行、继续启动服务——没有 `/proc` 的系统是坏的，但一个什么都不启动的系统更坏。
-- 尚未做：S5 之后的阶段（root 重挂载、fsck、fstab、machine-id、hostname）、recovery 入口、console 菜单。
+- 尚未做：S7 seed、S9 services 的显式阶段（交棒仍在 `main.c` 里，见 §11.1.2）、recovery 入口、console 菜单。
+
+### 11.1.2 落地结论（M4 第二刀：S5–S8）
+
+- 文件按"这件事是什么"切：`mounts.c`（root ro / root rw / cgroup2）、`fsck.c`（S5.1）、`fstab.c`（解析 + 排序 + S5.5）、`ids.c`（machine-id、hostname）、`internal.c`（`hs_boot_path`、`mkdir -p`、带期限的子进程）。`sys.c` 只留下 S0–S4 和整张表。
+- **机器级操作在 `--root=` 下一律让路**：remount `/`、fsck、cgroup2 是对机器的动作，`--root=tree` 时 pre 直接返回 SKIP。所以测试树里的启动不会去动宿主机的 `/`，也不会把 cgroup2 挂到别人的树上。
+- **fstab 解析是纯函数**：`hs_fstab_parse` / `hs_fstab_order` / `hs_fstab_mount_flags` 只吃文本、只吐计划，所以在一台不允许挂载的机器上也能把"排序、重复、转义、noauto、nofail、_netdev"全部测掉。
+- **重复挂载点折叠为最后一条**（与 fstab(5) 对 `/` 的规则一致）：同一挂载点挂两次是把一个文件系统套进另一个里面，比"配置写重了"严重得多。
+- **排序按挂载点深度，其次按路径**：父在前、子在后，`/a` 先于 `/a/b`，同级按字典序，保证计划可复现（日志对比才有意义）。
+- **`noauto` 只在文件里待着**：连挂载点目录都不建，因为"建了但没挂"会让后面的服务以为目录可用。
+- **`nofail` 之外一条失败就是阶段的失败**：一台少了 `/var` 还在跑的系统，比一台停下来告诉你为什么的系统更糟。`nofail` 记 WARN 继续。
+- **网络文件系统（`_netdev` 或 nfs/cifs/9p/ceph/…）早期不挂**：那时没有网络，`mount(2)` 会卡住或失败。现在只记一条 notice，等有了网络阶段再挂（`faro` 是延后到 `start_fstab_network_mounts`，helmsman 还没有网络阶段）。
+- **swap 条目不动**：`swapon` 是另一件事（关机侧也要成对处理），S5.5 只记一条 notice。
+- **`/` 条目归 S5**，S5.5 跳过；`is_mount_point()` 用"设备号与父目录不同"判断（findmnt 的规则），已挂载的跳过——重挂一层比不挂更坏。
+- **fsck 的三个前提都来自文件**：`passno≠0`、`what` 是绝对路径、`stat` 出来是块设备、`fsck.<type>` 在 `/sbin`、`/usr/sbin`、`/bin`、`/usr/bin` 之一可执行。`UUID=`/`LABEL=` 需要解析器，早期启动不做，记 notice 跳过。退出码 0/1 接受，2（"修好了但该重启"）不接受——那会带着一个仍是坏的 root 继续启动。期限 10 分钟，超时 SIGKILL 并 FATAL。
+- **先问 fstab，再问是不是机器根**：`--root=` 的树不该为了"检查根"打一条与自己无关的 notice；顺序反过来日志更干净，行为不变。
+- **machine-id 双写**：`/etc/machine-id` 有效（32 位小写十六进制）就跳过；否则生成一个写 `/run/machine-id`（0444，本次启动的权威），再尝试写 `/etc/machine-id`——写不进去只警告。已经存在 `/run/machine-id` 也算有 id，所以崩溃后重跑不会换 id。
+- **hostname 只按文件设**：没有 `/etc/hostname`、文件为空、名字超过 64 字节都不动内核的默认值。`sethostname` 在 glibc 里藏在 `_DEFAULT_SOURCE` 后面，本项目不放开特性级别（§3.2），因此原型在 `ids.c` 里自己声明一行。
+- **`sethostname`/`s5_verify` 这类只能读的函数才是可测的一半**：`verify` 只读 `statfs`/文件，任何机器上都能跑；`exec` 会真挂载/真改状态，在无权限的 CI 里只验证"返回 0 就一定 verify 通过"这条规则。
 
 ### 11.2 阶段
 
@@ -513,15 +531,17 @@ static const boot_stage_t stages[] = {
 | S3b devpts | `/dev/pts/ptmx` 不存在 | `mount devpts mode=0620,gid=5` | `ptmx` 存在 |
 | S3c shm | `/dev/shm` 不是 tmpfs | `mount tmpfs mode=1777` | `stat` 为目录 |
 | S4 run | `/run` 不是 tmpfs，或是 tmpfs 但缺目录 | 只在非 tmpfs 时 `mount tmpfs mode=0755`；补建 `/run/lock`(01777) 与 `/run/helmsman` | 两目录存在；进度文件跨挂载保留 |
-| S5 root-ro | root 非只读 | remount ro | `statvfs` 报只读 |
-| S5.1 fsck | root 是块设备且 fstab passno≠0 且 `fsck.<type>` 存在 | fork+exec fsck | 退出码 0 或 1 |
-| S5.2 root-rw | root 非可写 | remount rw | `statvfs` 报可写 |
-| S5.3 cgroup | `/sys/fs/cgroup` 未挂 | `mount cgroup2` | `cgroup.controllers` 可读 |
-| S5.5 fstab | `/etc/fstab` 可读 | 按挂载点深度排序后逐条 mount | 每条 `statvfs` 类型匹配 |
-| S6 machine-id | `/etc/machine-id` 不可读 | 读取；没有则生成 32 位十六进制写 `/run/machine-id` | 长度与字符集 |
+| S5 root-ro | root 非只读（`--root=` 则 SKIP） | remount ro | `statfs` 报只读 |
+| S5.1 fsck | fstab 的 `/` 条目 passno≠0 且 `what` 是块设备且 `fsck.<type>` 存在（`--root=` 则 SKIP） | fork+exec `fsck.<type> -a DEV`，10 分钟期限 | 退出码 0 或 1 |
+| S5.2 root-rw | root 是只读 | remount rw（保留其余标志） | `statfs` 报可写 |
+| S5.3 cgroup | `/sys/fs/cgroup` 不是 cgroup2（容器里 SKIP） | `mount cgroup2 nsdelegate` | `cgroup.controllers` 可读且 `f_type` 是 cgroup2 |
+| S5.5 fstab | 有既非 `/` 也非 `noauto`/`swap` 的条目（容器里 SKIP） | 按挂载点深度排序后逐条 `mount(2)`：`noauto` 不碰、`_netdev`/网络类型延后、`nofail` 记 WARN、其余失败即阶段失败 | 见 §11.1.2（`is_mount_point` + 逐条结果） |
+| S6 machine-id | `/etc/machine-id` 与 `/run/machine-id` 都不是有效 id | 生成 32 位小写十六进制写 `/run/machine-id`(0444)，再试 `/etc/machine-id` | 长度与字符集 |
 | S7 seed | — | 从 `/dev/urandom` 取 32 字节写 `/run/helmsman/random-seed`(0600) | 写入字节数 |
-| S8 hostname | — | 有 `/etc/hostname` 才 `sethostname` | 读回比较 |
-| S9 services | 单元目录可读 | 交棒 manager，启动 `boot` | manager 报完成/失败 |
+| S8 hostname | `/etc/hostname` 有非空且 ≤64 字节的名字 | `sethostname` | `gethostname` 读回比较 |
+| S9 services | — | 不设阶段：`main.c` 在 `hs_boot_run()` 之后才读单元目录，顺序天然成立 | manager 报完成/失败 |
+
+S7 seed（随机种子落盘）尚未实现：它不影响这一批阶段，且需要与 shutdown 的"写回种子"成对设计。
 
 `/dev/shm` 与 `/sys/fs/cgroup` 是相对最小 init 的两处增补：没有前者 `shm_open` 全废，没有后者 cgroup 归位没有落点。
 
@@ -799,7 +819,7 @@ CI 里出现的选项就是全部选项，不多不少：
 |---|---|---|
 | `core/` | `loop.c` | ~760（拆为 `loop.c` + `loop-timer.c` 后各 <400） |
 | | `compat.h` / `dynarray.h` / `string.c` / `llist.h` | 各 <200 |
-| `boot/` | `stage.c` / `stages.c` / `sys.c` / `exec.c` / `fstab.c` | 790 合计 |
+| `boot/` | `stage.c` / `sys.c` / `virt.c` / `mounts.c` / `fsck.c` / `fstab.c` / `ids.c` / `internal.c` | 2265 合计 |
 | `mount/` | `fstab.c` / `name.c` / `option.c` / `unit.c` / `probe.c` | 1170 合计 |
 | `unit/` | `ini.c` / `fields.c` / `load.c` / `validate.c` | 合计 <1600 |
 | `service/` | `record.c` / `state.c` / `proc.c` / `restart.c` | 合计 <1800 |

@@ -32,6 +32,9 @@ test_sources = files(
   'unit/test-virt.c',
   'unit/test-stage.c',
   'unit/test-sys.c',
+  'unit/test-fstab.c',
+  'unit/test-bootutil.c',
+  'integration/fstab.sh',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
   'fuzz/fuzz-ini.c',
@@ -118,6 +121,12 @@ test('boot',
 
 test('early-boot',
   find_program('integration/early-boot.sh'),
+  args: [helmsman.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+test('fstab',
+  find_program('integration/fstab.sh'),
   args: [helmsman.full_path()],
   timeout: 60,
   suite: 'integration')

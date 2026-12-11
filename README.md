@@ -40,7 +40,7 @@ src/log/            logging, console
 src/unit/           unit files: INI reader, field table, loader, diagnostics, graph
 src/service/        state machine, process spawning, supervisor, dependencies
 src/control/        control protocol and its Unix socket server
-src/boot/           early boot: container detection, stage machine, mounts
+src/boot/           early boot: container detection, stage machine, the root and fstab
 src/util/           small wrappers (strings, strerror, the bounded ring behind catlog)
 src/main/           entry point, PID 1 bootstrap
 tools/              helmsman-check, build-time line-limit checker
@@ -61,8 +61,9 @@ Any source file over 700 lines fails the build.
 
 Send `SIGTERM` to exit cleanly.
 
-Run the early-boot stages (S0..S4: console, /proc, /sys, /dev, /dev/pts,
-/dev/shm, /run) without being PID 1:
+Run the early-boot stages (S0..S8: console, /proc, /sys, /dev, /dev/pts,
+/dev/shm, /run, root read-only for the fsck and writable again, cgroup2,
+/etc/fstab, machine-id, hostname) without being PID 1:
 
 ```sh
 ./build/src/helmsman --allow-non-pid1 --early-boot --root=/tmp/tree --once

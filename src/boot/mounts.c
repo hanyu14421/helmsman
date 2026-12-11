@@ -1,0 +1,233 @@
+/*
+ * The root filesystem across early boot: read-only while it is being checked
+ * (S5), writable again afterwards (S5.2), and cgroup2 on the way (S5.3).
+ *
+ * All three are machine-level operations: with --root= pointed at a tree they
+ * are skipped, because a tree is not a machine and remounting somebody's
+ * parent directory is not what a test wants.
+ */
+#include "helmsman/boot.h"
+#include "helmsman/file.h"
+#include "helmsman/log.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+
+#include "internal.h"
+
+/* statfs reports the mount flags in the same bit positions as the MS_*
+ * flags, which is why the mask can be spelled with MS_* and compared with
+ * MS_RDONLY. The POSIX ST_* names for most of these do not exist under
+ * -D_POSIX_C_SOURCE, and the two that do (ST_WRITE, ST_APPEND) do not mean
+ * what an MS_* of the same value means, so the mask is explicit. */
+#define CARRY_FLAGS                                                          \
+    (MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_SYNCHRONOUS |         \
+     MS_MANDLOCK | MS_NOATIME | MS_NODIRATIME | MS_RELATIME)
+
+static unsigned long carry_flags(unsigned long f_flag)
+{
+    return f_flag & CARRY_FLAGS;
+}
+
+static bool machine_root(const struct hs_boot *b)
+{
+    return !b->root || b->root[0] == '\0' || strcmp(b->root, "/") == 0;
+}
+
+static int root_flags(const char *path, unsigned long *out, bool *read_only)
+{
+    struct statfs fs;
+
+    if (statfs(path, &fs) != 0)
+        return -errno;
+    *out = carry_flags((unsigned long)fs.f_flags);
+    *read_only = (fs.f_flags & (long)MS_RDONLY) != 0;
+    return 0;
+}
+
+/* ---- S5: root read-only -------------------------------------------------- */
+
+static int s5_pre(struct hs_boot *b)
+{
+    unsigned long flags = 0;
+    bool ro = false;
+    int rc;
+
+    if (!machine_root(b)) {
+        hs_log(HS_LOG_INFO, "boot S5: --root=%s, the root stays as it is",
+               b->root);
+        return 1;
+    }
+    rc = root_flags("/", &flags, &ro);
+    if (rc < 0)
+        return rc;
+    return ro ? 1 : 0;
+}
+
+/* One remount of "/", with the flags it already has plus or minus MS_RDONLY.
+ * Every other carried flag stays, so nosuid/nodev on / are not silently
+ * dropped by a remount that was only meant to flip one bit. */
+static int remount_root(bool read_only)
+{
+    unsigned long flags = 0;
+    bool ro = false;
+
+    if (root_flags("/", &flags, &ro) < 0)
+        return -errno;
+    if (read_only)
+        flags |= MS_RDONLY;
+    else
+        flags &= ~MS_RDONLY;
+    if (mount(NULL, "/", NULL, MS_REMOUNT | flags, NULL) != 0)
+        return -errno;
+    hs_log(HS_LOG_INFO, "boot: root is %s", read_only ? "read-only"
+                                                      : "writable");
+    return 0;
+}
+
+static int s5_exec(struct hs_boot *b)
+{
+    (void)b;
+    return remount_root(true);
+}
+
+static int s5_verify(struct hs_boot *b)
+{
+    unsigned long flags = 0;
+    bool ro = false;
+
+    (void)b;
+    if (root_flags("/", &flags, &ro) < 0)
+        return -errno;
+    if (!ro) {
+        /* The remount returned 0 and the flag is not there: a different bug
+         * than the remount failing, so give it its own error. */
+        hs_log(HS_LOG_ERR, "boot S5: the remount reported success but / is "
+                           "still writable");
+        return -EROFS;
+    }
+    return 0;
+}
+
+const struct hs_stage hs_stage_s5 = { "S5", "root-ro", true, false, s5_pre,
+                                      s5_exec, s5_verify };
+
+/* ---- S5.2: root writable again ------------------------------------------- */
+
+static int s52_pre(struct hs_boot *b)
+{
+    unsigned long flags = 0;
+    bool ro = false;
+    int rc;
+
+    if (!machine_root(b))
+        return 1;
+    rc = root_flags("/", &flags, &ro);
+    if (rc < 0)
+        return rc;
+    return ro ? 0 : 1;
+}
+
+static int s52_exec(struct hs_boot *b)
+{
+    (void)b;
+    return remount_root(false);
+}
+
+static int s52_verify(struct hs_boot *b)
+{
+    unsigned long flags = 0;
+    bool ro = false;
+
+    (void)b;
+    if (root_flags("/", &flags, &ro) < 0)
+        return -errno;
+    if (ro) {
+        hs_log(HS_LOG_ERR, "boot S5.2: / is still read-only");
+        return -EROFS;
+    }
+    return 0;
+}
+
+const struct hs_stage hs_stage_s5_2 = { "S5.2", "root-rw", true, false,
+                                        s52_pre, s52_exec, s52_verify };
+
+/* ---- S5.3: cgroup2 ------------------------------------------------------- */
+
+#define CGROUP2_SUPER_MAGIC 0x63677270UL
+#define CGROUPS_DIR "/sys/fs/cgroup"
+
+static int cgroup2_here(void)
+{
+    struct statfs fs;
+
+    if (statfs(CGROUPS_DIR, &fs) != 0)
+        return -1;
+    return (unsigned long)fs.f_type == CGROUP2_SUPER_MAGIC;
+}
+
+static int s53_pre(struct hs_boot *b)
+{
+    if (!machine_root(b))
+        return 1;
+    /* Inside a container the runtime owns the hierarchy; mounting another one
+     * is at best useless and at worst hides the controllers we were given. */
+    if (b->in_container) {
+        hs_log(HS_LOG_INFO, "boot S5.3: cgroups belong to the container "
+                            "runtime");
+        return 1;
+    }
+    if (cgroup2_here() == 1)
+        return 1;
+    return 0;
+}
+
+static int s53_exec(struct hs_boot *b)
+{
+    char path[BOOT_PATH_MAX];
+
+    (void)b;
+    if (hs_boot_path(b, path, sizeof(path), CGROUPS_DIR) != 0)
+        return -ENAMETOOLONG;
+    (void)mkdir("/sys/fs", 0755);
+    (void)mkdir(path, 0755);
+    /* nsdelegate is what systemd asks for, so a delegated subtree keeps its
+     * own controllers. Kernels before 4.15 do not know the option and answer
+     * EINVAL; a cgroup2 without delegation is still far better than no cgroup
+     * at all, so that one errno falls back to a plain mount. */
+    if (mount("cgroup2", path, "cgroup2", 0, "nsdelegate") != 0) {
+        if (errno != EINVAL || mount("cgroup2", path, "cgroup2", 0, NULL) != 0)
+            return -errno;
+    }
+    hs_log(HS_LOG_INFO, "boot S5.3: cgroup2 mounted on %s", path);
+    return 0;
+}
+
+static int s53_verify(struct hs_boot *b)
+{
+    char path[BOOT_PATH_MAX];
+    char *text;
+    size_t len = 0;
+
+    if (hs_boot_path(b, path, sizeof(path), CGROUPS_DIR
+                                                 "/cgroup.controllers") != 0)
+        return -ENAMETOOLONG;
+    text = hs_file_read(path, 4096, &len);
+    if (!text)
+        return -errno;
+    free(text);
+    if (cgroup2_here() != 1) {
+        hs_log(HS_LOG_ERR, "boot S5.3: %s is not cgroup2", CGROUPS_DIR);
+        return -EINVAL;
+    }
+    return 0;
+}
+
+const struct hs_stage hs_stage_s5_3 = { "S5.3", "cgroup", true, false, s53_pre,
+                                        s53_exec, s53_verify };
