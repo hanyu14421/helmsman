@@ -124,7 +124,9 @@ mgr=$!
 wait_for "$log" "started" 5 || fail "service did not start"
 kill -TERM "$mgr"
 i=0
-while kill -0 "$mgr" 2>/dev/null && [ "$i" -lt 60 ]; do
+# 10 s of patience: on a loaded machine a 5 s stop timeout plus scheduling
+# delay can outlast a 3 s poll, and this is not what the test is measuring.
+while kill -0 "$mgr" 2>/dev/null && [ "$i" -lt 200 ]; do
     sleep 0.05
     i=$((i + 1))
 done
@@ -148,7 +150,7 @@ mgr=$!
 wait_for "$log" "started" 5 || fail "helper did not start"
 kill -TERM "$mgr"
 i=0
-while kill -0 "$mgr" 2>/dev/null && [ "$i" -lt 100 ]; do
+while kill -0 "$mgr" 2>/dev/null && [ "$i" -lt 200 ]; do
     sleep 0.05
     i=$((i + 1))
 done

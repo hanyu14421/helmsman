@@ -12,6 +12,7 @@
 #include "helmsman/install.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
+#include "helmsman/shutdown.h"
 #include "helmsman/strerror.h"
 #include "helmsman/supervise.h"
 #include "helmsman/boot.h"
@@ -321,6 +322,55 @@ static int run_units(struct runtime *rt, bool once, bool serve_control)
     return worst;
 }
 
+/*
+ * The last thing a bare-metal PID 1 does before its event loop ends: save the
+ * seed, flush, let go of every mount, and put / back to read-only. In a
+ * container or a development run this is all skipped -- unmounting the host's
+ * tree is not "shutting down", it is damaging the machine we are a guest on.
+ *
+ * Failures are warnings, one line each. A machine that cannot unmount /var
+ * still has to stop; refusing to exit because a mount is busy would be the
+ * same bug the mount was warning about, only louder.
+ */
+/* sync(2) is XSI, not POSIX, so it is not declared under the feature level
+ * this project builds with. The symbol is in libc on every target we build
+ * for, and it is the only call that means "everything, now". */
+extern void sync(void);
+
+static void late_shutdown(void)
+{
+    struct hs_shutdown_report rep = { 0, 0, 0 };
+    int rc;
+
+    hs_log(HS_LOG_NOTICE, "shutdown: stopping the machine");
+    rc = hs_boot_seed_save("");
+    if (rc < 0)
+        hs_log(HS_LOG_WARN, "shutdown: no seed saved (%s); the next boot "
+                            "starts from less entropy", strerror(-rc));
+    else
+        hs_log(HS_LOG_INFO, "shutdown: seed saved for the next boot");
+
+    /* Everything the services wrote should reach the disk before the mounts
+     * that carry it start going away. */
+    sync();
+
+    rc = hs_shutdown_unmount_all(&rep);
+    hs_log(rc == 0 ? HS_LOG_INFO : HS_LOG_WARN,
+           "shutdown: %zu mounted left, %zu unmounted, %zu detached late",
+           rep.failed, rep.unmounted, rep.retried);
+
+    if (rc == 0) {
+        sync();
+        rc = hs_shutdown_root_read_only();
+        if (rc < 0)
+            hs_log(HS_LOG_WARN, "shutdown: / stays writable (%s)",
+                   strerror(-rc));
+        else
+            hs_log(HS_LOG_INFO, "shutdown: / is read-only again");
+    }
+    sync();
+}
+
 int main(int argc, char **argv)
 {
     struct options opts = {
@@ -329,6 +379,7 @@ int main(int argc, char **argv)
     };
     struct runtime rt;
     char buf[64];
+    bool bare_metal = false;
     int rc;
 
     rc = parse_args(argc, argv, &opts);
@@ -358,6 +409,7 @@ int main(int argc, char **argv)
         struct hs_virt_info virt;
 
         hs_virt_detect(&probe, &virt);
+        bare_metal = hs_virt_is_bare_metal_manager(&virt);
         hs_log(HS_LOG_INFO, "environment: %s%s%s", hs_virt_name(virt.kind),
                virt.in_chroot ? ", in a chroot" : "",
                virt.in_initrd ? ", in an initrd" : "");
@@ -496,6 +548,9 @@ int main(int argc, char **argv)
             }
         }
     }
+    if (bare_metal)
+        late_shutdown();
+
     hs_control_close(rt.ctl);
     if (rt.sup)
         hs_supervisor_free(rt.sup);

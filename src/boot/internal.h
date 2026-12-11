@@ -35,7 +35,12 @@ extern const struct hs_stage hs_stage_s5_2;
 extern const struct hs_stage hs_stage_s5_3;
 extern const struct hs_stage hs_stage_s5_5;
 extern const struct hs_stage hs_stage_s6;
+extern const struct hs_stage hs_stage_s7;
 extern const struct hs_stage hs_stage_s8;
+
+/* The mount flags of `path` as the kernel reports them, plus whether MS_RDONLY
+ * is among them. Defined in mounts.c; shutdown needs it to put / back. */
+int hs_boot_root_flags(const char *path, unsigned long *out, bool *read_only);
 
 /* S5.5, exposed so the mount loop can be tested where mount(2) is allowed. */
 int hs_boot_fstab_mount(struct hs_boot *b, size_t *mounted, size_t *failed);

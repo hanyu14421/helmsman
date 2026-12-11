@@ -70,7 +70,7 @@ static void test_table_shape(void)
      * after /dev because devtmpfs may replace it. */
     static const char *const ids[] = { "S0",  "S1", "S2",   "S3", "S3b",
                                        "S3c", "S4", "S5",   "S5.1", "S5.2",
-                                       "S5.3", "S5.5", "S6", "S8" };
+                                       "S5.3", "S5.5", "S6", "S7", "S8" };
     size_t i;
 
     /* The machine-level block is exactly S5 through S5.5: those, and only
@@ -79,10 +79,10 @@ static void test_table_shape(void)
      * container still has those. */
     static const bool machine[] = { false, false, false, false, false,
                                     false, false, true,  true,  true,
-                                    true,  true,  false, false };
+                                    true,  true,  false, false, false };
     static const bool run_fs[] = { false, false, false, false, false,
                                    false, true,  false, false, false,
-                                   false, false, false, false };
+                                   false, false, false, false, false };
 
     fresh();
     HS_EQ_U64(nstages, sizeof(ids) / sizeof(ids[0]));

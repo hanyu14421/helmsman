@@ -266,7 +266,8 @@ boot() {
 assert_clean_boot() {
     for stage in "S0 console" "S1 proc" "S2 sys" "S3 dev" "S3b devpts" \
         "S3c shm" "S4 run" "S5 root-ro" "S5.1 fsck" "S5.2 root-rw" \
-        "S5.3 cgroup" "S5.5 fstab" "S6 machine-id" "S8 hostname"; do
+        "S5.3 cgroup" "S5.5 fstab" "S6 machine-id" "S7 random-seed" \
+        "S8 hostname"; do
         grep -q "boot $stage: done" "$log" ||
             fail "$stage did not finish: $(grep "boot $stage" "$log" || echo absent)"
     done
@@ -289,6 +290,22 @@ assert_clean_boot() {
         fail "a child of a failed mount point was still mounted"
     grep -q "swap /dev/nonexistent-swap not enabled" "$log" ||
         fail "the swap entry was not reported"
+
+    # The other half: the machine has to come down as deliberately as it came
+    # up. `--once` as PID 1 is a bare-metal manager, so the late sequence runs.
+    grep -q "shutdown: seed saved for the next boot" "$log" ||
+        fail "no seed was written for the next boot"
+    grep -q "shutdown: 0 mounted left" "$log" ||
+        fail "mounts were left behind: $(grep "shutdown: .*mounted left" "$log")"
+    grep -q "shutdown: / is read-only again" "$log" ||
+        fail "the root was not put back to read-only"
+    # /dev is busy at this point (this very process has it open), so it is the
+    # one mount that needs the lazy pass. If that ever stops being true, the
+    # comment goes, not the assertion.
+    grep -q "shutdown: umount /dev: Device or resource busy" "$log" ||
+        fail "expected /dev to be busy and retried lazily"
+    grep -q "shutdown: .* 1 detached late" "$log" ||
+        fail "the lazy pass did not run for /dev"
 }
 
 build_initramfs

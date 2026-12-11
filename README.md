@@ -36,7 +36,9 @@ libc branches: anything glibc-only is banned by policy and by a CI check.
 Booting for real, without root: `tools/qemu-boot.sh` runs the static binary as
 PID 1 under QEMU (TCG, no KVM) on a 64 MB ext4 image and a small initramfs it
 builds itself, then checks that S0 through S8 finish, that fstab mounts parents
-before children, and that a root fsck rejects stops the boot at S5.1. It needs
+before children, that a root fsck rejects stops the boot at S5.1, and that the
+machine comes down again: no mounts left, the seed saved for the next boot, `/`
+back to read-only. It needs
 `qemu-system-x86_64` and downloads an Alpine kernel plus a static busybox once
 (about 45 MB, cached in `.qemu-boot/`); with no root, unpack the qemu debs and
 set `QEMU_ROOT`. CI runs it.
@@ -73,7 +75,7 @@ Send `SIGTERM` to exit cleanly.
 
 Run the early-boot stages (S0..S8: console, /proc, /sys, /dev, /dev/pts,
 /dev/shm, /run, root read-only for the fsck and writable again, cgroup2,
-/etc/fstab, machine-id, hostname) without being PID 1:
+/etc/fstab, machine-id, random seed, hostname) without being PID 1:
 
 ```sh
 ./build/src/helmsman --allow-non-pid1 --early-boot --root=/tmp/tree --once

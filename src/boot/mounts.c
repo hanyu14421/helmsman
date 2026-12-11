@@ -40,7 +40,7 @@ static bool machine_root(const struct hs_boot *b)
     return !b->root || b->root[0] == '\0' || strcmp(b->root, "/") == 0;
 }
 
-static int root_flags(const char *path, unsigned long *out, bool *read_only)
+int hs_boot_root_flags(const char *path, unsigned long *out, bool *read_only)
 {
     struct statfs fs;
 
@@ -64,7 +64,7 @@ static int s5_pre(struct hs_boot *b)
                b->root);
         return 1;
     }
-    rc = root_flags("/", &flags, &ro);
+    rc = hs_boot_root_flags("/", &flags, &ro);
     if (rc < 0)
         return rc;
     return ro ? 1 : 0;
@@ -78,7 +78,7 @@ static int remount_root(bool read_only)
     unsigned long flags = 0;
     bool ro = false;
 
-    if (root_flags("/", &flags, &ro) < 0)
+    if (hs_boot_root_flags("/", &flags, &ro) < 0)
         return -errno;
     if (read_only)
         flags |= MS_RDONLY;
@@ -103,7 +103,7 @@ static int s5_verify(struct hs_boot *b)
     bool ro = false;
 
     (void)b;
-    if (root_flags("/", &flags, &ro) < 0)
+    if (hs_boot_root_flags("/", &flags, &ro) < 0)
         return -errno;
     if (!ro) {
         /* The remount returned 0 and the flag is not there: a different bug
@@ -128,7 +128,7 @@ static int s52_pre(struct hs_boot *b)
 
     if (!machine_root(b))
         return 1;
-    rc = root_flags("/", &flags, &ro);
+    rc = hs_boot_root_flags("/", &flags, &ro);
     if (rc < 0)
         return rc;
     return ro ? 0 : 1;
@@ -146,7 +146,7 @@ static int s52_verify(struct hs_boot *b)
     bool ro = false;
 
     (void)b;
-    if (root_flags("/", &flags, &ro) < 0)
+    if (hs_boot_root_flags("/", &flags, &ro) < 0)
         return -errno;
     if (ro) {
         hs_log(HS_LOG_ERR, "boot S5.2: / is still read-only");

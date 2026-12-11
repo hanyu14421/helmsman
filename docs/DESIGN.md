@@ -554,11 +554,11 @@ static const boot_stage_t stages[] = {
 | S5.3 cgroup | `/sys/fs/cgroup` 不是 cgroup2（容器里 SKIP） | `mount cgroup2 nsdelegate` | `cgroup.controllers` 可读且 `f_type` 是 cgroup2 |
 | S5.5 fstab | 有既非 `/` 也非 `noauto`/`swap` 的条目（容器里 SKIP） | 按挂载点深度排序后逐条 `mount(2)`：`noauto` 不碰、`_netdev`/网络类型延后、`nofail` 记 WARN、其余失败即阶段失败 | 见 §11.1.2（`is_mount_point` + 逐条结果） |
 | S6 machine-id | `/etc/machine-id` 与 `/run/machine-id` 都不是有效 id | 生成 32 位小写十六进制写 `/run/machine-id`(0444)，再试 `/etc/machine-id` | 长度与字符集 |
-| S7 seed | — | 从 `/dev/urandom` 取 32 字节写 `/run/helmsman/random-seed`(0600) | 写入字节数 |
+| S7 seed | `/var/lib/helmsman/random-seed` 存在且恰好 512 字节（否则 SKIP） | 读这 512 字节写进 `/dev/urandom` | 无（写进内核熵池的东西读不回来，不假装能验） |
 | S8 hostname | `/etc/hostname` 有非空且 ≤64 字节的名字 | `sethostname` | `gethostname` 读回比较 |
 | S9 services | — | 不设阶段：`main.c` 在 `hs_boot_run()` 之后才读单元目录，顺序天然成立 | manager 报完成/失败 |
 
-S7 seed（随机种子落盘）尚未实现：它不影响这一批阶段，且需要与 shutdown 的"写回种子"成对设计。
+S7 两半必须成对：只在关机写、开机没人读的文件是死的；只在开机读、没人写的文件是空的。所以 `boot/seed.c` 里同时有阶段 S7 和 `hs_boot_seed_save()`，后者由 §11.4 的关机序列调用。
 
 `/dev/shm` 与 `/sys/fs/cgroup` 是相对最小 init 的两处增补：没有前者 `shm_open` 全废，没有后者 cgroup 归位没有落点。
 
@@ -590,7 +590,18 @@ S7 seed（随机种子落盘）尚未实现：它不影响这一批阶段，且�
 
 ### 11.4 关机的挂载处理
 
-发 `SIGTERM` 给所有服务**之前**先 `sync()`。逆序 umount 失败即跳过，不作为关机失败条件。
+镜像 §11.2 的另一半，只在**裸机 PID 1**（`hs_virt_is_bare_metal_manager()`）上跑；容器里和开发运行一律跳过——卸宿主的挂载不是"关机"，是破坏我们作客的机器。
+
+顺序：**写回种子 → `sync()` → 逆序卸载 → `sync()` → `/` 重挂只读 → `sync()`**。种子必须最先写（它要在 `/var` 还挂着、根还可写的时候落地）；两个 `sync` 一个在卸载前（让服务的写入先落盘），一个在重挂只读前后各一次。
+
+- **卸载清单来自 `/proc/self/mountinfo`，不是启动记账。** 记账只有在"每个挂过东西的路径都记得写进去"时才正确；mountinfo 按定义就是对的，而且顺序免费：按路径深度降序，子先于父。`/` 不在清单里（它只重挂只读，不卸载）。
+- **mountinfo 里的挂载点带八进制转义**（`\040` 空格），必须解码后再交给 `umount2`，否则带着字面 `\040` 的路径卸不掉也删不掉。
+- **`EINVAL` / `ENOENT` 算成功**：已经没了就是我们要的结果，"本来就没有"同理。
+- **失败一次就够，第二次是懒的**：第一遍只用普通 `umount2`；只有失败的那些做一次 `MNT_DETACH`。机器上总会有"看不见的进程还开着它"的挂载（本进程自己就开着 `/dev`），懒卸载让内核在最后一个引用消失时收尾，而不是让关机卡在 EBUSY 上。
+- **懒卸载也失败只记 WARN，不阻止退出**：拒绝下电比留下一个挂载更坏。
+- **上面任何一步失败都是警告，不是关机失败**：没有种子是熵少一点，`/` 没改回只读是脏一点，机器还是要停的。
+- **不做的事**：不逐个结束剩余进程（在 cgroup 级 kill 之前，那只是一场和 pid 复用的竞速），不调 `reboot(2)`（下电/重启是策略，不是管理器的默认行为）。
+- **真机上的已知现象**：`/dev` 每次都会 EBUSY（本进程持有它），由懒卸载兜住并记一行；`test-shutdown` 钉住"只有那一个走懒路径"，QEMU 作业钉住"它也真的被卸掉了"。
 
 ---
 

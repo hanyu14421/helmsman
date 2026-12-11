@@ -57,6 +57,14 @@ bool hs_virt_mount_ns_private(void);
  * a container with pid 1 still manages services, it just must not reboot. */
 bool hs_virt_is_bare_metal_manager(const struct hs_virt_info *info);
 
+/*
+ * The shutdown half of S7: fresh urandom bytes into the seed file the next
+ * boot reads. Returns 0, or -errno (the caller warns and keeps going -- a
+ * missing seed is less entropy, not a failed shutdown). `root` is the boot
+ * root prefix, "" for the real one.
+ */
+int hs_boot_seed_save(const char *root);
+
 /* ---- the stage machine --------------------------------------------------- */
 
 enum hs_stage_result {
