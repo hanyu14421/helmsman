@@ -518,7 +518,7 @@ static const boot_stage_t stages[] = {
 - **先问 fstab，再问是不是机器根**：`--root=` 的树不该为了"检查根"打一条与自己无关的 notice；顺序反过来日志更干净，行为不变。
 - **machine-id 双写**：`/etc/machine-id` 有效（32 位小写十六进制）就跳过；否则生成一个写 `/run/machine-id`（0444，本次启动的权威），再尝试写 `/etc/machine-id`——写不进去只警告。已经存在 `/run/machine-id` 也算有 id，所以崩溃后重跑不会换 id。
 - **hostname 只按文件设**：没有 `/etc/hostname`、文件为空、名字超过 64 字节都不动内核的默认值。`sethostname` 在 glibc 里藏在 `_DEFAULT_SOURCE` 后面，本项目不放开特性级别（§3.2），因此原型在 `ids.c` 里自己声明一行。
-- **`/dev/pts` 由 S3b 自己建**：S3 可能已经把一个新的 devtmpfs 挂到 `/dev` 上，而 devtmpfs 里没有 `/dev/pts`；真机启动时 `mount("devpts", "/dev/pts", …)` 就这么回了 `ENOENT`。凡是"挂在 `/dev` 下面"的挂载点，目录一律由阶段件创建，不假设镜像里那个还在（`/dev/shm` 同理）。
+- **`/dev/pts` 由 S3b 自己建**：S3 可能已经把一个新的 devtmpfs 挂到 `/dev` 上，而 devtmpfs 里没有 `/dev/pts`；一次真机启动（QEMU，`tools/qemu-boot.sh`）里 `mount("devpts", "/dev/pts", …)` 就这么回了 `ENOENT`。凡是"挂在 `/dev` 下面"的挂载点，目录一律由阶段件创建，不假设镜像里那个还在（`/dev/shm` 同理）。
 - **`sethostname`/`s5_verify` 这类只能读的函数才是可测的一半**：`verify` 只读 `statfs`/文件，任何机器上都能跑；`exec` 会真挂载/真改状态，在无权限的 CI 里只验证"返回 0 就一定 verify 通过"这条规则。
 
 ### 11.2 阶段

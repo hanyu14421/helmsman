@@ -201,6 +201,40 @@ jobs:
             exit 1
           fi
 
+  qemu-boot:
+    name: Real kernel boot (QEMU, no KVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc libc6-dev meson ninja-build pkg-config python3 \
+            e2fsprogs curl tar gzip qemu-system-x86
+
+      - name: Boot as PID 1 on a real kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools/qemu-boot.sh
+          grep -c "boot S" .qemu-boot/boot.log >/dev/null
+
+      - name: Keep the boot log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-boot-log
+          path: .qemu-boot/boot.log
+          if-no-files-found: ignore
+
   fuzz-build:
     name: Fuzz targets compile and smoke (Clang)
     runs-on: ubuntu-24.04

@@ -22,35 +22,41 @@
 4. 断言必须能独立失败：一个 `CHECK` 失败不阻止后续检查继续跑，最后汇总。
 5. 不用 `sleep` 等状态。时间相关的行为走虚拟时钟，或让被测对象主动汇报。
 
-## 真内核启动（UML）
+## 真内核启动（QEMU）
 
 单测能证明"我们打算这么挂"，证明不了"内核接受这个挂法"。挂载点不存在的
 `ENOENT`、被 devtmpfs 遮住的 `/dev/pts`、老内核不认的 `nsdelegate`，只有真
 内核才会说话。所以启动阶段另有一层：
 
 ```
-UML_KERNEL=/path/to/linux.uml tools/uml-boot.sh
+tools/qemu-boot.sh                     # qemu 在 PATH 里
+QEMU_ROOT=/path/to/unpacked tools/qemu-boot.sh   # 没装 qemu、也没 root 时
 ```
 
-用 user-mode Linux 把 helmsman 作为**真 PID 1** 跑在一个真内核上（不需要
-root、不需要 KVM、不需要 `/dev/kvm`，普通进程即可，所以能在这台云主机上跑）。
-脚本自己搭 64 MB ext4 根镜像、塞进静态二进制与 `/init` 包装器、启动、然后
-按日志断言 14 个阶段逐个 `done`，并检查 fstab 的三件事：嵌套 tmpfs 先父后
-子、`noauto` 不挂、`nofail` 只警告不中断；第二遍把 fsck 的退出码改成 4，
-断言 boot 停在 `S5.1`、`S5.2` 之后一步都没走。
+QEMU 跑 TCG，不需要 KVM、不需要 root，所以这台云主机和 CI 都能跑。脚本自己
+搭 64 MB ext4 根镜像、写一个 initramfs（静态 busybox + 五个模块）、把静态
+二进制当 init 启动，然后按日志断言 14 个阶段逐个 `done`，并检查 fstab 的三
+件事：嵌套 tmpfs 先父后子、`noauto` 不挂、`nofail` 只警告不中断。第二遍把
+fsck 的退出码改成 4，断言 boot 停在 `S5.1`、`S5.2` 之后一步都没走。
+
+两处是特意的：
+
+- **initramfs 用完就撤**。它只为了找到 `/dev/vda` 才挂 proc/sys/devtmpfs，
+  switch_root 之前全部 umount，否则 S1/S2/S3 就变成"已经是目标态"而被跳过，
+  测的就不是我们的阶段机了。
+- **每次重建镜像**。上一次启动的 `/run/helmsman/boot-stage` 在 S4 挂 tmpfs
+  之前是落在根上的，带着它启动会让从没跑过的阶段显示 `already done`。
 
 这一层抓到过的真问题（单测与集成测试都看不见）：
 
 - `/dev/pts` 被 S3 挂上的 devtmpfs 遮住，`mount("devpts")` 回 `ENOENT`。
   阶段件必须自己建目录，不能假设根文件系统里那个还在。
-- UML 的 fd 控制台走 pty，行规程把 `\n` 翻成 `\r\n`；断言要按行尾处理，
-  别把包装器的行为当成产品行为。
 - 失败日志只有"the stage itself failed"时，串口上没有任何线索；`errno`
   必须同时进控制台。
 
-这一层不进 CI：GitHub 的宿主把 `/proc/iomem` 抹平成空表，UML 在
-`mmapper_init` 那里就退出（`find_iomem failed`，root 也一样），连内核都没起来。
-所以它按需手动跑；`UML_KERNEL` 没设就以 77 退出。
+客户机内核挑的是 Alpine 的 6.6 virt：devtmpfs/devpts/cgroup2/virtio 都是内建，
+ext4 与 virtio_blk 是模块（由 initramfs 里的 `insmod` 负责，含 ext4 需要的
+crc32c）。换内核要先确认这两点，否则要么挂不上根，要么 S3 永远没有活干。
 
 ## 模糊测试
 

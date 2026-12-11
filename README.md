@@ -31,11 +31,13 @@ Options (see `meson_options.txt`):
 The same source builds against glibc and musl, with GCC and Clang. There are no
 libc branches: anything glibc-only is banned by policy and by a CI check.
 
-Booting for real, without root: `tools/uml-boot.sh` runs the static binary as
-PID 1 on a user-mode Linux kernel, on a 64 MB ext4 image it builds itself, and
-checks that S0 through S8 finish and that fstab mounts in the right order. Point
-`UML_KERNEL` at a `linux.uml` binary; see the script header for the one-line
-Debian download. It is not part of CI: it needs a kernel image and `debugfs`.
+Booting for real, without root: `tools/qemu-boot.sh` runs the static binary as
+PID 1 under QEMU (TCG, no KVM) on a 64 MB ext4 image and a small initramfs it
+builds itself, then checks that S0 through S8 finish, that fstab mounts parents
+before children, and that a root fsck rejects stops the boot at S5.1. It needs
+`qemu-system-x86_64` and downloads an Alpine kernel plus a static busybox once
+(about 45 MB, cached in `.qemu-boot/`); with no root, unpack the qemu debs and
+set `QEMU_ROOT`. CI runs it.
 
 ## Layout
 
