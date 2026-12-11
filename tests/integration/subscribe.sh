@@ -120,10 +120,14 @@ if command -v python3 >/dev/null 2>&1; then
     "$(dirname "$0")/subscribe_toggle.py" "$sock" "$wrk/round1" "$wrk/round2" \
         >"$wrk/toggle.log" 2>&1 &
     toggle=$!
+    # Wait for the subscription itself, not for a sleep that assumes one:
+    # under a parallel test run the script can take longer to start than any
+    # fixed moment would allow for, and then it misses the event entirely.
     i=0
-    while [ ! -S "$sock" ] && [ "$i" -lt 20 ]; do i=$((i + 1)); sleep 0.05; done
-    # It subscribes as soon as it starts; give it a moment, then make news.
-    sleep 0.3
+    while [ ! -f "$wrk/round1.ready" ] && [ "$i" -lt 200 ]; do
+        i=$((i + 1)); sleep 0.05
+    done
+    [ -f "$wrk/round1.ready" ] || fail "the toggle script never subscribed"
     "$ctl" --socket="$sock" start idle >/dev/null 2>&1 || fail "start for toggle failed"
     "$ctl" --socket="$sock" stop idle >/dev/null 2>&1 || fail "stop for toggle failed"
     : >"$wrk/round1"
