@@ -145,6 +145,12 @@ test('catlog',
   timeout: 60,
   suite: 'integration')
 
+test('socket-activation',
+  find_program('integration/socket-activation.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('hangup',
   find_program('integration/hangup.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

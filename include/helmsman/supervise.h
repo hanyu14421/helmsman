@@ -38,6 +38,17 @@
 struct hs_supervisor;
 struct hs_event;
 
+/* One address a socket unit listens on, and the loop watch that turns a
+ * connection into a service start. */
+#define HS_LISTEN_MAX 8
+#define HS_LISTEN_SPEC_MAX 64
+
+struct hs_listen {
+    int fd;
+    struct hs_loop_source *src;
+    char spec[HS_LISTEN_SPEC_MAX];
+};
+
 struct hs_service {
     char name[HS_SERVICE_NAME_MAX];
     struct hs_service_config cfg;
@@ -62,6 +73,10 @@ struct hs_service {
     /* A start deadline passed and the child was killed: the exit that follows
      * is the one we caused, so the state machine does not need to see it. */
     bool start_timeout_reap;
+    /* [Socket]: bound while the socket unit is active, empty otherwise. The
+     * descriptors belong to the socket unit, not to the service they start. */
+    struct hs_listen listen[HS_LISTEN_MAX];
+    size_t nlisten;
     /* When this generation was spawned: the only thing that can tell a burst
      * of crashes from a machine that has been up for a week. */
     uint64_t started_ms;

@@ -1,5 +1,6 @@
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
+#include "helmsman/install.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
 #include "helmsman/proc.h"
@@ -356,6 +357,11 @@ static void after_stop(struct hs_service *svc)
     if (svc->rt.state != HS_SVC_STOPPED)
         return;
 
+    /* The service this socket was waiting on is gone: a new connection may
+     * start it again. Without this a level-triggered descriptor stays disarmed
+     * after the first activation, and the socket unit is a one-shot. */
+    hs_socket_rearm(svc);
+
     /* A run that outlived the burst window has earned a clean slate: without
      * this the counter is a lifetime total, and a machine that has been up for
      * a week gives up on the sixth crash of the year. */
@@ -553,7 +559,16 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         return rc;
     }
 
-    if (svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
+    if (svc->cfg.kind == HS_UNIT_SOCKET ||
+        svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
+        if (svc->cfg.kind == HS_UNIT_SOCKET) {
+            rc = hs_socket_open(svc);
+            if (rc != 0) {
+                (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+                after_stop(svc);
+                return rc;
+            }
+        }
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
         hs_supervisor_report_state(svc);
         hs_deps_notify(sup);
@@ -567,8 +582,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     if (svc->cfg.type == HS_SVC_TYPE_NOTIFY) {
         rc = hs_notify_open(svc);
         if (rc != 0) {
-            hs_log_errno(HS_LOG_ERR, -rc,
-                         "service %s: no readiness socket, not starting",
+            hs_log_errno(HS_LOG_ERR, -rc, "service %s: no readiness socket",
                          svc->name);
             (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
             after_stop(svc);
@@ -578,16 +592,19 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     {
         char notify_env[HS_NOTIFY_PATH_MAX + 32];
         const char *extra = NULL;
+        int listen[HS_LISTEN_MAX];
+        size_t nlisten;
         pid_t pid = -1;
         int capture = -1;
 
+        nlisten = hs_socket_inherit(sup, svc->name, listen, HS_LISTEN_MAX);
         if (svc->notify_fd >= 0) {
             (void)snprintf(notify_env, sizeof(notify_env), "NOTIFY_SOCKET=%s",
                            svc->notify_path);
             extra = notify_env;
         }
-        rc = hs_proc_spawn_fd(&svc->cfg, svc->name, &sup->env, extra, &pid,
-                              &capture);
+        rc = hs_proc_spawn_fd(&svc->cfg, svc->name, &sup->env, extra, listen,
+                              nlisten, &pid, &capture);
         if (rc != 0) {
             hs_notify_close(svc);
             (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
@@ -653,6 +670,9 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 
     if (hs_state_apply(&svc->rt, HS_EV_STOP, NULL) != 0)
         return -EPERM;
+
+    if (hs_socket_unit_stop(svc))
+        return 0;
 
     if (svc->pid <= 0) {
         /* Nothing was spawned (internal, or a start that failed early). */

@@ -5,6 +5,7 @@
  * deliver, and starting the service anyway is the dangerous choice.
  */
 #include "helmsman/compat.h"
+#include "helmsman/install.h"
 #include "helmsman/env.h"
 #include "helmsman/graph.h"
 #include "helmsman/str.h"
@@ -442,6 +443,7 @@ static const char *suggest_section(const char *section)
 static bool is_known_section(const char *section)
 {
     return strcmp(section, "Unit") == 0 || strcmp(section, "Service") == 0 ||
+           strcmp(section, "Socket") == 0 ||
            strcmp(section, "Install") == 0;
 }
 
@@ -483,7 +485,9 @@ static void check_command(const char *key, const char *line,
 static void check_required(struct hs_service_config *cfg,
                            struct hs_diag_list *diags)
 {
-    bool needs_exec = cfg->type != HS_SVC_TYPE_INTERNAL;
+    /* A socket unit has no process of its own: its .service runs. */
+    bool needs_exec = cfg->kind == HS_UNIT_SERVICE &&
+                      cfg->type != HS_SVC_TYPE_INTERNAL;
 
     if (needs_exec && (!cfg->exec_start || cfg->exec_start[0] == '\0')) {
         hs_diag_add(diags, 0, HS_DIAG_ERROR, "ExecStart is required", NULL);
@@ -507,6 +511,49 @@ static void check_required(struct hs_service_config *cfg,
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
                     "StandardOutput names no log path", NULL);
     }
+}
+
+/*
+ * The kind comes from the file name, so the loader cannot check it -- the
+ * caller sets cfg->kind first and calls this. A socket unit runs nothing and a
+ * service unit listens on nothing; either gets an error rather than a unit
+ * that silently does half of what the file says.
+ */
+void hs_unit_check_kind(const struct hs_service_config *cfg,
+                        struct hs_diag_list *diags)
+{
+    bool listens = cfg->listen_stream.len > 0 ||
+                   cfg->listen_datagram.len > 0;
+
+    if (cfg->kind == HS_UNIT_SOCKET) {
+        if (cfg->exec_start && cfg->exec_start[0])
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "a socket unit runs nothing: ExecStart= belongs in the "
+                        ".service of the same name", NULL);
+        if (!listens)
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "a socket unit needs ListenStream= or ListenDatagram=",
+                        NULL);
+    } else if (listens) {
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "ListenStream= belongs in a .socket unit, not a .service",
+                    NULL);
+    }
+}
+
+int hs_unit_load_kind(const char *text, size_t len,
+                      struct hs_service_config *cfg, enum hs_unit_kind kind,
+                      struct hs_diag_list *diags)
+{
+    int rc;
+
+    if (!cfg)
+        return -EINVAL;
+    cfg->kind = kind;
+    rc = hs_unit_load(text, len, cfg, diags);
+    if (rc == 0)
+        hs_unit_check_kind(cfg, diags);
+    return rc;
 }
 
 int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
@@ -592,6 +639,20 @@ int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
     hs_ini_free(&ini);
     check_required(cfg, diags);
     return diags->errors ? -EINVAL : 0;
+}
+
+enum hs_unit_kind hs_unit_kind_of_name(const char *name)
+{
+    size_t len;
+
+    if (!name)
+        return HS_UNIT_SERVICE;
+    len = strlen(name);
+    if (len > strlen(HS_UNIT_SUFFIX_SOCKET) &&
+        strcmp(name + len - strlen(HS_UNIT_SUFFIX_SOCKET),
+               HS_UNIT_SUFFIX_SOCKET) == 0)
+        return HS_UNIT_SOCKET;
+    return HS_UNIT_SERVICE;
 }
 
 void hs_unit_name_from_path(const char *path, char *buf, size_t cap)

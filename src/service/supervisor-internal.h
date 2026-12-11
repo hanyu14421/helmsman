@@ -86,6 +86,19 @@ int hs_notify_open(struct hs_service *svc);
 int hs_notify_watch(struct hs_service *svc);
 void hs_notify_close(struct hs_service *svc);
 
+/* Defined in socket.c: .socket units. bind() owns every descriptor in the
+ * unit file, disarm()/rearm() turn the loop watch off while a connection is
+ * pending and back on once the service it started is gone. */
+void hs_socket_service_name(const char *sock_name, char *buf, size_t cap);
+int hs_socket_bind(const char *spec, bool stream, bool world, int *out);
+int hs_socket_open(struct hs_service *svc);
+void hs_socket_close(struct hs_service *svc);
+void hs_socket_disarm(struct hs_service *svc);
+void hs_socket_rearm(struct hs_service *svc);
+bool hs_socket_unit_stop(struct hs_service *svc);
+size_t hs_socket_inherit(struct hs_supervisor *sup, const char *service_name,
+                         int *fds, size_t max);
+
 /* Re-examine every service that is waiting on dependencies. Called after any
  * state change that a dependency could be waiting for. */
 void hs_deps_notify(struct hs_supervisor *sup);

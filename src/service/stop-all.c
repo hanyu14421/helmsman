@@ -63,6 +63,10 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
             if (hs_state_apply(&svc->rt, HS_EV_STOP, NULL) == 0)
                 hs_supervisor_report_state(svc);
         }
+        /* A socket unit has no process for the SIGKILL below to reach; its
+         * addresses are the thing to let go of. */
+        if (svc->cfg.kind == HS_UNIT_SOCKET)
+            hs_socket_close(svc);
         /* An ExecStop= that is running is part of "not going down": kill the
          * command too, and let its own reap path notice. */
         if (svc->stop_pid > 0)

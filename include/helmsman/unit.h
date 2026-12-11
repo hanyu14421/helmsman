@@ -42,6 +42,16 @@ void hs_ini_free(struct hs_ini *ini);
 
 /* ---- configuration ---------------------------------------------------- */
 
+/*
+ * What a unit file is. The suffix decides, exactly as the name implies:
+ * "sshd.socket" is a socket unit, and there is no key inside a file that can
+ * turn it into a service.
+ */
+enum hs_unit_kind {
+    HS_UNIT_SERVICE = 0,
+    HS_UNIT_SOCKET,
+};
+
 enum hs_service_type {
     HS_SVC_TYPE_SIMPLE = 0,
     HS_SVC_TYPE_ONESHOT,
@@ -104,6 +114,7 @@ struct hs_service_config {
     char *working_directory;
     char *log_file;
     struct hs_strvec environment;
+    enum hs_unit_kind kind;
     enum hs_restart_policy restart;
     enum hs_log_target log_type;
     uint64_t restart_delay_ms;
@@ -115,6 +126,14 @@ struct hs_service_config {
     long restart_limit;
     bool auto_start;
     bool run_as_console;
+
+    /* [Socket]: the addresses a socket unit listens on. Kept as written --
+     * resolution happens at activation, so a name that does not resolve yet
+     * does not poison the unit file. */
+    struct hs_strvec listen_stream;
+    struct hs_strvec listen_datagram;
+    /* Root-only listening ports are the default; a unit has to say so. */
+    bool socket_world_usable;
 
     /* [Install] */
     struct hs_strvec wanted_by;
@@ -201,5 +220,19 @@ int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
 
 /* Display name for diagnostics: "foo.service" from "/etc/helmsman/foo.service". */
 void hs_unit_name_from_path(const char *path, char *buf, size_t cap);
+
+/* The suffix decides the kind: ".socket" is a socket unit, everything else
+ * this loader accepts is a service. */
+enum hs_unit_kind hs_unit_kind_of_name(const char *name);
+
+/* Load a unit file whose kind is already known (the suffix decided it), and
+ * check that the keys and the kind agree. */
+int hs_unit_load_kind(const char *text, size_t len,
+                      struct hs_service_config *cfg, enum hs_unit_kind kind,
+                      struct hs_diag_list *diags);
+
+/* Set cfg->kind from the name, then check that the keys and the kind agree. */
+void hs_unit_check_kind(const struct hs_service_config *cfg,
+                        struct hs_diag_list *diags);
 
 #endif /* HELMSMAN_UNIT_H */

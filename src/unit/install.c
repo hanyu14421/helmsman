@@ -48,7 +48,10 @@ bool hs_unit_name_normalize(const char *name, char *buf, size_t cap)
     if (!name || name[0] == '\0' || strchr(name, '/') != NULL)
         return false;
     len = strlen(name);
-    if (has_suffix(name, HS_UNIT_SUFFIX)) {
+    /* A name that already carries a suffix is a unit name; only a bare name
+     * gets ".service" appended. */
+    if (has_suffix(name, HS_UNIT_SUFFIX) ||
+        has_suffix(name, HS_UNIT_SUFFIX_SOCKET)) {
         if (len >= cap)
             return false;
         (void)snprintf(buf, cap, "%s", name);
@@ -161,6 +164,10 @@ int hs_unit_scan(const struct hs_unit_dirs *dirs, struct hs_strvec *out)
         return -EINVAL;
     collect(out, dirs->etc, HS_UNIT_SUFFIX, false);
     collect(out, dirs->lib, HS_UNIT_SUFFIX, false);
+    /* A socket unit is a unit: the directory scan has to see it, or enabling
+     * one would create a link nobody ever reads. */
+    collect(out, dirs->etc, HS_UNIT_SUFFIX_SOCKET, false);
+    collect(out, dirs->lib, HS_UNIT_SUFFIX_SOCKET, false);
     vec_sort(out);
     return 0;
 }

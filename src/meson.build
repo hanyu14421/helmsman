@@ -30,6 +30,7 @@ core_sources = files(
   'service/stop-all.c',
   'service/deadlines.c',
   'service/notify.c',
+  'service/socket.c',
   'service/supervise.c',
   'service/units.c',
   'unit/cmdline.c',

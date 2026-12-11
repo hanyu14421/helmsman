@@ -37,9 +37,16 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
  * override, which is also how systemd orders it.
  * Returns 0, or -errno when the fork, the pipe or the exec failed.
  */
+/*
+ * `listen`/`nlisten` are inherited descriptors for a service started by a
+ * socket unit: they land on fd 3..3+n-1 with close-on-exec cleared, and
+ * $LISTEN_FDS/$LISTEN_PID are set to match. Pass 0 and NULL when there are
+ * none.
+ */
 int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
                      const struct hs_strvec *manager_env,
-                     const char *extra_env, pid_t *pid_out, int *capture_fd);
+                     const char *extra_env, const int *listen, size_t nlisten,
+                     pid_t *pid_out, int *capture_fd);
 
 /*
  * Same contract for the unit's ExecStop= command. The environment, working

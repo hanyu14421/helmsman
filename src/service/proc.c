@@ -169,10 +169,43 @@ static void child_env(const struct hs_service_config *cfg,
 }
 
 /* GCOVR_EXCL_STOP */
+/*
+ * Give the child the descriptors a socket unit listened on, numbered from 3
+ * exactly as systemd's contract says, and describe them in the environment the
+ * program expects. Called after child_env(): a unit's own Environment= must not
+ * be able to claim these names.
+ */
+static void child_listen_fds(const int *listen, size_t nlisten, int err_fd)
+{
+    char buf[32];
+    size_t i;
+
+    if (!listen || nlisten == 0)
+        return;
+    for (i = 0; i < nlisten; i++) {
+        int target = 3 + (int)i;
+
+        if (listen[i] != target) {
+            if (dup2(listen[i], target) < 0)
+                child_fail(err_fd, errno);
+        }
+        /* Inherited on purpose: this is the whole point of $LISTEN_FDS. */
+        if (fcntl(target, F_SETFD, 0) != 0)
+            child_fail(err_fd, errno);
+    }
+    (void)snprintf(buf, sizeof(buf), "%zu", nlisten);
+    if (setenv("LISTEN_FDS", buf, 1) != 0)
+        child_fail(err_fd, errno);
+    (void)snprintf(buf, sizeof(buf), "%ld", (long)getpid());
+    if (setenv("LISTEN_PID", buf, 1) != 0)
+        child_fail(err_fd, errno);
+}
+
 static int spawn_cmd(const struct hs_service_config *cfg,
                      const struct hs_cmdline *declared, const char *line,
                      const char *name, const struct hs_strvec *manager_env,
-                     const char *extra_env, pid_t *pid_out, int *capture_fd)
+                     const char *extra_env, const int *listen,
+                     size_t nlisten, pid_t *pid_out, int *capture_fd)
 {
     struct hs_cmdline local;
     const struct hs_cmdline *cmd;
@@ -257,6 +290,7 @@ static int spawn_cmd(const struct hs_service_config *cfg,
             chdir(cfg->working_directory) != 0)
             child_fail(err[1], errno);
         child_env(cfg, manager_env, extra_env, err[1]);
+        child_listen_fds(listen, nlisten, err[1]);
 
         execv(cmd->argv[0], cmd->argv);
         child_fail(err[1], errno);
@@ -308,13 +342,14 @@ static int spawn_cmd(const struct hs_service_config *cfg,
 
 int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
                      const struct hs_strvec *manager_env,
-                     const char *extra_env, pid_t *pid_out, int *capture_fd)
+                     const char *extra_env, const int *listen, size_t nlisten,
+                     pid_t *pid_out, int *capture_fd)
 {
     if (!cfg || !capture_fd)
         return -EINVAL;
     *capture_fd = -1;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
-                     extra_env, pid_out, capture_fd);
+                     extra_env, listen, nlisten, pid_out, capture_fd);
 }
 
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
@@ -323,7 +358,7 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
     if (!cfg)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env, NULL,
-                     pid_out, NULL);
+                     NULL, 0, pid_out, NULL);
 }
 
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
@@ -332,5 +367,5 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
     if (!cfg || !cfg->exec_stop)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd_stop, cfg->exec_stop, name, manager_env,
-                     NULL, pid_out, NULL);
+                     NULL, NULL, 0, pid_out, NULL);
 }

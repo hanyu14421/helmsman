@@ -10,6 +10,10 @@ unit_tests = {
   'loop-stress': {'src': files('test-loop-stress.c')},
   'ini': {'src': files('test-ini.c')},
   'load': {'src': files('test-load.c')},
+  # The bind helpers are internal to the supervisor, like the notify ones:
+  # testing them means seeing src/service.
+  'socket': {'src': files('test-socket.c'),
+             'inc': include_directories('../../src/service')},
   'str': {'src': files('test-str.c')},
   'ring': {'src': files('test-ring.c')},
   'catlog': {'src': files('test-catlog.c')},
@@ -50,7 +54,7 @@ foreach name, spec : unit_tests
 
   exe = executable('test-' + name,
     [spec['src'], line_limit_tests],
-    include_directories: [inc, tests_inc],
+    include_directories: [inc, tests_inc] + spec.get('inc', []),
     link_with: libs)
   test(name, exe, timeout: 120, suite: 'unit',
     env: ['HS_NOTIFY_READY=' + notify_ready_helper.full_path()])

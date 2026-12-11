@@ -76,6 +76,14 @@ const struct hs_field hs_service_fields[] = {
       "A run this long ends the restart burst: the count goes back to zero. "
       "Our own key: systemd's StartLimitIntervalSec is a window around the "
       "failures, not around the uptime. Default 60s."),
+    F("Socket", "ListenStream", HS_FIELD_STRVEC, listen_stream, NULL,
+      "An address to listen on: \"host:port\" for TCP, \"/path\" for a Unix "
+      "socket, \"@name\" for the abstract namespace. Repeatable."),
+    F("Socket", "ListenDatagram", HS_FIELD_STRVEC, listen_datagram, NULL,
+      "Same spellings as ListenStream=, for a datagram socket."),
+    F("Socket", "SocketMode", HS_FIELD_BOOL, socket_world_usable, NULL,
+      "Let the socket be reached from anywhere. Default is root-only: a "
+      "listener the manager creates is a privileged object."),
     F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
       "How long a oneshot may run before it is ended as timed out. "
       "Default 90s."),

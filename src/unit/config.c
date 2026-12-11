@@ -20,6 +20,7 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->working_directory = NULL;
     cfg->log_file = NULL;
     cfg->type = HS_SVC_TYPE_SIMPLE;
+    cfg->kind = HS_UNIT_SERVICE;
     cfg->restart = HS_RESTART_NO;
     cfg->log_type = HS_LOG_NONE;
     cfg->restart_delay_ms = 200;
@@ -55,6 +56,8 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->depends_ms);
     hs_strvec_clear(&cfg->environment);
     hs_strvec_clear(&cfg->wanted_by);
+    hs_strvec_clear(&cfg->listen_stream);
+    hs_strvec_clear(&cfg->listen_datagram);
     cfg->description = NULL;
     cfg->exec_start = NULL;
     cfg->exec_stop = NULL;

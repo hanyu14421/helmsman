@@ -21,6 +21,7 @@
 #define HS_UNIT_DIR_LIB "/usr/lib/helmsman"
 #define HS_MASK_TARGET "/dev/null"
 #define HS_UNIT_SUFFIX ".service"
+#define HS_UNIT_SUFFIX_SOCKET ".socket"
 #define HS_WANTS_SUFFIX ".wants"
 #define HS_UNIT_NAME_MAX 128
 

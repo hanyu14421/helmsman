@@ -548,6 +548,32 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **超时复用启动预算**：`notify` 服务和 `oneshot` 一样停在 `starting`，所以 `TimeoutStartSec=`（默认 90 秒）对它是同一条机制，不是第二套定时器。到点先记账 `timed-out` 再 `SIGKILL`，reap 时跳过状态事件。
 - **socket 属于这一代进程**：进程被 reap 就关 fd、删路径；下一次启动重新 bind。路径上残留的旧 socket 先 `unlink`——不然第一次崩溃会让第二次永远起不来。
 
+### 10.3 第二种单元：`.socket`（按需激活）
+
+到目前为止仓库里只有一种单元：`.service`。`.socket` 是第二种，因此先有一层"单元有 kind"：
+
+- **后缀决定 kind，文件里没有键能改它**。`hs_unit_kind_of_name()` 看 `.socket`，其余都是 service；`hs_unit_scan()` 扫两种后缀，`hs_unit_name_normalize()` 认识 `.socket`（否则它会把 `foo.socket` 当成 `foo.socket.service` 去找，然后静默丢掉——这个坑踩过一次）。
+- **kind 在加载前定好**：`hs_unit_load_kind()` 先写 `cfg->kind` 再解析，因为"`ExecStart=` 是必需的"这条规则本身就依赖 kind。加载后 `hs_unit_check_kind()` 双向检查：socket 单元带 `ExecStart=` 是错误（它没有进程），service 单元带 `ListenStream=` 也是错误（地址属于 socket 单元）。
+
+配置只有三个键，都在 `[Socket]`：
+
+| 键 | 含义 |
+|---|---|
+| `ListenStream=` | 流式监听，可重复 |
+| `ListenDatagram=` | 数据报监听，可重复 |
+| `SocketMode=` | `true` 时 socket 文件 `0666`；默认 `0600`（root 专用） |
+
+地址写法三种，都在 `hs_socket_bind()` 里解析：`host:port`（IPv4、`[v6]:port`、`:port`、`*:port`；端口只认十进制）、`/path`（Unix 套接字，`bind` 前先 `unlink` 残留）、`@name`（抽象命名空间，首字节 NUL，没有文件也没有权限）。
+
+机制：
+
+- **bind 发生在 socket 单元被激活时，不是有连接时**。`start` 一个 socket 单元＝把地址占住，状态直接 `started`（它没有进程，`pid` 保持 -1）。任何一个地址绑不上就是 `start-failed` 并关掉已经绑好的那几个——半个监听器等于一半连接被挂住。
+- **连接到达才启动同名 `.service`**：`sshd.socket` → `sshd.service`，后缀就是全部耦合，没有 `Service=` 键。找不到同名服务只记一行警告，监听保持。
+- **fd 通过 `$LISTEN_FDS` 传，不从 3 以外的地方传**：fd 落到 3..3+n-1，`close-on-exec` 清掉，`LISTEN_FDS`/`LISTEN_PID` 在 `child_env()` **之后**写入（单元 `Environment=` 覆盖不了），`LISTEN_PID` 用子进程自己的 `getpid()`。手动 `start sshd.service` 也走同一条路：`hs_socket_inherit()` 找不到活动的 socket 单元时会先把它激活。
+- **触发后解除武装，服务停止后重新武装**：监听 fd 是水平触发的，连接没人 accept 就一直可读。第一次触发时 `hs_loop_set_fd_events(src, 0)`，同名服务进入 `stopped`（`after_stop()`）时恢复 `HS_EV_IN`。少了后半句，socket 单元就是一次性的；少了前半句，管理器会按循环轮次反复"启动一个已经启动的服务"。
+- **stop socket 不杀服务**：停止只关 fd、删 socket 文件，服务有它自己的停止边。这与 systemd 的默认依赖（socket 停止拖服务）不同，是有意的选择：一个地址与一个进程的生命周期不必然同步，而静默杀进程比多做一步更难查。
+- **不做 `Accept=yes`**：每连接 fork 一个实例是另一套执行模型（实例命名、并发上限、`StandardInput=socket`），不是开关。
+
 ---
 
 ## 11. 早期启动

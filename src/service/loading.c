@@ -31,6 +31,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool has_error(const struct hs_diag_list *diags)
+{
+    size_t i;
+
+    for (i = 0; i < diags->count; i++) {
+        if (diags->items[i].severity == HS_DIAG_ERROR)
+            return true;
+    }
+    return false;
+}
+
 /* One diagnostic list's first error, for a caller that speaks in one line. */
 static void first_error(const struct hs_diag_list *diags, char *err, size_t cap)
 {
@@ -65,7 +76,9 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
     }
 
     hs_service_config_init(&cfg);
-    rc = hs_unit_load(text, len, &cfg, diags);
+    rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(name), diags);
+    if (rc == 0 && has_error(diags))
+        rc = -EINVAL;
     if (rc != 0) {
         first_error(diags, err, cap);
         hs_service_config_free(&cfg);
@@ -136,8 +149,11 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup, struct hs_service *svc
         return -errno;
     }
     hs_service_config_init(&cfg);
-    rc = hs_unit_load(text, len, &cfg, diags);
+    rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(svc->name),
+                           diags);
     free(text);
+    if (rc == 0 && has_error(diags))
+        rc = -EINVAL;
     if (rc != 0) {
         first_error(diags, err, cap);
         hs_service_config_free(&cfg);
