@@ -188,6 +188,6 @@ void hs_control_set_boot_state(struct hs_control *ctl, bool ran,
  * plane never calls reboot(2) itself -- there is one reader of the request.
  */
 void hs_control_set_final_target(struct hs_control *ctl,
-                                 enum hs_final_action *target);
+                                 struct hs_final_request *target);
 
 #endif /* HELMSMAN_CONTROL_H */

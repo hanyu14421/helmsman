@@ -62,6 +62,35 @@ bool hs_final_from_signal(int signo, enum hs_final_action *action, bool *force);
  * without ending the machine the check runs on. */
 int hs_final_reboot_cmd(enum hs_final_action action);
 
+/*
+ * Who asked for the power state, and which one. "Asked by" is part of the
+ * record because a machine that reports only what it is doing cannot explain
+ * why it ignored the second request.
+ */
+struct hs_final_request {
+    enum hs_final_action action;
+    const char *by;
+};
+
+enum hs_final_verdict {
+    HS_FINAL_TAKEN = 0,  /* the first request: this is what the machine does */
+    HS_FINAL_SAME,       /* the same verb again: nothing changes */
+    HS_FINAL_IGNORED,    /* a different verb: the machine is already going */
+};
+
+/*
+ * The verb is decided once. A shutdown sequence that has already written
+ * "Powering off." cannot act on a reboot that arrives afterwards, and a machine
+ * that answered both would be lying about one of them. The first request that
+ * names a power state owns it; urgency is separate and stays additive (a forced
+ * request still forces, because the reason to force does not expire).
+ *
+ * Pure: no logging, no clock. The caller says what happened to the loser.
+ */
+enum hs_final_verdict hs_final_latch(struct hs_final_request *req,
+                                     enum hs_final_action action,
+                                     const char *by);
+
 struct hs_final_ops {
     void (*sync_all)(void *user);
     /* The reboot(2) call. 0 means the machine is going down and this never

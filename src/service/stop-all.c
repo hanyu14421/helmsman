@@ -1,0 +1,82 @@
+/*
+ * Taking the whole machine down: the graceful pass and the abrupt one.
+ *
+ * Kept apart from supervise.c because it is the one operation that is not
+ * about a service at all -- it is the manager deciding that there will be no
+ * more of them, and every row of it is a rule about that decision.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/log.h"
+#include "helmsman/supervise.h"
+
+#include "supervisor-internal.h"
+
+#include <errno.h>
+#include <signal.h>
+
+void hs_supervisor_shutdown(struct hs_supervisor *sup)
+{
+    size_t i;
+
+    if (!sup)
+        return;
+    sup->shutting_down = true;
+    for (i = 0; i < sup->count; i++)
+        (void)hs_supervisor_stop(sup, sup->services[i]);
+    hs_supervisor_maybe_quit(sup);
+}
+
+/*
+ * "Stop now" means now: everything that could bring a service back is dropped
+ * before the signal goes out, and the state is written into STOPPING first so
+ * the reap records a stop instead of a crash.
+ *
+ * The order is the whole function. A restart timer left armed is not a picture
+ * of a machine that is going down -- hs_supervisor_idle() counts it, the loop
+ * stays alive waiting for it, and when it fires there is nothing to do but
+ * return, so the manager waits forever with every process already dead. The
+ * timer goes first for that reason and not for tidiness.
+ */
+void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
+{
+    size_t i;
+
+    if (!sup)
+        return;
+    sup->shutting_down = true;
+    for (i = 0; i < sup->count; i++) {
+        struct hs_service *svc = sup->services[i];
+
+        hs_supervisor_disarm_restart(svc);
+        svc->start_pending = false;
+        /* A start queued behind a dependency will never be attempted again;
+         * leaving the flag set keeps hs_supervisor_settled() false forever. */
+        svc->waiting_deps = false;
+        /* Going down is a stop request, not a crash: without the transition
+         * the reap would record terminated-by-signal and the machine would
+         * report a failed unit on its way to power off. STARTING is included
+         * because a service killed halfway up has a child to reap too, and the
+         * reap path picks its event from the state it finds. */
+        if (svc->rt.state == HS_SVC_STARTING ||
+            svc->rt.state == HS_SVC_STARTED) {
+            if (hs_state_apply(&svc->rt, HS_EV_STOP, NULL) == 0)
+                hs_supervisor_report_state(svc);
+        }
+        /* An ExecStop= that is running is part of "not going down": kill the
+         * command too, and let its own reap path notice. */
+        if (svc->stop_pid > 0)
+            (void)kill(svc->stop_pid, SIGKILL);
+        if (svc->pid > 0 && kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
+                         svc->name);
+        /* Nothing was ever spawned (queued behind a dependency, or an
+         * internal unit): the stop is as done as it will ever get, and no
+         * reap is coming to say so. */
+        if (svc->pid <= 0 && svc->stop_pid <= 0 &&
+            svc->rt.state == HS_SVC_STOPPING) {
+            (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
+            hs_supervisor_report_state(svc);
+        }
+    }
+    hs_supervisor_maybe_quit(sup);
+}

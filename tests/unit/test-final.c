@@ -127,6 +127,47 @@ static void test_reboot_commands(void)
     HS_EQ_I64(hs_final_reboot_cmd(HS_FINAL_NONE), (int)RB_POWER_OFF);
 }
 
+/* The verb is decided once. Everything else about a shutdown can be argued
+ * about afterwards; which syscall to make cannot, because it has been made. */
+static void test_latch(void)
+{
+    struct hs_final_request req = { HS_FINAL_NONE, NULL };
+
+    HS_EQ_I64(hs_final_latch(&req, HS_FINAL_POWEROFF, "the control socket"),
+              HS_FINAL_TAKEN);
+    HS_EQ_I64(req.action, HS_FINAL_POWEROFF);
+    HS_EQ_STR(req.by, "the control socket");
+    /* The same request twice is not a conflict. */
+    HS_EQ_I64(hs_final_latch(&req, HS_FINAL_POWEROFF, "SIGTERM"), HS_FINAL_SAME);
+    HS_EQ_STR(req.by, "the control socket");
+    /* A different verb while the machine is already going: lost, and the
+     * machine's mind does not change under it. */
+    HS_EQ_I64(hs_final_latch(&req, HS_FINAL_REBOOT, "ctrl-alt-del"),
+              HS_FINAL_IGNORED);
+    HS_EQ_I64(req.action, HS_FINAL_POWEROFF);
+    HS_EQ_STR(req.by, "the control socket");
+
+    /* "No power state" is not a request and never takes the latch. */
+    {
+        struct hs_final_request empty = { HS_FINAL_NONE, NULL };
+
+        HS_EQ_I64(hs_final_latch(&empty, HS_FINAL_NONE, "shutdown"),
+                  HS_FINAL_IGNORED);
+        HS_EQ_I64(empty.action, HS_FINAL_NONE);
+        HS_CHECK(empty.by == NULL);
+    }
+    /* Bad arguments do not claim anything. */
+    HS_EQ_I64(hs_final_latch(NULL, HS_FINAL_REBOOT, "x"), HS_FINAL_IGNORED);
+    {
+        struct hs_final_request r = { HS_FINAL_NONE, NULL };
+
+        HS_EQ_I64(hs_final_latch(&r, HS_FINAL_NONE, NULL), HS_FINAL_IGNORED);
+        HS_EQ_I64(hs_final_latch(&r, (enum hs_final_action)99, "x"),
+                  HS_FINAL_IGNORED);
+        HS_EQ_I64(r.action, HS_FINAL_NONE);
+    }
+}
+
 /* "Just stop the services": no syscall, no sync, no drama. */
 static void test_none_is_not_a_power_state(void)
 {
@@ -260,6 +301,7 @@ static const struct hs_test_case cases[] = {
     { "parse", test_parse },
     { "signal_table", test_signal_table },
     { "reboot_commands", test_reboot_commands },
+    { "latch", test_latch },
     { "none_is_not_a_power_state", test_none_is_not_a_power_state },
     { "poweroff_syncs_then_calls", test_poweroff_syncs_then_calls },
     { "reboot_and_halt_keep_their_verb", test_reboot_and_halt_keep_their_verb },

@@ -61,9 +61,7 @@ struct runtime {
     /* What the machine should end up as. Set by `poweroff`/`reboot`/`halt`,
      * by the immediate signal verbs, and by ctrl-alt-del; NONE while the
      * manager is only running. */
-    enum hs_final_action final;
-    /* The verbiage of the request, for one log line: who asked. */
-    const char *final_by;
+    struct hs_final_request final;
 };
 
 static void usage(FILE *out)
@@ -179,15 +177,28 @@ static int parse_args(int argc, char **argv, struct options *opts)
     return HS_PARSE_CONTINUE;
 }
 
-/* Shutdown, however it was asked for: the services first, then the loop quits
- * on its own when the last child is reaped. `force` skips the goodbyes. */
+/*
+ * Shutdown, however it was asked for: the services first, then the loop quits
+ * on its own when the last child is reaped. `force` skips the goodbyes.
+ *
+ * The verb is decided once. A machine that is already going down cannot change
+ * its mind -- "reboot" arriving during a poweroff would either be ignored after
+ * the fact or, worse, be acted on by a shutdown sequence that has already
+ * written its last line about powering off. So the first request that names a
+ * power state owns it, and later ones are logged and dropped. Urgency is the
+ * exception: a forced request still forces, because the reason to force (a
+ * service that will not leave) does not stop being true when the verb is
+ * already settled.
+ */
 static void begin_shutdown(struct runtime *rt, enum hs_final_action action,
                            const char *by, bool force)
 {
-    if (action != HS_FINAL_NONE) {
-        rt->final = action;
-        rt->final_by = by;
-    }
+    if (action != HS_FINAL_NONE &&
+        hs_final_latch(&rt->final, action, by) == HS_FINAL_IGNORED)
+        hs_log(HS_LOG_NOTICE,
+               "shutdown: already %s (asked by %s), ignoring %s from %s",
+               hs_final_verb(rt->final.action), rt->final.by,
+               hs_final_verb(action), by);
     if (!rt->sup) {
         hs_loop_quit(rt->loop);
         return;
@@ -625,20 +636,21 @@ int main(int argc, char **argv)
      * real machine: power off.
      */
     if (getpid() == 1) {
-        enum hs_final_action action = rt.final;
+        enum hs_final_action action = rt.final.action;
 
         if (action == HS_FINAL_NONE) {
             hs_log(HS_LOG_NOTICE,
                    "shutdown: nothing asked for a power state (%s); "
-                   "powering off", rt.final_by ? rt.final_by : "no request");
+                   "powering off",
+                   rt.final.by ? rt.final.by : "no request");
             action = HS_FINAL_POWEROFF;
         }
         hs_final_run_rest(action, in_container);
         /* Reached only when a container was not allowed to reboot: exiting is
          * what ends a container, and that is a clean stop, not a failure. */
-    } else if (rt.final != HS_FINAL_NONE) {
+    } else if (rt.final.action != HS_FINAL_NONE) {
         hs_log(HS_LOG_NOTICE, "shutdown: would %s (not pid 1)",
-               hs_final_infinitive(rt.final));
+               hs_final_infinitive(rt.final.action));
     }
 
     hs_control_close(rt.ctl);

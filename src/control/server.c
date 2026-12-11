@@ -466,7 +466,7 @@ void hs_control_close(struct hs_control *ctl)
 }
 
 void hs_control_set_final_target(struct hs_control *ctl,
-                                 enum hs_final_action *target)
+                                 struct hs_final_request *target)
 {
     if (ctl)
         ctl->final_p = target;

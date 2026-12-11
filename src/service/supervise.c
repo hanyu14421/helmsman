@@ -187,7 +187,7 @@ static void disarm_deadline(struct hs_service *svc)
     svc->deadline = NULL;
 }
 
-static void disarm_restart(struct hs_service *svc)
+void hs_supervisor_disarm_restart(struct hs_service *svc)
 {
     if (!svc->restart_timer)
         return;
@@ -213,7 +213,7 @@ bool hs_supervisor_settled(const struct hs_supervisor *sup)
     return true;
 }
 
-static void maybe_quit(struct hs_supervisor *sup)
+void hs_supervisor_maybe_quit(struct hs_supervisor *sup)
 {
     if (sup->quit_when_idle && hs_supervisor_idle(sup))
         hs_loop_quit(sup->loop);
@@ -226,7 +226,7 @@ void hs_supervisor_set_quit_when_settled(struct hs_supervisor *sup, bool on)
     if (!sup)
         return;
     sup->quit_when_settled = on;
-    maybe_quit(sup);
+    hs_supervisor_maybe_quit(sup);
 }
 
 bool hs_supervisor_idle(const struct hs_supervisor *sup)
@@ -259,7 +259,7 @@ void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
     if (!sup)
         return;
     sup->quit_when_idle = on;
-    maybe_quit(sup);
+    hs_supervisor_maybe_quit(sup);
 }
 
 /*
@@ -269,7 +269,7 @@ void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
  * log says the same thing the socket says.
  */
 /*
- * The event half of report_state(), also used by deps.c when a requirement
+ * The event half of hs_supervisor_report_state(), also used by deps.c when a requirement
  * takes a service down before it ever ran: that is a transition too, and a
  * subscriber waiting for the service to come up has to hear about it.
  * "failed" is derived, not a state: stopped, and stopped for a reason that is
@@ -290,7 +290,7 @@ void hs_service_announce(const struct hs_service *svc, bool failed)
     svc->sup->publish(svc->sup->publish_user, &ev);
 }
 
-static void report_state(const struct hs_service *svc)
+void hs_supervisor_report_state(const struct hs_service *svc)
 {
     bool failed = hs_state_is_failed(&svc->rt);
 
@@ -326,11 +326,11 @@ static void after_stop(struct hs_service *svc)
     struct hs_supervisor *sup = svc->sup;
     enum hs_restart_action action;
 
-    report_state(svc);
+    hs_supervisor_report_state(svc);
     /* Anything parked on this service may now be able to move. */
     hs_deps_notify(sup);
     if (sup->shutting_down) {
-        maybe_quit(sup);
+        hs_supervisor_maybe_quit(sup);
         return;
     }
     if (svc->rt.state != HS_SVC_STOPPED)
@@ -374,7 +374,7 @@ static void after_stop(struct hs_service *svc)
         hs_supervisor_fail_dependents(sup, svc);
     else
         hs_supervisor_stop_dependents(sup, svc);
-    maybe_quit(sup);
+    hs_supervisor_maybe_quit(sup);
 }
 
 static void on_stop_deadline(struct hs_loop *loop, void *user)
@@ -497,7 +497,7 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
                 /* The service may have finished while the command was still
                  * running, in which case its own reap already asked whether to
                  * quit and got "not yet". Ask again now that it is clear. */
-                maybe_quit(sup);
+                hs_supervisor_maybe_quit(sup);
                 continue;
             }
             /* Not ours (or already reaped): report, do not guess. */
@@ -539,7 +539,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         svc->start_pending = true;
         return -EBUSY;
     }
-    disarm_restart(svc);
+    hs_supervisor_disarm_restart(svc);
 
     rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
     if (rc != 0) {
@@ -550,9 +550,9 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
 
     if (svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
-        report_state(svc);
+        hs_supervisor_report_state(svc);
         hs_deps_notify(sup);
-        maybe_quit(sup);
+        hs_supervisor_maybe_quit(sup);
         return 0;
     }
 
@@ -573,9 +573,9 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     if (svc->cfg.type == HS_SVC_TYPE_SIMPLE)
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
     /* oneshot stays STARTING until it exits by itself */
-    report_state(svc);
+    hs_supervisor_report_state(svc);
     hs_deps_notify(sup);
-    maybe_quit(sup);
+    hs_supervisor_maybe_quit(sup);
     return 0;
 }
 
@@ -606,7 +606,8 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     /* Hard dependents go down first: they must not outlive what they need. */
     hs_supervisor_stop_dependents(sup, svc);
     svc->start_pending = false;
-    disarm_restart(svc);
+    svc->waiting_deps = false;
+    hs_supervisor_disarm_restart(svc);
     /* An explicit stop clears the restart history: the next failure starts
      * counting from zero, or a service stopped by hand would never restart. */
     svc->rt.restarts = 0;
@@ -620,8 +621,8 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     if (svc->pid <= 0) {
         /* Nothing was spawned (internal, or a start that failed early). */
         (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
-        report_state(svc);
-        maybe_quit(sup);
+        hs_supervisor_report_state(svc);
+        hs_supervisor_maybe_quit(sup);
         return 0;
     }
     begin_stop(svc);
@@ -639,43 +640,4 @@ struct hs_service *hs_supervisor_service_at(const struct hs_supervisor *sup,
     if (!sup || index >= sup->count)
         return NULL;
     return sup->services[index];
-}
-
-void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
-{
-    size_t i;
-
-    if (!sup)
-        return;
-    sup->shutting_down = true;
-    for (i = 0; i < sup->count; i++) {
-        struct hs_service *svc = sup->services[i];
-
-        /* Going down is a stop request, not a crash: without the transition
-         * the reap would record terminated-by-signal and the machine would
-         * report a failed unit on its way to power off. */
-        if (svc->rt.state == HS_SVC_STARTED &&
-            hs_state_apply(&svc->rt, HS_EV_STOP, NULL) == 0)
-            report_state(svc);
-        /* An ExecStop= that is running is part of "not going down": kill the
-         * command too, and let its own reap path notice. */
-        if (svc->stop_pid > 0)
-            (void)kill(svc->stop_pid, SIGKILL);
-        if (svc->pid > 0 && kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
-            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
-                         svc->name);
-    }
-    maybe_quit(sup);
-}
-
-void hs_supervisor_shutdown(struct hs_supervisor *sup)
-{
-    size_t i;
-
-    if (!sup)
-        return;
-    sup->shutting_down = true;
-    for (i = 0; i < sup->count; i++)
-        (void)hs_supervisor_stop(sup, sup->services[i]);
-    maybe_quit(sup);
 }

@@ -38,6 +38,20 @@ static bool in_range(enum hs_final_action action)
            (int)action <= (int)HS_FINAL_HALT;
 }
 
+enum hs_final_verdict hs_final_latch(struct hs_final_request *req,
+                                     enum hs_final_action action,
+                                     const char *by)
+{
+    if (!req || !in_range(action) || action == HS_FINAL_NONE)
+        return HS_FINAL_IGNORED;
+    if (req->action == HS_FINAL_NONE) {
+        req->action = action;
+        req->by = by;
+        return HS_FINAL_TAKEN;
+    }
+    return req->action == action ? HS_FINAL_SAME : HS_FINAL_IGNORED;
+}
+
 bool hs_final_parse(const char *text, enum hs_final_action *out)
 {
     size_t i;

@@ -452,8 +452,19 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                                               ? HS_FINAL_REBOOT
                                               : HS_FINAL_HALT;
 
-            if (ctl->final_p)
-                *ctl->final_p = action;
+            /* The first verb wins, and this one says so out loud when it
+             * loses: a client that asked for a reboot and watched the machine
+             * power off deserves the line that explains it. */
+            if (ctl->final_p) {
+                if (hs_final_latch(ctl->final_p, action, "the control socket") ==
+                    HS_FINAL_IGNORED)
+                    hs_log(HS_LOG_NOTICE,
+                           "shutdown: already %s (asked by %s), ignoring %s "
+                           "from the control socket",
+                           hs_final_verb(ctl->final_p->action),
+                           ctl->final_p->by, hs_final_verb(action));
+                action = ctl->final_p->action;
+            }
             (void)snprintf(say, sizeof(say), "%s", hs_final_gerund(action));
         }
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, say);

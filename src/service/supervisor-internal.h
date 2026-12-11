@@ -36,6 +36,15 @@ struct hs_supervisor {
 /* Defined in supervise.c: tell subscribers a service changed state. */
 void hs_service_announce(const struct hs_service *svc, bool failed);
 
+/* Defined in supervise.c: drop a service's restart timer, and tell subscribers
+ * it changed state. Both are used by the shutdown pass in stop-all.c. */
+void hs_supervisor_disarm_restart(struct hs_service *svc);
+void hs_supervisor_report_state(const struct hs_service *svc);
+
+/* Defined in supervise.c: quit the loop if the configured condition holds.
+ * Used by deps.c and commands.c too, so it is not static. */
+void hs_supervisor_maybe_quit(struct hs_supervisor *sup);
+
 /* Defined in deps.c. Gates a start on its dependencies:
  * 0 = go, -EAGAIN = queued (waiting_deps set), -HS_EDEPFAILED = a hard one failed. */
 int hs_deps_gate(struct hs_supervisor *sup, struct hs_service *svc);
