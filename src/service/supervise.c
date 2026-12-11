@@ -314,8 +314,13 @@ static void on_restart_timer(struct hs_loop *loop, void *user)
         hs_loop_timer_del(svc->restart_timer);
         svc->restart_timer = NULL;
     }
-    if (svc->sup->shutting_down)
+    if (svc->sup->shutting_down) {
+        /* The timer is gone and the service is not coming back: this may be
+         * the last thing the manager was waiting for, so ask. Returning in
+         * silence here leaves the loop running with every process dead. */
+        hs_supervisor_maybe_quit(svc->sup);
         return;
+    }
     hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)", svc->name,
            svc->rt.restarts);
     (void)hs_supervisor_start(svc->sup, svc);
@@ -348,6 +353,16 @@ static void after_stop(struct hs_service *svc)
     if (action == HS_RESTART_GIVE_UP)
         hs_log(HS_LOG_WARN, "service %s: giving up after %u restart(s)",
                svc->name, svc->rt.restarts);
+    /* A start asked for while this generation was still stopping is a request
+     * from outside, and outside does not queue behind the restart delay: the
+     * policy would have brought the service back anyway, but a caller asked and
+     * is waiting for it. The flag is cleared here because nothing else will:
+     * it is set by start-while-stopping and read exactly once. */
+    if (svc->start_pending) {
+        svc->start_pending = false;
+        (void)hs_supervisor_start(sup, svc);
+        return;
+    }
     if (action == HS_RESTART_NOW) {
         svc->rt.restarts++;
         if (svc->cfg.restart_delay_ms != 0 &&
@@ -358,11 +373,6 @@ static void after_stop(struct hs_service *svc)
                               &svc->restart_timer) == 0)
             return;
         svc->restart_timer = NULL;
-        (void)hs_supervisor_start(sup, svc);
-        return;
-    }
-    if (svc->start_pending) {
-        svc->start_pending = false;
         (void)hs_supervisor_start(sup, svc);
         return;
     }

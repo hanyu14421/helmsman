@@ -222,6 +222,12 @@ enum hs_restart_action hs_state_restart_decision(const struct hs_svc_runtime *rt
 
     if (rt->state != HS_SVC_STOPPED)
         return HS_RESTART_NONE;
+    /* We asked it to stop and it did. That is not a failure, and it is not a
+     * reason to come back: systemd keeps the same rule in forbid_restart.
+     * Without it Restart=always turns `stop` into `restart` one RestartSec
+     * later, and a --once run with such a unit never settles. */
+    if (rt->reason == HS_STOP_TERMREQUEST)
+        return HS_RESTART_NONE;
     failed = hs_state_is_failed(rt);
 
     if (cfg->restart == HS_RESTART_NO)

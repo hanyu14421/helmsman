@@ -352,10 +352,89 @@ static void test_stage(void)
     drop_scope(dir);
 }
 
+/* The refusals: every one of them is a case where the kernel file is not the
+ * shape we expect, and none of them may be mistaken for "the scope is empty"
+ * (which would let a shutdown leave processes behind) or for success. */
+static void test_edges(void)
+{
+    char root[] = "/tmp/hs-scope-edge-XXXXXX";
+    char dir[400];
+    char path[500];
+    char file[400];
+    struct hs_scope sc;
+    pid_t *pids = NULL;
+    size_t n = 0;
+    char long_dir[HS_SCOPE_PATH_MAX];
+
+    /* create under a parent that does not exist: the mkdir is what fails, and
+     * the errno is passed through instead of being turned into "no scope". */
+    HS_EQ_I64(hs_scope_create(&sc, "/nonexistent/hs-scope/scope"), -ENOENT);
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    /* The parent cgroup always has a cgroup.procs; leaving is a write there. */
+    join(path, sizeof(path), root, "cgroup.procs");
+    write_file(path, "1\n");
+    (void)snprintf(dir, sizeof(dir), "%s/scope", root);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    /* create on top of a regular file: the directory cannot be opened, and
+     * "there is no cgroup.procs under it" must not read as a live scope. */
+    (void)snprintf(file, sizeof(file), "%s/not-a-dir", root);
+    write_file(file, "x\n");
+    HS_EQ_I64(hs_scope_create(&sc, file), -ENOENT);
+
+    /* leave() has nowhere to go when the directory is at the top: "/scope"
+     * would leave "", and "scope" has no parent at all. */
+    (void)memset(&sc, 0, sizeof(sc));
+    (void)snprintf(sc.dir, sizeof(sc.dir), "/scope");
+    HS_EQ_I64(hs_scope_leave(&sc), -EINVAL);
+    (void)snprintf(sc.dir, sizeof(sc.dir), "scope");
+    HS_EQ_I64(hs_scope_leave(&sc), -EINVAL);
+    /* A trailing slash run is trimmed before the parent is taken: "<root>//"
+     * leaves "<root>", not "". */
+    (void)snprintf(sc.dir, sizeof(sc.dir), "%s//", root);
+    HS_EQ_I64(hs_scope_leave(&sc), 0);
+
+    (void)memset(long_dir, 'a', sizeof(long_dir) - 1);
+    long_dir[sizeof(long_dir) - 1] = '\0';
+    /* join against a directory whose path overflows the buffer. */
+    (void)memset(&sc, 0, sizeof(sc));
+    (void)snprintf(sc.dir, sizeof(sc.dir), "%s", long_dir);
+    HS_EQ_I64(hs_scope_join(&sc), -ENAMETOOLONG);
+    HS_CHECK(!hs_scope_empty(&sc));
+
+    /* events: only "populated 0" (with a newline or at the end) is empty. */
+    HS_CHECK(!hs_scope_events_empty(NULL));
+    HS_CHECK(!hs_scope_events_empty(""));
+    HS_CHECK(!hs_scope_events_empty("populated 1\n"));
+    HS_CHECK(!hs_scope_events_empty("populated 00\n"));
+    HS_CHECK(!hs_scope_events_empty("populated"));
+    HS_CHECK(!hs_scope_events_empty("populated 0x\n"));
+    HS_CHECK(hs_scope_events_empty("frozen 0\npopulated 0"));
+    HS_CHECK(hs_scope_events_empty("populated 0\n"));
+
+    /* An events file that is not there, or not readable, is "not empty":
+     * the scope is only empty when the kernel says so. */
+    join(path, sizeof(path), dir, "cgroup.procs");
+    write_file(path, "1\n");
+    HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
+    HS_CHECK(!hs_scope_empty(&sc));
+    join(path, sizeof(path), dir, "cgroup.events");
+    write_file(path, "populated 0\n");
+    HS_REQUIRE(chmod(path, 0000) == 0);
+    HS_CHECK(!hs_scope_empty(&sc));
+    HS_REQUIRE(chmod(path, 0644) == 0);
+    HS_CHECK(hs_scope_empty(&sc));
+
+    /* And a readable list is a list, not an error. */
+    HS_EQ_I64(hs_scope_pids(&sc, &pids, &n), 0);
+    HS_EQ_U64(n, 0); /* "1" is pid 1, which is never ours to end */
+    free(pids);
+    drop_scope(root);
+}
+
 static void test_bad_paths(void)
 {
     struct hs_scope sc;
-    char long_dir[HS_SCOPE_PATH_MAX + 32];
+    char long_dir[HS_SCOPE_PATH_MAX];
     pid_t *pids = NULL;
     size_t n = 0;
 
@@ -373,6 +452,7 @@ static const struct hs_test_case cases[] = {
     { "leave_and_kill", test_leave_and_kill },
     { "create", test_create },
     { "stage", test_stage },
+    { "edges", test_edges },
     { "bad_paths", test_bad_paths },
 };
 

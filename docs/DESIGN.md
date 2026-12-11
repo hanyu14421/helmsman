@@ -326,9 +326,9 @@ static inline bool is_failure(stopped_reason_t r) {
 dinit 区分当前状态与目标状态，每次状态变化后问一句"现在和目标一致吗"，不一致就朝目标再走一步。我们没有那个字段，取而代之的是四个明确的优先级——**每一个都只依赖局部信息**，所以不需要一个全局期望值来仲裁：
 
 1. **显式停止最硬**：`stop` 请求立即生效，清掉 `start_pending`，并让停止传播继续。谁想启动都得等它停完。
-2. **显式启动排在停止之后**：服务在 `STOPPING` 时收到 `start`，不打断停止，只置 `start_pending`，调用方拿到 `-EBUSY`（请求记住了，不是拒绝了）；停完立刻启动。停止中途打断会让 `ExecStop=` 和下一代进程同处一个停止事务里，`ExecStop=` 也就会对着一个它没见过的 pid 收尾。`test-deps` 的 `start_while_stopping_queues` 钉住这条：停止中 `start` 返回 `-EBUSY`、状态仍是 `STOPPING`、pid 没换，停止走完之后新的一代起来、`start_pending` 归零。
+2. **显式启动排在停止之后**：服务在 `STOPPING` 时收到 `start`，不打断停止，只置 `start_pending`，调用方拿到 `-EBUSY`（请求记住了，不是拒绝了）；停完立刻启动。停止中途打断会让 `ExecStop=` 和下一代进程同处一个停止事务里，`ExecStop=` 也就会对着一个它没见过的 pid 收尾。`test-restart` 的 `start_while_stopping_queues` 钉住这条：停止中 `start` 返回 `-EBUSY`、状态仍是 `STOPPING`、pid 没换，停止走完之后新的一代起来、`start_pending` 归零。
 3. **依赖释放与失败传播**：由停止边（`BindsTo=` / `PartOf=`）驱动，见 §7。它在"没有显式请求"时才起作用。
-4. **重启策略最后**：`Restart=` 只在停止不是显式请求、也没有人排队启动时生效。
+4. **重启策略最后**：`Restart=` 只在停止不是显式请求、也没有人排队启动时生效。判据是停止原因而不是"谁调的"：`hs_state_restart_decision()` 见到 `HS_STOP_TERMREQUEST`（我们请它停、它停了）直接返回"不重启"，与 systemd 的 `forbid_restart` 同一条规则。没有这条，`Restart=always` 会把一次 `stop` 变成 `RestartSec` 之后的一次 `restart`——服务停不下来，`--once` 永远不 settle。排队启动优先于重启延迟：`start_pending` 在 `after_stop()` 里先于 `RestartSec` 被消费，且只消费一次（残留的标志会让 `hs_supervisor_settled()` 永远为假）。`test-restart` 钉住这四条交界：三条并发 `start` 只产生一个后继（单位在启动时追加一行，最后数行数）、`start` 取消已武装的重启定时器、`start_pending` 不受 `RestartSec=5000` 影响、显式 `stop` 之后 `settled` 为真。
 
 这不是五个状态，也不是一个总会和事实走散的目标字段：状态机仍然是四态 + 派生 `failed`，期望值分散在"这次请求是谁发的"里。等 socket/timer 激活落地，需要仲裁的只有"多个激活源同时要求启动"——那时要加的是激活源的优先级，而不是 `target_state`。
 

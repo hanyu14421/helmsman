@@ -61,17 +61,6 @@ static void run_briefly(struct fixture *f)
     hs_loop_clear_quit(f->loop);
 }
 
-/* Same, but for as long as the test needs: an ExecStop= that sleeps 200 ms is
- * not over in 150. */
-static void run_ms(struct fixture *f, unsigned ms)
-{
-    if (hs_loop_timer_add(f->loop, hs_clock_monotonic_msec() + ms, quit_now,
-                          NULL, NULL) != 0)
-        return;
-    (void)hs_loop_run(f->loop);
-    hs_loop_clear_quit(f->loop);
-}
-
 static struct hs_service *add(struct fixture *f, const char *name,
                               enum hs_service_type type)
 {
@@ -403,77 +392,11 @@ static void test_part_of_failure_takes_dependent(void)
     fixture_close(&f);
 }
 
-/* A target that is coming back is not a target that went away: the restart
- * window must not tear the dependents down and leave them down. */
-static void test_restart_pending_does_not_propagate(void)
-{
-    struct fixture f;
-    struct hs_service *a;
-    struct hs_service *base;
 
-    HS_REQUIRE(fixture_open(&f));
-    base = add_failing(&f, "base.service");
-    base->cfg.restart = HS_RESTART_ALWAYS;
-    base->cfg.restart_delay_ms = 60;
-    a = add(&f, "top.service", HS_SVC_TYPE_INTERNAL);
-    binds(a, "base");
-    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
-    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
-    HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
 
-    run_briefly(&f); /* the target dies and its restart timer is armed */
-    HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
-    fixture_close(&f);
-}
 
-/* A start asked for while the old generation is still stopping is neither a
- * reason to interrupt the stop nor a request that is allowed to get lost: it
- * is parked, and it runs the moment the stop is over. The stop keeps its
- * hands on the process it was given -- two generations in one stop is the bug
- * this rule exists to prevent. */
-static void test_start_while_stopping_queues(void)
-{
-    struct fixture f;
-    struct hs_service *svc;
-    pid_t first;
 
-    HS_REQUIRE(fixture_open(&f));
-    svc = add(&f, "slow.service", HS_SVC_TYPE_SIMPLE);
-    svc->cfg.exec_start = hs_strdup("/bin/sh -c 'sleep 30'");
-    svc->cfg.exec_stop = hs_strdup("/bin/sh -c 'sleep 0.2'");
-    svc->cfg.restart = HS_RESTART_NO;
-    svc->cfg.stop_timeout_ms = 5000;
-    if (!svc->cfg.exec_start || !svc->cfg.exec_stop) {
-        HS_CHECK(!"out of memory");
-        fixture_close(&f);
-        return;
-    }
-    HS_EQ_ERR(hs_supervisor_start(f.sup, svc), 0);
-    run_briefly(&f);
-    HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
-    first = svc->pid;
-    HS_CHECK(first > 0);
 
-    /* The stop command runs for 200 ms: the state is STOPPING throughout. */
-    HS_EQ_ERR(hs_supervisor_stop(f.sup, svc), 0);
-    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPING);
-    HS_EQ_ERR(hs_supervisor_start(f.sup, svc), EBUSY);
-    HS_CHECK(svc->start_pending);
-    /* Still stopping: the request did not cut the stop short. */
-    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPING);
-    HS_EQ_I64((int)svc->pid, (int)first);
-
-    run_ms(&f, 500); /* the stop command finishes, the parked start runs */
-    HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
-    HS_CHECK(!svc->start_pending);
-    HS_CHECK(svc->pid > 0);
-    HS_CHECK(svc->pid != first);
-
-    /* Leave nothing behind. */
-    (void)hs_supervisor_stop(f.sup, svc);
-    run_ms(&f, 500);
-    fixture_close(&f);
-}
 
 static void test_link_twice_is_idempotent(void)
 {
@@ -599,9 +522,6 @@ int main(int argc, char **argv)
         { "requires_failure_keeps_dependent", test_requires_failure_keeps_dependent },
         { "binds_to_failure_takes_dependent", test_binds_to_failure_takes_dependent },
         { "part_of_failure_takes_dependent", test_part_of_failure_takes_dependent },
-        { "restart_pending_does_not_propagate",
-          test_restart_pending_does_not_propagate },
-        { "start_while_stopping_queues", test_start_while_stopping_queues },
         { "link_twice_is_idempotent", test_link_twice_is_idempotent },
         { "find", test_find },
         { "link_edges", test_link_edges },
