@@ -427,6 +427,11 @@ static void check_required(struct hs_service_config *cfg,
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "Type=internal has no process: ExecStop will never run",
                     NULL);
+    if (cfg->exec_start_pre.len > 0 && !needs_exec)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "this unit runs no process of its own: "
+                    "ExecStartPre will never run",
+                    NULL);
     /* Type=internal never runs ExecStart, so its spelling is not checked
      * either: warning about a line we documented as ignored is enough. */
     check_command("ExecStart", needs_exec ? cfg->exec_start : NULL, &cfg->cmd,

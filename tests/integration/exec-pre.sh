@@ -41,6 +41,19 @@ ExecStartPre=/bin/sh -c 'grep -q one $mark && echo two >>$mark'
 ExecStart=/bin/sh -c 'echo main >>$mark'
 UNIT
 
+# The start budget is over once the main process is up: a later stop must
+# get the *stop* clock. When both budgets shared one handle and the handle
+# kept its first callback, the stop timeout was delivered to the start
+# handler, which returned without escalating -- and a service that ignores
+# SIGTERM sat in STOPPING forever.
+cat >"$units/stubborn.service" <<UNIT4
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c 'echo pre >>$wrk/mark4'
+ExecStart=/bin/sh -c 'trap "" TERM; while :; do :; done'
+TimeoutStopSec=1s
+UNIT4
+
 # The preparation fails; the main process must never run.
 cat >"$units/broken.service" <<UNIT
 [Service]
@@ -120,6 +133,23 @@ wait_state "latepre.service=failed"
 ls "$wrk/mark3" >/dev/null 2>&1 && fail "latepre ran its main process"
 grep -q "still starting" "$wrk/mgr.log" ||
     fail "the preparation was not covered by the start budget"
+
+# Started with the start budget spent, then stopped: the SIGKILL escalation
+# has to happen, and the unit has to reach a settled state.
+wait_state "stubborn.service=started"
+grep -qx pre "$wrk/mark4" || fail "stubborn's preparation did not run"
+"$ctl" --socket="$ctl_sock" stop stubborn.service >/dev/null 2>&1 ||
+    fail "stopping stubborn failed"
+i=0
+while :; do
+    "$ctl" --socket="$ctl_sock" list >"$wrk/list" 2>&1 || fail "list failed"
+    grep -qE "stubborn.service=(stopped|failed)" "$wrk/list" && break
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "stubborn never left STOPPING: $(cat "$wrk/list")"
+    sleep 0.1
+done
+grep -q "ignored SIGTERM" "$wrk/mgr.log" ||
+    fail "the stop timeout did not escalate to SIGKILL"
 
 # The record names the reason rather than a bare failure.
 grep -q "ExecStartPre exited" "$wrk/mgr.log" ||

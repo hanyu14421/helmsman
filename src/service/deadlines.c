@@ -3,11 +3,16 @@
  *
  * A service has exactly two budgets that can run out, and both end the same
  * way: the supervisor stops waiting and does the thing itself. The start
- * budget belongs to a oneshot that has not finished; the stop budget belongs
- * to a process that has not left. They share one timer per service, because a
- * service is never starting and stopping at the same time -- and sharing it is
- * what makes "change your mind" free: entering the stop phase just re-arms the
- * same handle with the other number.
+ * budget covers a service that has not finished starting -- a oneshot still
+ * running, or a preparation command that never returned; the stop budget
+ * belongs to a process that has not left.
+ *
+ * They share one handle per service but not the same callback, and that is
+ * the reason arm() never re-arms: hs_loop_timer_rearm() changes the deadline
+ * and keeps whoever was attached to the handle. A service that is stopped
+ * while its start budget is still armed would then have its stop timeout
+ * delivered to on_start_deadline(), which sees a state that is no longer
+ * STARTING and returns -- leaving an ignored SIGTERM in STOPPING forever.
  *
  * Kept out of supervise.c because both reactions are policies with numbers in
  * them, and a policy that lives next to the state machine reads like part of
@@ -27,15 +32,15 @@
 static void on_stop_deadline(struct hs_loop *loop, void *user);
 static void on_start_deadline(struct hs_loop *loop, void *user);
 
+/* A fresh timer every time: the handler is part of what is being armed, and
+ * re-arming would keep the old one. The allocation is the price of not having
+ * two clocks that can silently swap their reactions. */
 static void arm(struct hs_service *svc, uint64_t delay_ms,
                 hs_loop_timer_handler handler)
 {
     uint64_t deadline = hs_clock_monotonic_msec() + delay_ms;
 
-    if (svc->deadline) {
-        (void)hs_loop_timer_rearm(svc->deadline, deadline);
-        return;
-    }
+    hs_service_deadline_clear(svc);
     if (hs_loop_timer_add(svc->sup->loop, deadline, handler, svc,
                           &svc->deadline) != 0)
         svc->deadline = NULL;

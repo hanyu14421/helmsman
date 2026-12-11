@@ -264,6 +264,24 @@ static void test_exec_start_pre_accumulates(void)
     hs_service_config_free(&cfg);
 }
 
+/* A unit with no process of its own cannot run a preparation command, and a
+ * loader that accepts it silently leaves the author believing it will. */
+static void test_exec_start_pre_never_runs(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nExecStartPre=/bin/a\n"),
+              0);
+    HS_EQ_U64(diags.warnings, 1);
+    HS_EQ_STR(diags.items[0].message,
+              "this unit runs no process of its own: "
+              "ExecStartPre will never run");
+    hs_service_config_free(&cfg);
+}
+
 static void test_environment_needs_equals(void)
 {
     struct hs_service_config cfg;
@@ -624,6 +642,7 @@ int main(int argc, char **argv)
         { "duplicate-scalar", test_duplicate_scalar_warns_last_wins },
         { "required-exec", test_required_exec },
         { "exec-start-pre", test_exec_start_pre_accumulates },
+        { "exec-start-pre-never-runs", test_exec_start_pre_never_runs },
         { "environment", test_environment_needs_equals },
         { "environment-names", test_environment_names_are_checked },
         { "empty-value", test_empty_value_resets },

@@ -503,8 +503,14 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
             hs_log(HS_LOG_WARN, "service %s: readiness channel not watched",
                    svc->name);
     }
-    if (svc->cfg.type == HS_SVC_TYPE_SIMPLE)
+    if (svc->cfg.type == HS_SVC_TYPE_SIMPLE) {
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+        /* The start is over: the budget that covered ExecStartPre= and the
+         * fork has nothing left to wait for. Leaving it armed would put a
+         * start clock on a running service -- and its stop, arriving later,
+         * would have to displace it. */
+        hs_service_deadline_clear(svc);
+    }
     /* oneshot stays STARTING until it exits by itself -- and that is the only
      * state a start deadline can catch. */
     /* Already armed while ExecStartPre= ran: the budget covers the whole

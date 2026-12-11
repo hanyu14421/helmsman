@@ -484,8 +484,11 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 - **一次一个，按书写顺序**：`pre_done` 记到第几条，`pre_pid` 记活着的那个。并发的准备命令等于没有顺序，而没有顺序的 `ExecStartPre=` 和一堆 `ExecStart=` 前缀命令没区别。
 - **第一个非零就中止**：`START_FAILED` 带着真实的退出码/信号，`ExecStart=` 一次也不跑，`Restart=` 看到的是"这一代根本没起来"。`pre_done` 归零，下一次 start 从第一条重来。
+- **一个服务只有一个 deadline handle，但从不 re-arm**：启动预算与停止预算共用一个 timer，callback 却是两个（`on_start_deadline` / `on_stop_deadline`）。`hs_loop_timer_rearm()` 只换时刻、保住原来挂上去的 handler，所以"启动预算还没到就停止"会让停止超时被送进启动回调——它看见状态不是 `STARTING` 就返回，忽略 SIGTERM 的服务于是永远留在 `STOPPING`。`arm()` 因此每次先 `clear` 再新建：分配一次 timer 的代价，换"两个时钟不会悄悄对调反应"。
+- **`Type=simple` 进 `STARTED` 就清掉启动预算**：预算是从 `Starting` 到"进程已经起来"的那段等待，服务跑起来之后它没有要等的东西了。留着它会让一个运行中的服务仍挂着一只启动时钟，停止时必须去顶掉它。
 - **`TimeoutStartSec=` 覆盖准备阶段**：`hs_supervisor_start()` 在进入准备列表时就 arm 启动预算，`spawn_main()` 看到 `svc->deadline` 已存在就不再 arm（否则准备花掉的时间会被悄悄续上）。到点时 `svc->pid <= 0`，杀的是 `pre_pid`，不是并不存在的服务。
 - **准备期间收到 stop**：`pid <= 0` 的停止分支发现 `pre_pid > 0`，`SIGKILL` 它并置 `pre_abandoned`——那个退出属于一次被放弃的启动，`on_reap()` 认出标记后只清字段，不推进状态、不再 spawn。一个"停完了"的单元背后不能还挂着我们自己的子进程。
+- **不跑进程的单元不能有准备命令**：`Type=internal`、`.socket`、`.timer` 自己没有进程，`ExecStartPre=` 永远没有执行者。加载期给一条警告（和 `ExecStop=` 一样），而不是在 `hs_supervisor_start()` 的分支里被静默跳过——写下来却不跑，等于骗人。
 - **进程归属靠三个查找**（`src/service/lookup.c`）：`service_by_pid`（服务本体）、`service_by_stop_pid`（`ExecStop=`）、`service_by_pre_pid`（`ExecStartPre=`）。一只 pid 只属于其中一个，`on_reap()` 按它们生命周期的顺序问，问不到才是"不是我们的"。
 
 ### 10.0.1 停止期间的退出：算不算"停住了"

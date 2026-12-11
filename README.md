@@ -154,7 +154,10 @@ successfully. The first non-zero exit (or signal) ends the start there: the
 unit goes to `failed` and `ExecStart=` never runs. They share `ExecStart=`'s
 quoting, environment, `WorkingDirectory=` and `StandardOutput=`, and
 `TimeoutStartSec=` covers them -- a preparation step that hangs holds the
-start budget, not the boot.
+start budget, not the boot, and the budget ends the moment a `Type=simple`
+service is up, so the stop timeout that comes later gets its own clock.
+A unit with no process of its own (`Type=internal`, a `.socket`, a
+`.timer`) cannot run them: the loader warns instead of ignoring the lines.
 
 `Requires=` is a start gate: if the dependency stops, this service keeps
 running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.
