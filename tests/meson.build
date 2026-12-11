@@ -107,6 +107,12 @@ test('reload',
   timeout: 60,
   suite: 'integration')
 
+test('subscribe',
+  find_program('integration/subscribe.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('catlog',
   find_program('integration/catlog.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

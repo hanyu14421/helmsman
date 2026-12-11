@@ -27,7 +27,14 @@ struct hs_supervisor {
     bool quit_when_settled;
     bool deps_linked;
     bool notifying; /* re-entry guard for hs_deps_notify() */
+    /* Where state changes are announced (the control socket's subscribers).
+     * NULL until a control plane opens; the manager runs fine without one. */
+    hs_event_publish_fn publish;
+    void *publish_user;
 };
+
+/* Defined in supervise.c: tell subscribers a service changed state. */
+void hs_service_announce(const struct hs_service *svc, bool failed);
 
 /* Defined in deps.c. Gates a start on its dependencies:
  * 0 = go, -EAGAIN = queued (waiting_deps set), -HS_EDEPFAILED = a hard one failed. */

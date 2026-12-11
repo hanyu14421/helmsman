@@ -356,7 +356,7 @@ static inline bool is_failure(stopped_reason_t r) {
 ### 9.1.1 落地结论（M3 第一块）
 
 - **线路格式**：`HELMSMAN <版本>` 握手 → `OK <版本>`；命令 `<id> <verb> [arg [rest]]`（id 可省，省时为 0）；应答 `DONE <id> <payload>` / `FAILED <id> <reason>`，以及长应答用的 `DATA <id> <chunk>`。一行一条，payload 里没有换行，客户端按行读即可。
-- **本期全部同步**：命令回 `DONE` 时结果已确定。`catlog` 虽然分多行回，但仍是同步的（读环、发包、收尾都在一次应答里）；`ACCEPTED` 留给将来真正异步的命令（`subscribe`），现在不做，是因为没有异步工作却先发 `ACCEPTED` 是空头承诺。
+- **命令全部同步应答，事件才是异步的**：命令回 `DONE` 时结果已确定，`catlog` 虽然分多行回，也仍在一次应答里；真正长在时间上的只有 `subscribe`——它先回 `DONE subscribed`，之后同一连接上陆续收到 `EVENT` 行（§9.1.2）。不做 `ACCEPTED`：立刻能给出结果的命令再套一层"已接受"，只是把一次交换变成两次。
 - **`<id>` 现在就存在**：客户端不必解析自己的 id 回来，格式已经定型，加异步时不用改协议。
 - **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `reload` / `enable <unit>` / `disable <unit>` / `mask <unit>` / `unmask <unit>` / `catlog <unit> [bytes]` / `shutdown` / `version`。单元名可带可不带 `.service`。
 - **`DATA` 是长应答的分块**：`catlog` 的字节按 96 字节一块发出，每块一行 `DATA <id> <chunk>`，块内转义（`\\`、`\n`、`\r`、其余非可打印用一个 `\xNN`），最后仍以 `DONE <id> "<N> bytes, <M> dropped"` 收尾。转义让任意字节（包括二进制输出）都能塞进"一行一条"的格式，而不需要第二条线路、也不需要 base64。客户端看到 `DATA` 就说明这是一条流，收尾摘要打到 stderr，stdout 只留真正的日志字节。空日志也发一条空 `DATA`：客户端因此不必靠"有没有 `DATA`"猜命令类型。
@@ -372,8 +372,20 @@ static inline bool is_failure(stopped_reason_t r) {
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
 - **连接 fd 必须 close-on-exec，且断开时显式 `hs_loop_del_fd()`。** 只有 `close()` 是不够的：服务的子进程会继承控制连接的 fd，引用计数不归零，epoll 里的注册不会消失，于是每个已断开的连接都留下一个水平触发的 `EPOLLHUP`，事件循环空转、后续命令全部超时。这个故障只在"控制面 + 真子进程"同时出现时才会暴露，集成测试里 `start` 之后的连续 `list` 是它的回归用例。
 - **连接上限 8，行上限 512 字节**。超长行回 `FAILED 0 line too long` 并断开，不无限缓冲。
+### 9.1.2 订阅与异步应答
+
+- **`subscribe` 把一条连接变成流**：`DONE <id> subscribed` 之后，这条连接上每发生一次状态迁移就来一行
+  `EVENT <unit> <state> reason=<r> exit=<n> signal=<n>`；`unsubscribe` 退出订阅、连接回到"一问一答"。事件没有 id——它不回答任何请求，它只是发生。单位、状态、原因是固定词表（`starting`/`started`/`stopping`/`stopped`/`failed`，以及 `hs_stop_reason_name()` 的那几个），单元名不含空格，所以三者都不转义、客户端按空格切即可。
+- **只有状态迁移，没有日志**：能轮询的东西（`status`、`catlog`）不需要推；轮询不到"这一刻变了"才需要。日志增量是另一套语义（丢字节、按服务环形缓冲），真要做应该在 `catlog` 上加 `follow`，而不是让事件流兼职。
+- **`failed` 是派生词不是状态**：它的意思是"停着，且停的原因算失败"。订阅者因此不必知道 `hs_state_is_failed()` 那张表就能区分"它做完了"和"它倒了"。依赖失败导致没启动也是迁移，也发一行（`test-supervise` 的 `events` 用例钉住）。
+- **发源点只有一个**：`report_state()`——启动成功、exec 失败、退出、停止、依赖失败最后都汇到它。这是"订阅者听到的恰好等于日志里写的那一行"的原因，也是不会漏发/重发的保证。
+- **应答走进每个连接的出队缓冲，不直接写 socket**：上一版是阻塞 `write()`，一个不读的客户端（`catlog` 打了半个终端就挂住、或订阅者睡死）能把 PID 1 卡在写系统调用里。现在 fd 是 `O_NONBLOCK`，回复与 `EVENT` 都 append 到每连接 8 KiB 的缓冲（`struct hs_ctl_out`），可写事件来了再冲刷；缓冲满 = 这个客户端不想读了，直接断开并记一条 warn，绝不为了它阻塞。
+- **缓冲是先紧后冲**：`hs_ctl_conn_send()` 在缓冲过一半时先冲刷一次再 append，所以一条几千字节的 `catlog` 不需要一次性装进队列——只有真正不读的客户端才会走到"满"。
+- **整行或没有**：append 只接受完整的一行，半行会让下一条回复接在别人后面。冲刷前的压缩只做一次 memmove，不做环形缓冲：8 KiB 里绕来绕去的复杂度换不来任何东西。
+- **`shutdown` 前冲一次队列**：循环停下来之后没人再冲刷，所以这条命令的应答先 `hs_ctl_flush_all()`（最多 poll 100 ms）再关服，"正在关闭"不会变成客户端看到的掉线。
+- **订阅者断开就是普通断线**：没有清理逻辑，也没有"最后一个订阅者走了要做什么"——事件推给连接，连接没了就不推。
 - **有控制面时不自动退出**：`quit_when_idle` 只在没有控制面的开发模式下启用，"全部停了"是客户端可以再拉起来的状态。
-- 客户端 `helmsmanctl` 只做"连一次、发一条、打一行"，重试/等待属于管理器。
+- 客户端 `helmsmanctl` 只做"连一次、发一条、打一行"（`subscribe` 是唯一例外：发一条，然后一直打），重试/等待属于管理器。
 
 ### 9.2 通知面（服务 → 管理器）
 

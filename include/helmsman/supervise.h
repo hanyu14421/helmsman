@@ -19,6 +19,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/ring.h"
 #include "helmsman/env.h"
+#include "helmsman/event.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
 #include "helmsman/unit.h"
@@ -31,6 +32,7 @@
 /* HS_ENV_NAME_MAX / HS_ENV_VALUE_MAX / HS_ENV_MAX live in env.h */
 
 struct hs_supervisor;
+struct hs_event;
 
 struct hs_service {
     char name[HS_SERVICE_NAME_MAX];
@@ -64,6 +66,14 @@ struct hs_service {
 };
 
 int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out);
+
+/*
+ * Where to announce state changes. Passing NULL (or closing the control
+ * plane) turns publishing off again; every call site tolerates a missing
+ * sink, because a manager without a control socket is a normal manager.
+ */
+void hs_supervisor_set_event_sink(struct hs_supervisor *sup,
+                                  hs_event_publish_fn fn, void *user);
 void hs_supervisor_free(struct hs_supervisor *sup);
 
 struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name);

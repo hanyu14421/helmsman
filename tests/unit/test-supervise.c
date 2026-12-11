@@ -5,6 +5,7 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
+#include "helmsman/event.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
 #include "helmsman/str.h"
@@ -290,6 +291,91 @@ static void test_stop_escalates(void)
     fixture_close(&f);
 }
 
+struct recorder {
+    int calls;
+    char unit[HS_SERVICE_NAME_MAX];
+    char state[16];
+    char reason[32];
+    int exit_code;
+    int term_signal;
+};
+
+static void record_event(void *user, const struct hs_event *ev)
+{
+    struct recorder *r = user;
+
+    r->calls++;
+    (void)snprintf(r->unit, sizeof(r->unit), "%s", ev->unit);
+    (void)snprintf(r->state, sizeof(r->state), "%s", ev->state);
+    (void)snprintf(r->reason, sizeof(r->reason), "%s", ev->reason);
+    r->exit_code = ev->exit_code;
+    r->term_signal = ev->term_signal;
+}
+
+/*
+ * One line per transition, and the derived "failed" word: a subscriber must
+ * not have to know the stop-reason table to tell "it finished" from "it fell
+ * over". Without a sink the same transitions must be silent (and not crash) --
+ * the manager is expected to run with no control plane at all.
+ */
+static void test_events(void)
+{
+    struct fixture f;
+    struct recorder r;
+    struct hs_service *svc;
+
+    (void)memset(&r, 0, sizeof(r));
+    HS_REQUIRE(fixture_open(&f));
+    hs_supervisor_set_event_sink(f.sup, record_event, &r);
+    svc = hs_service_create(f.sup, "announced");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.type = HS_SVC_TYPE_INTERNAL;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_EQ_I64(r.calls, 1);
+    HS_EQ_STR(r.unit, "announced");
+    HS_EQ_STR(r.state, "started");
+    /* It has never stopped, so there is no reason yet: "unknown", not a
+     * lie dressed up as "normal". */
+    HS_EQ_STR(r.reason, "unknown");
+
+    /* An internal service has no process: stopping it goes straight through
+     * STOPPING to STOPPED, and the client hears the state it ended in. */
+    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+    HS_EQ_I64(r.calls, 2);
+    HS_EQ_STR(r.state, "stopped");
+    HS_EQ_STR(r.reason, "stop-requested");
+    HS_EQ_I64(r.exit_code, -1);
+    HS_EQ_I64(r.term_signal, 0);
+
+    /* A start that never got as far as exec is a failure, and is told apart
+     * from a stop by the word "failed" alone. */
+    {
+        struct hs_service *bad = hs_service_create(f.sup, "bad-exec");
+
+        HS_REQUIRE(bad != NULL);
+        bad->cfg.type = HS_SVC_TYPE_SIMPLE;
+        /* Owned by the config (freed with it), so it cannot be a literal. */
+        bad->cfg.exec_start = strdup("/nonexistent/helmsman-test-command");
+        HS_REQUIRE(bad->cfg.exec_start != NULL);
+        r.calls = 0;
+        (void)hs_supervisor_start(f.sup, bad);
+        HS_EQ_I64(r.calls, 1);
+        HS_EQ_STR(r.unit, "bad-exec");
+        HS_EQ_STR(r.state, "failed");
+        HS_EQ_STR(r.reason, "exec-failed");
+    }
+
+    /* Sink removed: the same calls say nothing and touch nothing. */
+    hs_supervisor_set_event_sink(f.sup, NULL, NULL);
+    svc->rt.reason = HS_STOP_NORMAL;
+    svc->rt.state = HS_SVC_STOPPED;
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_EQ_I64(r.calls, 1); /* still 1: the "failed" event above */
+
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -300,6 +386,7 @@ int main(int argc, char **argv)
         { "refusals", test_refusals },
         { "restart-cycle", test_restart_cycle },
         { "stop-escalates", test_stop_escalates },
+        { "events", test_events },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

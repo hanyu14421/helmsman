@@ -4,6 +4,7 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/control.h"
+#include "helmsman/event.h"
 
 #include "framework/hs_test.h"
 
@@ -283,6 +284,92 @@ static void test_verb_names(void)
     HS_CHECK(!hs_ctl_verb_needs_arg(HS_CTL_UNKNOWN));
 }
 
+/* `subscribe` takes no argument: it is about the connection, not a unit. */
+static void test_subscribe(void)
+{
+    struct hs_ctl_request req;
+
+    HS_EQ_I64(parse("subscribe", &req), 0);
+    HS_CHECK(req.verb == HS_CTL_SUBSCRIBE);
+    HS_CHECK(!hs_ctl_verb_needs_arg(HS_CTL_SUBSCRIBE));
+    HS_EQ_I64(parse("unsubscribe", &req), 0);
+    HS_CHECK(req.verb == HS_CTL_UNSUBSCRIBE);
+    HS_EQ_STR(hs_ctl_verb_name(HS_CTL_SUBSCRIBE), "subscribe");
+}
+
+static void test_event_line(void)
+{
+    struct hs_event ev = {
+        .kind = HS_EVENT_STATE,
+        .unit = "web.service",
+        .state = "failed",
+        .reason = "exited-nonzero",
+        .exit_code = 3,
+        .term_signal = 0,
+    };
+    char buf[HS_CTL_LINE_MAX];
+    int n;
+
+    n = hs_ctl_reply_event(buf, sizeof(buf), &ev);
+    HS_CHECK(n > 0);
+    HS_EQ_STR(buf, "EVENT web.service failed reason=exited-nonzero exit=3 signal=0\n");
+
+    /* Every field is mandatory: a half-filled event would print "(null)". */
+    HS_EQ_I64(hs_ctl_reply_event(buf, sizeof(buf), NULL), -ENOSPC);
+    ev.unit = NULL;
+    HS_EQ_I64(hs_ctl_reply_event(buf, sizeof(buf), &ev), -ENOSPC);
+    ev.unit = "x";
+    ev.state = NULL;
+    HS_EQ_I64(hs_ctl_reply_event(buf, sizeof(buf), &ev), -ENOSPC);
+
+    /* A buffer one byte short of the line is refused, not truncated. */
+    ev.state = "started";
+    ev.reason = "normal";
+    n = hs_ctl_reply_event(buf, 100, &ev);
+    HS_CHECK(n > 0);
+    HS_EQ_I64(hs_ctl_reply_event(buf, (size_t)n, &ev), -ENOSPC);
+}
+
+/*
+ * The outgoing queue: whole replies only, compaction before giving up, and a
+ * connection that really is full is told so instead of being half-written.
+ */
+static void test_out_queue(void)
+{
+    struct hs_ctl_out out;
+    char big[64];
+
+    hs_ctl_out_reset(&out);
+    HS_EQ_U64(hs_ctl_out_pending(&out), 0);
+    HS_CHECK(hs_ctl_out_append(&out, "abc", 3));
+    HS_CHECK(hs_ctl_out_append(&out, "de", 2));
+    HS_EQ_U64(hs_ctl_out_pending(&out), 5);
+    HS_CHECK(memcmp(hs_ctl_out_data(&out), "abcde", 5) == 0);
+
+    hs_ctl_out_consume(&out, 2);
+    HS_EQ_U64(hs_ctl_out_pending(&out), 3);
+    HS_CHECK(memcmp(hs_ctl_out_data(&out), "cde", 3) == 0);
+    hs_ctl_out_consume(&out, 3);
+    HS_EQ_U64(hs_ctl_out_pending(&out), 0);
+
+    /* Fill with sent bytes plus a live tail, then force a compaction. */
+    hs_ctl_out_reset(&out);
+    (void)memset(big, 'x', sizeof(big));
+    while (hs_ctl_out_pending(&out) < HS_CTL_OUT_MAX - 10) {
+        if (!hs_ctl_out_append(&out, big, sizeof(big)))
+            break;
+    }
+    hs_ctl_out_consume(&out, HS_CTL_OUT_MAX - 20);
+    HS_EQ_U64(hs_ctl_out_pending(&out), 20);
+    (void)memset(big, 'y', sizeof(big));
+    HS_CHECK(hs_ctl_out_append(&out, big, sizeof(big)));
+    HS_EQ_U64(hs_ctl_out_pending(&out), 20 + sizeof(big));
+
+    /* An append that cannot fit anywhere is refused as a whole. */
+    HS_CHECK(!hs_ctl_out_append(&out, big, HS_CTL_OUT_MAX));
+    HS_EQ_U64(hs_ctl_out_pending(&out), 20 + sizeof(big));
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -299,6 +386,9 @@ int main(int argc, char **argv)
         { "escape-rejects", test_escape_rejects },
         { "data-reply", test_data_reply },
         { "verb-names", test_verb_names },
+        { "subscribe", test_subscribe },
+        { "event-line", test_event_line },
+        { "out-queue", test_out_queue },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

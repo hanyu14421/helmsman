@@ -9,6 +9,7 @@ core_sources = files(
   'boot/ids.c',
   'control/protocol.c',
   'control/server.c',
+  'control/commands.c',
   'core/clock.c',
   'core/loop.c',
   'core/loop-timer.c',

@@ -190,8 +190,11 @@ static void mark_failed(struct hs_service *svc)
 {
     if (svc->rt.state == HS_SVC_STOPPED &&
         hs_state_apply(&svc->rt, HS_EV_DEP_FAILED, NULL) == 0)
+    {
         hs_log(HS_LOG_WARN, "service %s: not started, a requirement failed",
                svc->name);
+        hs_service_announce(svc, true);
+    }
 }
 
 /*

@@ -7,6 +7,7 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/control.h"
+#include "helmsman/event.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -51,6 +52,8 @@ static const struct {
     { "unmask", HS_CTL_UNMASK, true, false, false },
     { "reload", HS_CTL_RELOAD, false, false, false },
     { "catlog", HS_CTL_CATLOG, true, true, true },
+    { "subscribe", HS_CTL_SUBSCRIBE, false, false, false },
+    { "unsubscribe", HS_CTL_UNSUBSCRIBE, false, false, false },
     { "shutdown", HS_CTL_SHUTDOWN, false, false, false },
     { "version", HS_CTL_VERSION, false, false, false },
 };
@@ -361,6 +364,70 @@ int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *rea
 int hs_ctl_reply_data(char *buf, size_t cap, unsigned long id, const char *chunk)
 {
     return format_reply(buf, cap, "DATA", id, chunk ? chunk : "");
+}
+
+int hs_ctl_reply_event(char *buf, size_t cap, const struct hs_event *ev)
+{
+    int n;
+
+    if (!buf || !ev || cap == 0)
+        return -ENOSPC;
+    if (!ev->unit || !ev->state || !ev->reason)
+        return -ENOSPC;
+    n = snprintf(buf, cap, "EVENT %s %s reason=%s exit=%d signal=%d\n",
+                 ev->unit, ev->state, ev->reason, ev->exit_code,
+                 ev->term_signal);
+    if (n < 0 || (size_t)n >= cap)
+        return -ENOSPC;
+    return n;
+}
+
+void hs_ctl_out_reset(struct hs_ctl_out *out)
+{
+    out->len = 0;
+    out->off = 0;
+}
+
+size_t hs_ctl_out_pending(const struct hs_ctl_out *out)
+{
+    return out->len - out->off;
+}
+
+const char *hs_ctl_out_data(const struct hs_ctl_out *out)
+{
+    return out->buf + out->off;
+}
+
+void hs_ctl_out_consume(struct hs_ctl_out *out, size_t n)
+{
+    out->off += n;
+    if (out->off >= out->len)
+        hs_ctl_out_reset(out);
+}
+
+/*
+ * Appends a whole reply or nothing: a half-written line would be worse than a
+ * dropped client, because the next append would complete it with someone
+ * else's bytes. When the space at the tail is short but the space at the
+ * front (already sent) is not, move the remainder down first.
+ */
+bool hs_ctl_out_append(struct hs_ctl_out *out, const char *s, size_t n)
+{
+    size_t pending;
+
+    if (!s || n == 0)
+        return true;
+    if (out->off > 0 && out->len + n > sizeof(out->buf)) {
+        pending = out->len - out->off;
+        memmove(out->buf, out->buf + out->off, pending);
+        out->len = pending;
+        out->off = 0;
+    }
+    if (out->len + n > sizeof(out->buf))
+        return false;
+    memcpy(out->buf + out->len, s, n);
+    out->len += n;
+    return true;
 }
 
 size_t hs_ctl_escape(char *out, size_t cap, const char *in, size_t n)

@@ -44,6 +44,7 @@ static void usage(FILE *out)
         "  unmask <unit>        undo mask\n"
         "  reload               re-read the unit directories\n"
         "  catlog <unit> [n]    the last n bytes it wrote (default 4096)\n"
+        "  subscribe            print state changes as they happen\n"
         "  shutdown             stop everything and exit\n"
         "  version              protocol and version\n");
 }
@@ -176,6 +177,30 @@ static int emit_reply(int fd, char *reply, size_t cap)
     }
 }
 
+/*
+ * `subscribe`: after its DONE the connection keeps talking -- one EVENT line
+ * per state change, for as long as both ends live. Ctrl-C closes the socket,
+ * which the manager sees as an ordinary disconnect; there is nothing to clean
+ * up on its side.
+ */
+static int stream_events(int fd)
+{
+    char line[HS_CTL_LINE_MAX];
+
+    for (;;) {
+        int rc = read_line(fd, line, sizeof(line));
+
+        if (rc == -2)
+            return 0; /* the manager went away: that is the end */
+        if (rc != 0) {
+            (void)fprintf(stderr, "helmsmanctl: lost the connection\n");
+            return 1;
+        }
+        (void)printf("%s\n", line);
+        (void)fflush(stdout);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *path = HS_CTL_DEFAULT_PATH;
@@ -187,6 +212,10 @@ int main(int argc, char **argv)
     int fd;
     int i;
     int rc;
+
+    /* A subscriber's output is a stream, and whoever reads it may be a pipe:
+     * line buffering means each EVENT is out before the next one happens. */
+    (void)setvbuf(stdout, NULL, _IOLBF, 0);
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -259,6 +288,8 @@ int main(int argc, char **argv)
     }
 
     rc = emit_reply(fd, reply, sizeof(reply));
+    if (rc == 0 && strcmp(verb, "subscribe") == 0)
+        rc = stream_events(fd);
     (void)close(fd);
     return rc;
 }

@@ -50,6 +50,8 @@ enum hs_ctl_verb {
     HS_CTL_UNMASK,
     HS_CTL_RELOAD,
     HS_CTL_CATLOG,
+    HS_CTL_SUBSCRIBE,
+    HS_CTL_UNSUBSCRIBE,
     HS_CTL_SHUTDOWN,
     HS_CTL_VERSION,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */
@@ -96,6 +98,39 @@ int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *rea
  * output never breaks the line framing.
  */
 int hs_ctl_reply_data(char *buf, size_t cap, unsigned long id, const char *chunk);
+
+/*
+ * `EVENT ...`: one state transition for a subscribed connection. No id: these
+ * do not answer anything, they just happen. The unit, state and reason fields
+ * come from a fixed vocabulary (unit names cannot contain a space; the others
+ * are literals from hs_state_name()/hs_stop_reason_name()), so they travel
+ * unescaped and a client can split on spaces.
+ */
+struct hs_event;
+int hs_ctl_reply_event(char *buf, size_t cap, const struct hs_event *ev);
+
+/*
+ * The outgoing side of a connection.
+ *
+ * A client that stops reading must never be able to stop the manager, so
+ * nothing here writes to the socket directly: replies are appended to this
+ * buffer and the loop flushes it when the descriptor reports writable. The
+ * buffer is small on purpose -- a client that falls 8 KiB behind has stopped
+ * caring, and the connection is dropped rather than made to hold memory.
+ */
+#define HS_CTL_OUT_MAX 8192
+
+struct hs_ctl_out {
+    char buf[HS_CTL_OUT_MAX];
+    size_t len; /* bytes stored */
+    size_t off; /* bytes already sent */
+};
+
+void hs_ctl_out_reset(struct hs_ctl_out *out);
+bool hs_ctl_out_append(struct hs_ctl_out *out, const char *s, size_t n);
+size_t hs_ctl_out_pending(const struct hs_ctl_out *out);
+const char *hs_ctl_out_data(const struct hs_ctl_out *out);
+void hs_ctl_out_consume(struct hs_ctl_out *out, size_t n);
 
 /*
  * Escaping for DATA chunks: a backslash, a newline and a carriage return are

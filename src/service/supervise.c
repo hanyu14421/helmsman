@@ -222,6 +222,15 @@ bool hs_supervisor_idle(const struct hs_supervisor *sup)
     return true;
 }
 
+void hs_supervisor_set_event_sink(struct hs_supervisor *sup,
+                                  hs_event_publish_fn fn, void *user)
+{
+    if (!sup)
+        return;
+    sup->publish = fn;
+    sup->publish_user = fn ? user : NULL;
+}
+
 void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
 {
     if (!sup)
@@ -230,8 +239,38 @@ void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
     maybe_quit(sup);
 }
 
+/*
+ * The one place a transition becomes visible. Everything that can change a
+ * service's state ends here (start, exec failure, exit, stop, dependency
+ * failure), which is why subscribers hear exactly one line per change and the
+ * log says the same thing the socket says.
+ */
+/*
+ * The event half of report_state(), also used by deps.c when a requirement
+ * takes a service down before it ever ran: that is a transition too, and a
+ * subscriber waiting for the service to come up has to hear about it.
+ * "failed" is derived, not a state: stopped, and stopped for a reason that is
+ * a failure. Subscribers get that word so they do not need the reason table.
+ */
+void hs_service_announce(const struct hs_service *svc, bool failed)
+{
+    struct hs_event ev;
+
+    if (!svc->sup || !svc->sup->publish)
+        return;
+    ev.kind = HS_EVENT_STATE;
+    ev.unit = svc->name;
+    ev.state = failed ? "failed" : hs_state_name(svc->rt.state);
+    ev.reason = hs_stop_reason_name(svc->rt.reason);
+    ev.exit_code = svc->rt.last.exit_code;
+    ev.term_signal = svc->rt.last.term_signal;
+    svc->sup->publish(svc->sup->publish_user, &ev);
+}
+
 static void report_state(const struct hs_service *svc)
 {
+    bool failed = hs_state_is_failed(&svc->rt);
+
     if (svc->rt.state == HS_SVC_STOPPED)
         hs_log(HS_LOG_NOTICE, "service %s: stopped (%s), exit %d, signal %d",
                svc->name, hs_stop_reason_name(svc->rt.reason),
@@ -239,6 +278,8 @@ static void report_state(const struct hs_service *svc)
     else
         hs_log(HS_LOG_NOTICE, "service %s: %s", svc->name,
                hs_state_name(svc->rt.state));
+
+    hs_service_announce(svc, failed);
 }
 
 static void on_restart_timer(struct hs_loop *loop, void *user)
