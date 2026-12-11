@@ -171,6 +171,27 @@ else
     echo "subscribe: python3 missing, slow-subscriber case skipped" >&2
 fi
 
+# A `catlog` nobody reads is the other way to fill the queue: 32 KiB of binary
+# escapes to ~128 KiB, well past both buffers. The manager must cut us off,
+# and keep serving.
+if command -v python3 >/dev/null 2>&1; then
+    cat > "$units/noisy.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=false
+StandardOutput=pipe
+ExecStart=/bin/sh -c "dd if=/dev/urandom bs=1024 count=32 2>/dev/null"
+UNIT
+    "$ctl" --socket="$sock" reload >/dev/null 2>&1 || fail "reload noisy failed"
+    "$ctl" --socket="$sock" start noisy >/dev/null 2>&1 || fail "start noisy failed"
+    i=0
+    while [ "$i" -lt 40 ]; do i=$((i + 1)); sleep 0.05; done
+    "$(dirname "$0")/catlog_stuck.py" "$sock" >"$wrk/stuck.log" 2>&1 ||
+        fail "a stuck catlog was not cut off: $(cat "$wrk/stuck.log")"
+    out=$("$ctl" --socket="$sock" list 2>&1) || fail "list after the stuck catlog failed"
+    echo "$out" | grep -q "idle.service=" || fail "list after the stuck catlog was wrong"
+fi
+
 # Shutdown while a subscriber is still attached must answer the command it was
 # given, not die with the queue half written.
 out=$("$ctl" --socket="$sock" shutdown 2>&1) || fail "shutdown failed: $out"

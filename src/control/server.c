@@ -322,6 +322,15 @@ static void on_accept(struct hs_loop *loop, int fd, uint32_t events, void *user)
         /* Non-blocking because the flush path must never be able to wait on a
          * client: EAGAIN means "come back when writable", not "sleep". */
         (void)fcntl(cfd, F_SETFL, O_NONBLOCK);
+        /* 32 KiB of kernel buffer per client is generous for text and keeps a
+         * client that stops reading from pinning 200 KiB of PID 1's memory
+         * before our own queue even sees it. */
+        {
+            int sndbuf = 32768;
+
+            (void)setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, &sndbuf,
+                             sizeof(sndbuf));
+        }
         c->fd = cfd;
         c->src = NULL;
         c->subscribed = false;

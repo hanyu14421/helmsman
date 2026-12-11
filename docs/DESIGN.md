@@ -359,6 +359,7 @@ static inline bool is_failure(stopped_reason_t r) {
 - **命令全部同步应答，事件才是异步的**：命令回 `DONE` 时结果已确定，`catlog` 虽然分多行回，也仍在一次应答里；真正长在时间上的只有 `subscribe`——它先回 `DONE subscribed`，之后同一连接上陆续收到 `EVENT` 行（§9.1.2）。不做 `ACCEPTED`：立刻能给出结果的命令再套一层"已接受"，只是把一次交换变成两次。
 - **`<id>` 现在就存在**：客户端不必解析自己的 id 回来，格式已经定型，加异步时不用改协议。
 - **命令集（本期）**：`list` / `status <unit>` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `reload` / `enable <unit>` / `disable <unit>` / `mask <unit>` / `unmask <unit>` / `catlog <unit> [bytes]` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **`catlog` 的上限是一个环**：不给字节数时给 4096（够看一次崩溃），给了就按给的给，最多 32768（一个 32 KiB 的捕获环）——要更多不是错误，只是没有更多。应答边走边冲刷，所以 32 KiB 二进制（转义后 ~128 KiB）不需要一次性进队列。
 - **`DATA` 是长应答的分块**：`catlog` 的字节按 96 字节一块发出，每块一行 `DATA <id> <chunk>`，块内转义（`\\`、`\n`、`\r`、其余非可打印用一个 `\xNN`），最后仍以 `DONE <id> "<N> bytes, <M> dropped"` 收尾。转义让任意字节（包括二进制输出）都能塞进"一行一条"的格式，而不需要第二条线路、也不需要 base64。客户端看到 `DATA` 就说明这是一条流，收尾摘要打到 stderr，stdout 只留真正的日志字节。空日志也发一条空 `DATA`：客户端因此不必靠"有没有 `DATA`"猜命令类型。
 - **`reload` 只重读目录，不改运行中的服务**：扫 `--unit-dir`（以及 `/etc` + `/usr/lib` 的两层）→ 新文件登记（`N new`）、磁盘上已消失的静止单元卸载（`N removed`）、静止单元的配置整体替换（`N updated`，换配置不换服务对象，pid 与状态不受影响）、运行中的单元只计数（`N active`）并打一条 notice "restart them to apply changes"。解析失败的单元保留旧配置并计入 `N failed`——一次改坏的文件不该让一个正在跑的服务失去定义。活动单元不原地改配置：那是"热替换"，要处理部分成功、依赖重算、重启时机，不是一次文件重读该做的事。
 - **`Wants=` 链接的累积性（已知边界）**：`reload` 里的 `apply_wants_links()` 只加不减，`disable` 之后 reload 不会移除该 `Wants` 条目，要重启才彻底干净。给 `Wants` 标记来源（记住哪条链接来自哪个 `WantedBy=`）是修法，但那是下一轮的事。

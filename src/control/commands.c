@@ -32,6 +32,10 @@
 /* What a client gets when it does not ask for a size: enough to see a crash,
  * not enough to fill a terminal. */
 #define HS_CATLOG_DEFAULT 4096
+/* The most anyone can ask for: one whole capture ring. Asking for more than
+ * this is not an error, it is just a larger number than there is anything to
+ * give -- the ring is the limit, and it is 32 KiB (DESIGN 9.3). */
+#define HS_CATLOG_MAX 32768
 
 static const char *state_word(const struct hs_service *svc)
 {
@@ -328,7 +332,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
     }
     case HS_CTL_CATLOG: {
         struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
-        char raw[4096];
+        char raw[HS_CATLOG_MAX + 1];
         char esc[HS_CTL_LINE_MAX];
         char dline[HS_CTL_LINE_MAX];
         char summary[128];
@@ -351,8 +355,9 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                                         "byte count must be a positive number");
                 break;
             }
-            if (asked < want)
-                want = asked;
+            /* Bigger is allowed, up to one ring; the answer is streamed, so
+             * a large one does not have to fit in the queue at once. */
+            want = asked > HS_CATLOG_MAX ? HS_CATLOG_MAX : asked;
         }
         /* One spare byte: the tail is always terminated, so asking for N bytes
          * has to give the ring N + 1 to write one of them as the terminator. */
@@ -364,8 +369,10 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         if (got == 0) {
             int rc2 = hs_ctl_reply_data(dline, sizeof(dline), req.id, "");
 
-            if (rc2 > 0)
-                (void)hs_ctl_conn_send(ctl, c, dline, (size_t)rc2);
+            /* A failed send has already dropped the connection: from here on
+             * `c` is gone and every further send would be a use-after-free. */
+            if (rc2 > 0 && hs_ctl_conn_send(ctl, c, dline, (size_t)rc2) < 0)
+                return;
         }
         for (off = 0; off < got; off += HS_CATLOG_CHUNK) {
             size_t take = got - off < HS_CATLOG_CHUNK ? got - off : HS_CATLOG_CHUNK;
@@ -376,7 +383,8 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             rc2 = hs_ctl_reply_data(dline, sizeof(dline), req.id, esc);
             if (rc2 <= 0)
                 break;
-            (void)hs_ctl_conn_send(ctl, c, dline, (size_t)rc2);
+            if (hs_ctl_conn_send(ctl, c, dline, (size_t)rc2) < 0)
+                return;
         }
         (void)snprintf(summary, sizeof(summary), "%zu bytes, %llu dropped", got,
                        (unsigned long long)dropped);
