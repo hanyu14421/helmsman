@@ -271,7 +271,10 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
          * through, the second is a machine with no boundary to keep. Widening
          * the second into /proc is right; doing it for the first would turn a
          * permission problem into a global kill. So an unreadable subtree ends
-         * nothing and says so, and the shutdown goes on to the mounts. */
+         * nothing and says so, and the shutdown goes on to the mounts. What is
+         * left behind is not abandoned: the container runtime has its own last
+         * word over the whole subtree, and we only declined to take a boundary
+         * we could not see. */
         rc = hs_scope_pids(scope, &pids, &n);
         if (rc < 0)
             return rc;
