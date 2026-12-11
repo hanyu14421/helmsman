@@ -76,8 +76,17 @@ done
 "$ctl" --socket="$sock" start part >/dev/null 2>&1 || fail "start part failed"
 "$ctl" --socket="$sock" start base >/dev/null 2>&1 || fail "start base failed"
 
-# Give it time to crash (0.3s) and the propagation time to land.
-sleep 1.2
+# Give it time to crash (0.3s) and the propagation time to land. Polled
+# rather than a fixed sleep: under a -O0 coverage build with eight tests in
+# parallel, 1.2s of wall clock is not always 1.2s of manager progress, and a
+# flaky gate teaches people to rerun instead of read.
+i=0
+while :; do
+    i=$((i + 1))
+    state base | grep -q "failed" && break
+    [ "$i" -gt 60 ] && break
+    sleep 0.1
+done
 
 state base | grep -q "failed" ||
     fail "base was expected to be failed, got: $(state base)"
