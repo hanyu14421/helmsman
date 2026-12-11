@@ -226,7 +226,8 @@ bool hs_supervisor_settled(const struct hs_supervisor *sup)
          * while that child has not been reaped. Returning true here would let
          * the manager exit with its own process still running. */
         if (svc->waiting_deps || svc->restart_timer != NULL ||
-            svc->stop_pid > 0 || svc->pre_pid > 0)
+            svc->stop_pid > 0 || svc->pre_pid > 0 ||
+            svc->stop_post_pid > 0)
             return false;
         if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STOPPING)
             return false;
@@ -260,7 +261,8 @@ bool hs_supervisor_idle(const struct hs_supervisor *sup)
         const struct hs_service *svc = sup->services[i];
 
         if (svc->pid >= 0 || svc->stop_pid > 0 || svc->pre_pid > 0 ||
-            svc->restart_timer != NULL || svc->rt.state != HS_SVC_STOPPED)
+            svc->stop_post_pid > 0 || svc->restart_timer != NULL ||
+            svc->rt.state != HS_SVC_STOPPED)
             return false;
     }
     return true;
@@ -408,6 +410,14 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
                 hs_supervisor_maybe_quit(sup);
                 continue;
             }
+            svc = service_by_stop_post_pid(sup, pid);
+            if (svc) {
+                /* A cleanup command left. The unit is already stopped; this
+                 * only decides whether the next one runs and whether the
+                 * manager may now consider itself idle. */
+                hs_stop_post_exit(svc, status);
+                continue;
+            }
             /* Not ours (or already reaped): report, do not guess. */
             hs_log(HS_LOG_WARN, "reaped unknown child %ld (status %d)",
                    (long)pid, status);
@@ -546,8 +556,10 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     hs_supervisor_disarm_restart(svc);
     svc->stop_requested = false;
     /* Every start walks the preparation list from the top: the previous
-     * generation's progress is not this one's. */
+     * generation's progress is not this one's. The next stop is also this
+     * generation's stop, and it has not run its tail yet. */
     svc->pre_done = 0;
+    svc->stop_post_ran = false;
 
     rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
     if (rc != 0) {

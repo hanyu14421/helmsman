@@ -64,6 +64,10 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "ExecStop", HS_FIELD_STRING, exec_stop, NULL,
       "Command run when the service is asked to stop, before any signal is "
       "sent. Same quoting rules as ExecStart=."),
+    F("Service", "ExecStopPost", HS_FIELD_STRVEC, exec_stop_post, NULL,
+      "One command per line; run in order after the unit has stopped, whether "
+      "it exited cleanly, crashed, or never started. Failure is logged and "
+      "does not change the unit's state."),
     F("Service", "WorkingDirectory", HS_FIELD_STRING, working_directory, NULL,
       "Directory the program starts in. Empty means /."),
     F("Service", "Environment", HS_FIELD_STRVEC, environment, NULL,

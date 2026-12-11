@@ -116,6 +116,11 @@ struct hs_service_config {
      * Kept as written and split at spawn time -- each line is a separate
      * short-lived child, so splitting early would buy nothing. */
     struct hs_strvec exec_start_pre;
+    /* ExecStopPost=: one command per line, run in order every time the unit
+     * reaches stopped -- clean exit, crash, failed start, requested stop. It
+     * is the tail of a stop, not part of the stop: nothing waits on it except
+     * the manager's own decision that it has nothing left running. */
+    struct hs_strvec exec_stop_post;
     char *exec_stop;       /* optional; run before the process is signalled */
     struct hs_cmdline cmd_stop;
     char *working_directory;

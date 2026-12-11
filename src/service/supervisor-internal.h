@@ -37,6 +37,13 @@ int hs_supervisor_spawn_main(struct hs_service *svc);
 struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid);
 struct hs_service *service_by_stop_pid(struct hs_supervisor *sup, pid_t pid);
 struct hs_service *service_by_pre_pid(struct hs_supervisor *sup, pid_t pid);
+struct hs_service *service_by_stop_post_pid(struct hs_supervisor *sup,
+                                            pid_t pid);
+
+/* ExecStopPost=, in stop-post.c: the tail of a stop, once per generation. */
+void hs_stop_post_begin(struct hs_service *svc);
+int hs_stop_post_step(struct hs_service *svc);
+void hs_stop_post_exit(struct hs_service *svc, int status);
 
 /* ExecStartPre=, in exec-pre.c: one child at a time, in order. */
 int hs_exec_pre_step(struct hs_service *svc);

@@ -63,4 +63,13 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
 int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
                       const char *name, const struct hs_strvec *manager_env,
                       pid_t *pid_out);
+
+/*
+ * Any single line that is not the service: ExecStartPre=, ExecStopPost=. Same
+ * environment, working directory and StandardOutput= as the service, no
+ * inherited descriptors, no readiness channel.
+ */
+int hs_proc_spawn_line(const struct hs_service_config *cfg, const char *line,
+                       const char *name, const struct hs_strvec *manager_env,
+                       pid_t *pid_out);
 #endif /* HELMSMAN_PROC_H */

@@ -139,6 +139,7 @@ Restart=on-failure
 ExecStartPre=/bin/sh -c 'sshd -t || exit 1'
 ExecStartPre=/usr/bin/install -d -m 0755 /run/sshd
 ExecStop=/usr/sbin/sshd -T -t
+ExecStopPost=/bin/rm -f /run/sshd.pid
 RestartSec=1s
 TimeoutStopSec=10s
 StandardOutput=append:/var/log/sshd.log
@@ -158,6 +159,14 @@ start budget, not the boot, and the budget ends the moment a `Type=simple`
 service is up, so the stop timeout that comes later gets its own clock.
 A unit with no process of its own (`Type=internal`, a `.socket`, a
 `.timer`) cannot run them: the loader warns instead of ignoring the lines.
+
+`ExecStopPost=` runs after the unit has stopped, however it stopped: a clean
+exit, a crash, a requested stop, or a start that failed before the main
+process existed. One command per line, in order, with the service's
+environment and `WorkingDirectory=`; a failing one is logged and changes
+neither the state nor whether the next one runs. Nothing waits on it -- a
+restart may already be on its way -- but the manager does not call itself
+idle while one is still running.
 
 `Requires=` is a start gate: if the dependency stops, this service keeps
 running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.

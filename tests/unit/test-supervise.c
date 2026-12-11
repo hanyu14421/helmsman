@@ -139,6 +139,13 @@ static void test_idle_counts_preparation(void)
     HS_CHECK(hs_supervisor_idle(f.sup));
     HS_CHECK(hs_supervisor_settled(f.sup));
 
+    /* The same for the tail of a stop: the unit is stopped, and a cleanup
+     * command is still ours. */
+    svc->stop_post_pid = 4343;
+    HS_CHECK(!hs_supervisor_idle(f.sup));
+    HS_CHECK(!hs_supervisor_settled(f.sup));
+    svc->stop_post_pid = -1;
+
     fixture_close(&f);
 }
 

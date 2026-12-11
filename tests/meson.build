@@ -115,6 +115,12 @@ test('activation-deps',
   timeout: 60,
   suite: 'integration')
 
+test('stop-post',
+  find_program('integration/stop-post.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('exec-pre',
   find_program('integration/exec-pre.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

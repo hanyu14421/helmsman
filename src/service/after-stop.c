@@ -45,6 +45,10 @@ void hs_service_after_stop(struct hs_service *svc)
     enum hs_restart_action action;
 
     hs_supervisor_report_state(svc);
+    /* The tail of the stop starts here, before anything decides what happens
+     * next: a cleanup command belongs to the generation that ended, not to the
+     * restart that may already be coming. */
+    hs_stop_post_begin(svc);
     /* Anything parked on this service may now be able to move. */
     hs_deps_notify(sup);
     if (sup->shutting_down) {

@@ -59,6 +59,12 @@ struct hs_service {
      * is the one alive now (or -1), pre_done how many of the list are spent. */
     pid_t pre_pid;
     size_t pre_done;
+    /* ExecStopPost=: the tail of a stop, one child at a time. post_ran says
+     * this generation's stop has already been given its commands, so the
+     * several paths that reach "stopped" do not run them again. */
+    pid_t stop_post_pid;
+    size_t stop_post_done;
+    bool stop_post_ran;
     /* A stop arrived while ExecStartPre= was still running: the child was
      * killed and its exit must not move the start on. */
     bool pre_abandoned;

@@ -484,6 +484,16 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 `ExecStop=` 继承服务的 `Environment=`、`WorkingDirectory=` 和 `StandardOutput=`：它跑在服务跑过的那个世界里，不是跑在管理器的默认世界里。
 
+### 10.0.0 `ExecStopPost=`（在服务消失之后）
+
+唯一一个能看见"这一代怎么结束的"全部四种方式的钩子：正常退出、崩溃、被请求停止、以及根本没起来的启动失败。所以它是清理的位置：解锁、删 pid 文件、删 socket 文件、告诉外面一声。
+
+- **`after_stop()` 开头触发**，在依赖通知与重启决策之前：清理命令属于刚结束的那一代，不属于可能马上就来的下一代。`stop_post_ran` 保证一次结束只触发一遍——通向 `stopped` 的路径有好几条，命令只有一套。
+- **一条一条、按书写顺序**，`stop_post_done` 记进度；每一条都是独立的 PID 1 子进程，继承服务的 `Environment=`、`WorkingDirectory=`、`StandardOutput=`，没有继承描述符，没有就绪通道。
+- **退出不改状态**：单元已经 stopped，清理脚本失败是一条消息，不是判决。非零只记 `ExecStopPost exited (status N)`，然后照样跑下一条。
+- **不等它，但也不假装它不存在**：重启可以已经在路上；`hs_supervisor_idle()` / `hs_supervisor_settled()` 把 `stop_post_pid` 算进"我这里还有东西在跑"，所以管理器不会在自己的清理命令还活着的时候退出。与 systemd 的差别是可见状态：systemd 在 `deactivating` 里等，我们状态已经 `stopped`——四态里没有第五个"还在收拾"，用 idle/settled 兜住同一件事。
+- **`start` 重置 `stop_post_ran`**：下一代的结束是下一代的尾巴。
+
 ### 10.0.1 `ExecStartPre=`（在服务存在之前）
 
 启动被拆成两半：`hs_exec_pre_step()` 一次只放一个准备命令出去（`svc->pre_pid`），`on_reap()` 认出它、按退出码决定"下一个 / 主进程 / 中止"，主进程那一半是 `hs_supervisor_spawn_main()`——`hs_supervisor_start()` 里原来从就绪通道到 fork 的那一段，原样搬出去，因为准备命令跑完之后要回到同一个入口，不能有第二份 fork 逻辑。

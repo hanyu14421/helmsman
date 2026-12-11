@@ -46,3 +46,17 @@ struct hs_service *service_by_pre_pid(struct hs_supervisor *sup,
     }
     return NULL;
 }
+
+struct hs_service *service_by_stop_post_pid(struct hs_supervisor *sup,
+                                            pid_t pid)
+{
+    size_t i;
+
+    if (pid <= 0)
+        return NULL;
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->stop_post_pid == pid)
+            return sup->services[i];
+    }
+    return NULL;
+}

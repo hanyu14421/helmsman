@@ -377,12 +377,19 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
  * preparation step that could not see the world the service sees would be a
  * different world.
  */
-int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
-                      const char *name, const struct hs_strvec *manager_env,
-                      pid_t *pid_out)
+int hs_proc_spawn_line(const struct hs_service_config *cfg, const char *line,
+                       const char *name, const struct hs_strvec *manager_env,
+                       pid_t *pid_out)
 {
     if (!cfg || !line)
         return -EINVAL;
     return spawn_cmd(cfg, NULL, line, name, manager_env, NULL, NULL, 0,
                      pid_out, NULL);
+}
+
+int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
+                      const char *name, const struct hs_strvec *manager_env,
+                      pid_t *pid_out)
+{
+    return hs_proc_spawn_line(cfg, line, name, manager_env, pid_out);
 }

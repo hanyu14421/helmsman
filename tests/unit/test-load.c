@@ -66,6 +66,7 @@ static void test_full_service(void)
                    "[Service]\n"
                    "Type=simple\n"
                    "ExecStart=/usr/sbin/sshd -D\n"
+                   "ExecStopPost=/bin/rm -f /run/sshd.pid\n"
                    "WorkingDirectory=/run\n"
                    "Environment=HOME=/root\n"
                    "Environment=PATH=/bin\n"
@@ -98,6 +99,8 @@ static void test_full_service(void)
     HS_EQ_U64(cfg.exec_start_pre.len, 2);
     HS_EQ_STR(cfg.exec_start_pre.items[0], "/bin/mkdir -p /run/sshd");
     HS_EQ_STR(cfg.exec_start_pre.items[1], "/bin/sh -c 'chmod 0755 /run/sshd'");
+    HS_EQ_U64(cfg.exec_stop_post.len, 1);
+    HS_EQ_STR(cfg.exec_stop_post.items[0], "/bin/rm -f /run/sshd.pid");
     hs_service_config_free(&cfg);
 }
 
