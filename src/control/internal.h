@@ -29,6 +29,9 @@ struct hs_control {
      * is the only place it is needed, and nothing else can answer for it. */
     bool boot_ran;
     char boot_failure[16];
+    /* Written by the power verbs, read once at the end of main(). NULL when
+     * the caller did not ask: a control plane with nobody to tell. */
+    enum hs_final_action *final_p;
 };
 
 /*

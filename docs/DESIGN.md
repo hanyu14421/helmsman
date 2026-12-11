@@ -341,9 +341,9 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 1. **Socket 激活**（被动）：监听 fd 可读 → 启动对应 service，fd 以 `$LISTEN_FDS` 形式传下去
 2. **Timer 激活**（被动）：单调时钟（不受系统时间修改影响）与真实时间两种
 3. **显式请求**（主动）：控制面 `activate <unit>`，可等待就绪也可立即返回
-4. **RT 信号**（最后手段）：`SIGRTMIN+1` → 启动 recovery；`+3` → poweroff；`+4` → reboot
+4. **RT 信号**（最后手段）：沿用 systemd 的编号——`+3` halt、`+4` poweroff、`+5` reboot（走正常停机），`+13` / `+14` / `+15` 同样的三件事但不问服务（见 §11.5）
 
-第 4 条是控制面不可用时的唯一入口，实现成本几乎为零（signalfd 已在）。
+第 4 条是控制面不可用时的唯一入口，实现成本几乎为零（signalfd 已在）。编号不自己发明：会用 `systemctl halt/poweroff/reboot` 那套工具的人，也会 `kill -RTMIN+14 1`。
 
 **死锁防护**：显式请求激活带调用链标识，同一链条上出现环即拒绝，不挂起等超时。
 
@@ -639,9 +639,41 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 - **读不完的目录是错误，不是短清单**："这些就是全部进程"和"这些是我读到一半的进程"不是同一个答案，调用方要据此决定能不能往下走。`readdir()` 的 `EOF` 与出错靠每轮前置 `errno = 0` 区分，出错就整趟返回 `-errno`，`/proc` 打不开同理。
 - **为什么把真实层拆开暴露**：`hs_leftover_list_rest()`、`hs_leftover_list_dir()`、`hs_leftover_alive_rest()`、`hs_leftover_wait_ms()` 单独导出，因为它们都不发信号，在开发机上跑一次不会有后果，可以逐条钉住（列表里有刚 fork 的孩子、没有自己和 pid 1；活/僵尸/已收割三种判定；等待真的等够）。`list_dir()` 多一个目录参数，是为了把过滤器放到一个由测试摆布的目录上：活着的子进程被收进来，`1`、自己、非数字名、带尾巴的数字、不存在的 pid 全被挡在外面，顺带钉住"路径不存在是 `-ENOENT`、给了个普通文件是 `-ENOTDIR`"。整趟 `hs_leftover_end_rest()` 只在 pid 1 上调用：它的正确行为就是把开发机上的编译器、测试 harness 和兄弟进程一起结束掉，这件事只该在客机里发生一次，由 QEMU 的断言来钉。
 - **结束残留进程的边界**：只按 `/proc` 里"现在活着、不是 1、不是自己、不是内核线程（`/proc/<pid>/exe` 读不到）、不是僵尸（`stat` 的 state 是 `Z`）"这一组条件挑；不查进程树、不看 cgroup、不关心它是谁的孙子。pid 复用在这一步之后没有意义，因为接下来没有任何东西还需要它活着。
-- **不做的事**：不调 `reboot(2)`（下电/重启是策略，不是管理器的默认行为），不写 cgroup 级 kill（§11.4 的这遍已经覆盖了同一批进程，而 cgroup 版本需要 cgroup2 且容器里根本没跑过）。
+- **不做的事**：不写 cgroup 级 kill（上面这遍已经覆盖了同一批进程，而 cgroup 版本需要 cgroup2 且容器里根本没跑过）。**`reboot(2)` 曾经也在这条清单里**，理由写的是"下电是策略，不是管理器的默认行为"——那条理由是错的，见 §11.5：不是默认动作的问题，而是 PID 1 没有别的选择。
 - **真机上的已知现象**：`/dev` 每次都会 EBUSY（本进程持有它），由懒卸载兜住并记一行；`test-shutdown` 钉住"只有那一个走懒路径"，QEMU 作业钉住"它也真的被卸掉了"。
 - **真机上的验证**：容器里没有 `unshare(1)`，叠加挂载造不出来，所以由 QEMU 客机的 `/init` 在 exec 之前造——`/mnt/stack` 上叠三层 tmpfs，另加 80 个各自挂一层的路径，一共 91 个非根挂载实例，超过旧上限 64。断言是 `0 mounted left, 91 unmounted`：既钉住"同路径三层都摘掉了"，也钉住"没有在第 65 个停手"。
+
+### 11.5 最后一下：PID 1 的收尾是系统调用，不是 return
+
+§11.4 那一串跑完之后，`main()` 以前是 `return`。对普通程序那是结束，对 PID 1 是**内核 panic**："Attempted to kill init"，而且发生在挂载已经只读、日志已经没地方可写之后——最需要说清楚的一句话，恰好在最说不出来的时候。
+
+所以关机序列的最后一件事是 `sync()` 再 `reboot(2)`，和 systemd-shutdown 的收尾同一个动作：
+
+| 请求 | syscall | 容器里 |
+|---|---|---|
+| `poweroff` | `RB_POWER_OFF` | `EPERM` → 记 `exiting container`，正常返回，退出码 0 |
+| `reboot` | `RB_AUTOBOOT` | 同上 |
+| `halt` | `RB_HALT_SYSTEM` | 同上 |
+| 没人指定（`shutdown` 动词、SIGTERM） | `RB_POWER_OFF` | 同上 |
+
+- **默认是下电**，不是"停下来不管"：systemd 的 `exit` 动词在裸机上也是 fallthrough 到 `RB_POWER_OFF`。一台已经停完服务、卸完挂载、根只读的机器，唯一还有意义的状态就是关掉。
+- **容器里不试 `reboot(2)` 到底**：`EPERM` 是预期答案（多数运行时剥掉 `CAP_SYS_BOOT`），重试三次就停手，然后按 §12.2.1 退化为 exit。容器里也不做最后那次 `sync()`：写入属于宿主内核，宿主会同步，而本进程要退出而不是停一块盘。
+- **`EPERM` 重试，其它错误不重试**：`EPERM` 有可能变（能力晚到、模块晚加载），`ENODEV` 之类的再试一次也是同一个答案。
+- **裸机上彻底失败就冻结，不 return**：`freeze()` 之前先打一行 ERR 说明原因。一个停在那儿、日志已经写清楚的 init，好过一台 panic 且说不清为什么的机器。
+- **测试怎么敢跑它**：`hs_final_run()` 的三个动作全是函数指针（sync / reboot / freeze），单测注入即可；真实版本 `hs_final_run_rest()` 只在 PID 1 上调用。QEMU 客机是唯一真跑它的地方，断言落在内核那一行 `reboot: Power down`——那是关于机器的事实，不是我们自己的日志。
+
+**信号入口**（§8 第 4 条的实现）：
+
+| 信号 | 含义 | 动作 |
+|---|---|---|
+| `SIGINT` | 内核在 ctrl-alt-del 时发来 | `reboot` |
+| `SIGTERM` | 运维/父进程的"停" | 关机，用默认动作（下电） |
+| `SIGRTMIN+3/4/5` | halt / poweroff / reboot | 正常停机后执行 |
+| `SIGRTMIN+13/14/15` | 同样三件事，"立刻" | 跳过 `ExecStop=` 与 `SIGTERM`，直接 SIGKILL 再停机 |
+
+- **`SIGTERM` 是偏离 systemd 的一处**：systemd 在 PID 1 上把 `SIGTERM` 当 reexec（sysvinit 兼容）。我们做不了 reexec——服务是我们的子进程，state 在内存里，exec 之后整棵树的账就没了，等于把所有服务变成孤儿。所以 `SIGTERM` 走关机，并把这条偏离写在这里，而不是假装对齐。
+- **"立刻"的意思是强制**：`hs_supervisor_shutdown_force()` 先把服务推进 `STOPPING`（否则回收时会被记成 `terminated-by-signal`，一台正在下电的机器反而报告了一个 failed unit），再对主进程和正在跑的 `ExecStop=` 各发一个 `SIGKILL`。服务还是子进程，还是要被 reap，所以循环照常跑到最后一个子进程消失。
+- **ctrl-alt-del 的连击限流不做**：systemd 在 2 秒内第 8 次 ctrl-alt-del 时跳到"立刻"动作。我们没有 target 可以跳，两次请求的效果本来就一样。
 
 ---
 
@@ -682,15 +714,15 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 | `reboot` | `reboot(RB_AUTOBOOT)` | **退化为 exit** |
 | `halt` | `reboot(RB_HALT_SYSTEM)` | 退化为 exit |
 
-容器里**绝不调用 `reboot(2)`**：要么 `EPERM`（多数运行时剥掉了 `CAP_SYS_BOOT`），要么语义不可控（PID namespace 里的 `init` 调用 `reboot` 会让内核杀掉整个命名空间）。
+容器里**照样调用 `reboot(2)`，然后接受它失败**。这看着别扭，但不试就不知道：多数运行时剥掉了 `CAP_SYS_BOOT`，于是 `EPERM` 是预期答案，按 `exit` 收尾；真给了能力的运行时里，PID namespace 的 `init` 调 `reboot` 结束的是这个命名空间，正是容器该有的语义。systemd-shutdown 也是这么做的（`(void) reboot(cmd); if (ERRNO_IS_PRIVILEGE(errno) && in_container) return 0;`），凭空跳过这一步只会让我们少一条"到底是没能力还是没走到"的证据。
 
 正确做法与 systemd 一致：**PID 1 正常收尾后 `_exit(exit_code)`**，把结果作为退出码交还给容器运行时。
 
 - 正常关机/重启请求 → 退出码 `0`
 - 因故障退出 → 退出码 `1`
-- 退出前必须：停完所有服务、`sync()`、往 console 打一行 `Exiting container.`
+- 退出前必须：停完所有服务、往 console 打一行 `shutdown: exiting container`；容器里**不做**关机前那次 `sync()`（写入属于宿主内核）
 
-systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a container, let's prefer exiting, after all we can propagate an exit code to the container manager"*，并且它有独立的 `MANAGER_EXIT` 目标，容器里走 `exit(retval)`、裸机才 fallthrough 到 `RB_POWER_OFF`。我们照这个分层，但**不引入 objective 这个对象**——用 `shutdown_target` 三个值 + 一个 `in_container` 判断即可。
+systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a container, let's prefer exiting, after all we can propagate an exit code to the container manager"*，并且它有独立的 `MANAGER_EXIT` 目标，容器里走 `exit(retval)`、裸机才 fallthrough 到 `RB_POWER_OFF`。我们照这个分层，但**不引入 objective 这个对象**——用 `enum hs_final_action` 三个值（`POWEROFF` / `REBOOT` / `HALT`）加一个 `in_container` 判断即可，见 §11.5。
 
 另外：`SIGRTMIN+24` = `exit`（只对用户实例有效，PID 1 忽略）。这条与 systemd 对齐，让"退出"也能走信号通道。
 

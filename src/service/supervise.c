@@ -641,6 +641,33 @@ struct hs_service *hs_supervisor_service_at(const struct hs_supervisor *sup,
     return sup->services[index];
 }
 
+void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
+{
+    size_t i;
+
+    if (!sup)
+        return;
+    sup->shutting_down = true;
+    for (i = 0; i < sup->count; i++) {
+        struct hs_service *svc = sup->services[i];
+
+        /* Going down is a stop request, not a crash: without the transition
+         * the reap would record terminated-by-signal and the machine would
+         * report a failed unit on its way to power off. */
+        if (svc->rt.state == HS_SVC_STARTED &&
+            hs_state_apply(&svc->rt, HS_EV_STOP, NULL) == 0)
+            report_state(svc);
+        /* An ExecStop= that is running is part of "not going down": kill the
+         * command too, and let its own reap path notice. */
+        if (svc->stop_pid > 0)
+            (void)kill(svc->stop_pid, SIGKILL);
+        if (svc->pid > 0 && kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
+                         svc->name);
+    }
+    maybe_quit(sup);
+}
+
 void hs_supervisor_shutdown(struct hs_supervisor *sup)
 {
     size_t i;

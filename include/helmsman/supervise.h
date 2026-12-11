@@ -216,6 +216,15 @@ int hs_supervisor_signal(struct hs_supervisor *sup, struct hs_service *svc,
 /* Stop everything and never restart. */
 void hs_supervisor_shutdown(struct hs_supervisor *sup);
 
+/*
+ * The same, but without asking: no ExecStop=, no SIGTERM, no stop timeout --
+ * SIGKILL to every running service on the spot. This is what the immediate
+ * signal verbs mean (SIGRTMIN+13/14/15 in systemd's numbering), for the case
+ * where a service is why the machine is not going down. The children still
+ * have to be reaped, so the loop keeps running until they are.
+ */
+void hs_supervisor_shutdown_force(struct hs_supervisor *sup);
+
 /* True when nothing is running and no restart is pending. */
 bool hs_supervisor_idle(const struct hs_supervisor *sup);
 

@@ -27,6 +27,7 @@
 #define HELMSMAN_CONTROL_H
 
 #include "helmsman/compat.h"
+#include "helmsman/final.h"
 
 #define HS_CTL_PROTOCOL 1u
 #define HS_CTL_LINE_MAX 512
@@ -53,6 +54,9 @@ enum hs_ctl_verb {
     HS_CTL_SUBSCRIBE,
     HS_CTL_UNSUBSCRIBE,
     HS_CTL_SHUTDOWN,
+    HS_CTL_POWEROFF,
+    HS_CTL_REBOOT,
+    HS_CTL_HALT,
     HS_CTL_VERSION,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */
     HS_CTL_UNKNOWN,
@@ -177,5 +181,13 @@ void hs_control_set_unit_dirs(struct hs_control *ctl, const char *etc,
  */
 void hs_control_set_boot_state(struct hs_control *ctl, bool ran,
                                const char *failed_stage);
+
+/*
+ * Where `poweroff` / `reboot` / `halt` leave their answer: the verbs stop the
+ * services and return, and the program's last act is the syscall. The control
+ * plane never calls reboot(2) itself -- there is one reader of the request.
+ */
+void hs_control_set_final_target(struct hs_control *ctl,
+                                 enum hs_final_action *target);
 
 #endif /* HELMSMAN_CONTROL_H */

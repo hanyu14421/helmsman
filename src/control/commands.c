@@ -436,7 +436,27 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "unsubscribed");
         break;
     case HS_CTL_SHUTDOWN:
-        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "shutting down");
+    case HS_CTL_POWEROFF:
+    case HS_CTL_REBOOT:
+    case HS_CTL_HALT: {
+        char say[32] = "";
+
+        if (req.verb == HS_CTL_SHUTDOWN) {
+            /* No power state: the services stop and the manager is done. What
+             * the machine does then is the program's business, not a verb's. */
+            (void)snprintf(say, sizeof(say), "shutting down");
+        } else {
+            enum hs_final_action action = req.verb == HS_CTL_POWEROFF
+                                              ? HS_FINAL_POWEROFF
+                                          : req.verb == HS_CTL_REBOOT
+                                              ? HS_FINAL_REBOOT
+                                              : HS_FINAL_HALT;
+
+            if (ctl->final_p)
+                *ctl->final_p = action;
+            (void)snprintf(say, sizeof(say), "%s", hs_final_gerund(action));
+        }
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, say);
         if (n > 0)
             (void)hs_ctl_conn_send(ctl, c, reply, (size_t)n);
         /* The loop stops as soon as the services do, so this is the last
@@ -445,6 +465,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         hs_supervisor_set_quit_when_idle(ctl->sup, true);
         hs_supervisor_shutdown(ctl->sup);
         return;
+    }
     case HS_CTL_HELLO:
     case HS_CTL_UNKNOWN:
         n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "unknown command");

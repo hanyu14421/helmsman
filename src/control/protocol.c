@@ -59,6 +59,9 @@ static const struct {
     { "subscribe", HS_CTL_SUBSCRIBE, false, false, false, false },
     { "unsubscribe", HS_CTL_UNSUBSCRIBE, false, false, false, false },
     { "shutdown", HS_CTL_SHUTDOWN, false, false, false, false },
+    { "poweroff", HS_CTL_POWEROFF, false, false, false, false },
+    { "reboot", HS_CTL_REBOOT, false, false, false, false },
+    { "halt", HS_CTL_HALT, false, false, false, false },
     { "version", HS_CTL_VERSION, false, false, false, false },
 };
 

@@ -465,6 +465,13 @@ void hs_control_close(struct hs_control *ctl)
     free(ctl);
 }
 
+void hs_control_set_final_target(struct hs_control *ctl,
+                                 enum hs_final_action *target)
+{
+    if (ctl)
+        ctl->final_p = target;
+}
+
 void hs_control_set_boot_state(struct hs_control *ctl, bool ran,
                                const char *failed_stage)
 {
