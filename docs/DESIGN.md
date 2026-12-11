@@ -746,7 +746,7 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 
 容器里**照样调用 `reboot(2)`，然后接受它失败**。这看着别扭，但不试就不知道：多数运行时剥掉了 `CAP_SYS_BOOT`，于是 `EPERM` 是预期答案，按 `exit` 收尾；真给了能力的运行时里，PID namespace 的 `init` 调 `reboot` 结束的是这个命名空间，正是容器该有的语义。systemd-shutdown 也是这么做的（`(void) reboot(cmd); if (ERRNO_IS_PRIVILEGE(errno) && in_container) return 0;`），凭空跳过这一步只会让我们少一条"到底是没能力还是没走到"的证据。
 
-这不是推演，有实测：droidspaces v7.2.0 在 Android 14 / aarch64 上跑 systemd 262 的 Arch 容器，`reboot` 打出 `Rebooting.` 之后运行时接一句 `Container archlinux is now Rebooting....`，接着同一个容器重新走了整遍开机到 `login:`——`reboot(2)` 结束的是命名空间，运行时看到 init 退出就把它拉起来。`poweroff` 走同一段的 `Powering off.`，然后回到宿主的 shell，容器被销毁而不是整机下电。所以"容器里 reboot 等于 no-op"是错的，我们的顺序（先试、`EPERM` 才 exit）也与这条实测一致。
+这不是推演，有实测：droidspaces v7.2.0 在 Android 14 / aarch64 上跑 systemd 262 的 Arch 容器，`reboot` 打出 `Rebooting.` 之后运行时接一句 `Container archlinux is now Rebooting....`，接着同一个容器重新走了整遍开机到 `login:`——`reboot(2)` 结束的是命名空间，运行时看到 init 退出就把它拉起来。`poweroff` 走同一段的 `Powering off.`，然后回到宿主的 shell，容器被销毁而不是整机下电。所以"容器里 reboot 等于 no-op"是错的，我们的顺序（先试、`EPERM` 才 exit）也与这条实测一致。注意能说的只有 `CAP_SYS_BOOT` 这一条：同一份日志里 `bpf-firewall` 往 cgroup 上挂 BPF 程序两次都是 `Operation not permitted`、`autofs4` 模块也找不到，它不是全特权容器。判据是 systemd 打完 `Rebooting.` 后没有跟 `Exiting container.`——那一行只在 `EPERM` 分支和无能力的 `exit` 分支出现。
 
 同一份日志钉住两件我们照抄的事，和一件故意不抄的事：
 
