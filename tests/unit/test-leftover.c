@@ -1,0 +1,410 @@
+/*
+ * Leftover processes at the end of a boot: SIGTERM, a bounded grace period,
+ * SIGKILL, and a report that says who is still there.
+ *
+ * The process table is faked, because a test that signals the machine it runs
+ * on is a test nobody can run twice. The real half of the module is therefore
+ * checked one operation at a time: the /proc listing, the liveness question and
+ * the wait. `hs_leftover_end_rest()` itself is never called from a developer
+ * machine -- it ends every process the machine has, which is exactly its job as
+ * pid 1 and exactly what a test runner must not do.
+ */
+#include "helmsman/leftover.h"
+
+#include "framework/hs_test.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdlib.h>
+
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FAKE_MAX 8
+
+struct fake_proc {
+    pid_t pid;
+    bool term_kills;
+    bool kill_kills;
+    bool alive;
+    int terms;
+    int kills;
+};
+
+struct fake_table {
+    struct fake_proc procs[FAKE_MAX];
+    size_t n;
+    unsigned waited_ms;
+    unsigned waits;
+};
+
+static int fake_list(pid_t **pids, size_t *n, void *user)
+{
+    struct fake_table *t = user;
+    pid_t *v = calloc(t->n ? t->n : 1, sizeof(*v));
+    size_t i;
+
+    if (!v)
+        return -ENOMEM;
+    for (i = 0; i < t->n; i++)
+        v[i] = t->procs[i].pid;
+    *pids = v;
+    *n = t->n;
+    return 0;
+}
+
+static struct fake_proc *fake_find(struct fake_table *t, pid_t pid)
+{
+    size_t i;
+
+    for (i = 0; i < t->n; i++) {
+        if (t->procs[i].pid == pid)
+            return &t->procs[i];
+    }
+    return NULL;
+}
+
+static int fake_send(pid_t pid, int sig, void *user)
+{
+    struct fake_table *t = user;
+    struct fake_proc *p = fake_find(t, pid);
+
+    if (!p || !p->alive)
+        return -ESRCH;
+    if (sig == SIGTERM) {
+        p->terms++;
+        if (p->term_kills)
+            p->alive = false;
+        return 0;
+    }
+    if (sig == SIGKILL) {
+        p->kills++;
+        if (p->kill_kills)
+            p->alive = false;
+        return 0;
+    }
+    return -EINVAL;
+}
+
+static bool fake_alive(pid_t pid, void *user)
+{
+    struct fake_table *t = user;
+    struct fake_proc *p = fake_find(t, pid);
+
+    return p && p->alive;
+}
+
+static void fake_wait(unsigned ms, void *user)
+{
+    struct fake_table *t = user;
+
+    t->waited_ms += ms;
+    t->waits++;
+}
+
+static const struct hs_leftover_ops fake_ops = {
+    fake_list, fake_send, fake_alive, fake_wait,
+};
+
+static void put(struct fake_table *t, pid_t pid, bool term_kills,
+                bool kill_kills)
+{
+    struct fake_proc *p;
+
+    HS_REQUIRE(t->n < FAKE_MAX);
+    p = &t->procs[t->n++];
+    (void)memset(p, 0, sizeof(*p));
+    p->pid = pid;
+    p->term_kills = term_kills;
+    p->kill_kills = kill_kills;
+    p->alive = true;
+}
+
+/* The ordinary case: everything leaves when asked, and nothing is killed. */
+static void test_all_term(void)
+{
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 101, true, true);
+    put(&t, 102, true, true);
+    HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 3000, 2000, &rep), 0);
+    HS_EQ_U64(rep.found, 2);
+    HS_EQ_U64(rep.termed, 2);
+    HS_EQ_U64(rep.killed, 0);
+    HS_EQ_U64(rep.survived, 0);
+    HS_EQ_I64(fake_find(&t, 101)->kills, 0);
+    /* One grace period, spent waiting, not a fixed sleep per process. */
+    HS_CHECK(t.waited_ms <= 3000);
+    HS_CHECK(t.waits > 0);
+}
+
+/* One process ignores SIGTERM: it gets SIGKILL, and only it does. */
+static void test_escalation(void)
+{
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 201, true, true);
+    put(&t, 202, false, true);
+    HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 500, 500, &rep), 0);
+    HS_EQ_U64(rep.found, 2);
+    HS_EQ_U64(rep.termed, 2);
+    HS_EQ_U64(rep.killed, 1);
+    HS_EQ_U64(rep.survived, 0);
+    HS_EQ_I64(fake_find(&t, 202)->kills, 1);
+    HS_EQ_I64(fake_find(&t, 201)->kills, 0);
+    /* The grace period is real: SIGKILL is not sent before it runs out. */
+    HS_CHECK(t.waited_ms >= 500);
+}
+
+/* The grace period is a budget, not a step count: a 250 ms grace walked in
+ * 100 ms steps ends after three waits, the last one short, not after three
+ * hundred-millisecond ones. */
+static void test_grace_is_a_budget(void)
+{
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 401, false, true);
+    HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 250, 50, &rep), 0);
+    HS_EQ_U64(rep.killed, 1);
+    /* 250 of grace plus one 50 ms wait for the kill to be noticed. */
+    HS_EQ_U64(t.waited_ms, 300);
+    HS_EQ_U64(t.waits, 4);
+}
+
+/* A process that survives SIGKILL too is reported, not looped on forever. */
+static void test_survives_kill(void)
+{
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 301, false, false);
+    HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 200, 200, &rep), 0);
+    HS_EQ_U64(rep.found, 1);
+    HS_EQ_U64(rep.killed, 1);
+    HS_EQ_U64(rep.survived, 1);
+    HS_CHECK(t.waited_ms <= 400);
+}
+
+/* Nothing to do is not an error, and it does not wait. */
+static void test_nothing_running(void)
+{
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 3000, 2000, &rep), 0);
+    HS_EQ_U64(rep.found, 0);
+    HS_EQ_U64(rep.termed, 0);
+    HS_EQ_U64(rep.survived, 0);
+    HS_EQ_U64(t.waited_ms, 0);
+}
+
+/* A process that left between being listed and being asked is not counted as
+ * one we ended, and it does not make the pass wait. */
+static void test_gone_before_term(void)
+{
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 401, true, true);
+    fake_find(&t, 401)->alive = false;
+    HS_EQ_I64(hs_leftover_end(&fake_ops, &t, 3000, 2000, &rep), 0);
+    HS_EQ_U64(rep.found, 1);
+    HS_EQ_U64(rep.termed, 0);
+    HS_EQ_U64(rep.survived, 0);
+    HS_EQ_I64(fake_find(&t, 401)->terms, 0);
+}
+
+static int list_fails(pid_t **pids, size_t *n, void *user)
+{
+    (void)pids;
+    (void)n;
+    (void)user;
+    return -EACCES;
+}
+
+/* A /proc that cannot be read is an error the caller logs; it is not "no
+ * processes", which would be a lie the log would repeat. */
+static void test_list_error(void)
+{
+    struct hs_leftover_ops ops = fake_ops;
+    struct hs_leftover_report rep;
+
+    (void)memset(&rep, 0, sizeof(rep));
+    ops.list = list_fails;
+    HS_EQ_I64(hs_leftover_end(&ops, NULL, 100, 100, &rep), -EACCES);
+}
+
+static void test_bad_args(void)
+{
+    struct hs_leftover_report rep;
+
+    HS_EQ_I64(hs_leftover_end(NULL, NULL, 0, 0, &rep), -EINVAL);
+}
+
+/* ---- the real /proc judgement, on processes this test owns ---------------- */
+
+/*
+ * These three are the reason hs_leftover_kind() exists: kill(pid, 0) says yes
+ * for a zombie and for a kernel thread, and neither is a process to end. The
+ * test forks its own children, so it signals nothing it did not create.
+ */
+static void test_kind_real(void)
+{
+    pid_t child = fork();
+    pid_t zombie;
+    int status = 0;
+
+    HS_REQUIRE(child >= 0);
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    HS_EQ_I64(hs_leftover_kind(child), HS_PROC_ALIVE);
+    /* Signalling it is the other half of the pair. */
+    HS_EQ_I64(hs_leftover_signal(child, SIGTERM), 0);
+    HS_EQ_I64((int)waitpid(child, &status, 0), (int)child);
+
+    /* Not reaped yet -- still a child, and by then a zombie. */
+    zombie = fork();
+    HS_REQUIRE(zombie >= 0);
+    if (zombie == 0)
+        _exit(0);
+    {
+        struct timespec ts = { 0, 20 * 1000 * 1000 };
+
+        (void)nanosleep(&ts, NULL);
+    }
+    HS_EQ_I64(hs_leftover_kind(zombie), HS_PROC_ZOMBIE);
+    HS_EQ_I64((int)waitpid(zombie, &status, 0), (int)zombie);
+    /* Reaped: gone, and asking again is not an error. */
+    HS_EQ_I64(hs_leftover_kind(zombie), HS_PROC_GONE);
+    HS_EQ_I64(hs_leftover_signal(zombie, SIGTERM), -ESRCH);
+    HS_EQ_I64(hs_leftover_kind(0), HS_PROC_GONE);
+    HS_EQ_I64(hs_leftover_kind(-1), HS_PROC_GONE);
+}
+
+/*
+ * hs_leftover_end_rest() is deliberately not called here. It ends every process
+ * it can see except init and itself, which in a test run means the test
+ * harness, the compiler and the shell -- the first version of this file did
+ * call it and the run died of SIGTERM, which is the module working as designed
+ * on the wrong machine.
+ */
+
+/* ---- the real operations, one at a time --------------------------------- */
+
+static void test_list_rest(void)
+{
+    pid_t child = fork();
+    pid_t *pids = NULL;
+    size_t n = 0;
+    size_t i;
+    bool saw_child = false;
+    bool saw_self = false;
+    bool saw_init = false;
+    int status = 0;
+
+    HS_REQUIRE(child >= 0);
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    HS_EQ_I64(hs_leftover_list_rest(&pids, &n), 0);
+    HS_CHECK(n > 0);
+    HS_CHECK(pids != NULL);
+    for (i = 0; i < n; i++) {
+        if (pids[i] == child)
+            saw_child = true;
+        if (pids[i] == getpid())
+            saw_self = true;
+        if (pids[i] == 1)
+            saw_init = true;
+    }
+    /* A live child is in it; the process doing the listing and pid 1 are not. */
+    HS_CHECK(saw_child);
+    HS_CHECK(!saw_self);
+    HS_CHECK(!saw_init);
+    free(pids);
+
+    /* Asking twice is not a problem, and a bad pointer is refused. */
+    pids = NULL;
+    n = 0;
+    HS_EQ_I64(hs_leftover_list_rest(&pids, &n), 0);
+    free(pids);
+    HS_EQ_I64(hs_leftover_list_rest(NULL, &n), -EINVAL);
+
+    HS_EQ_I64(hs_leftover_signal(child, SIGTERM), 0);
+    HS_EQ_I64((int)waitpid(child, &status, 0), (int)child);
+}
+
+static void test_alive_rest(void)
+{
+    pid_t child = fork();
+    int status = 0;
+
+    HS_REQUIRE(child >= 0);
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    HS_CHECK(hs_leftover_alive_rest(child));
+    /* Ourselves, obviously; and a pid that cannot exist. */
+    HS_CHECK(hs_leftover_alive_rest(getpid()));
+    HS_CHECK(!hs_leftover_alive_rest((pid_t)-1));
+
+    HS_EQ_I64(hs_leftover_signal(child, SIGTERM), 0);
+    HS_EQ_I64((int)waitpid(child, &status, 0), (int)child);
+    /* Reaped by us: not alive any more. */
+    HS_CHECK(!hs_leftover_alive_rest(child));
+}
+
+static void test_wait_ms_real(void)
+{
+    struct timespec a;
+    struct timespec b;
+    long ms;
+
+    HS_EQ_I64(clock_gettime(CLOCK_MONOTONIC, &a), 0);
+    hs_leftover_wait_ms(30);
+    HS_EQ_I64(clock_gettime(CLOCK_MONOTONIC, &b), 0);
+    ms = (long)(b.tv_sec - a.tv_sec) * 1000L + (long)(b.tv_nsec - a.tv_nsec) / 1000000L;
+    /* It is a sleep, not a spin: the whole request, and not much more. */
+    HS_CHECK(ms >= 25);
+    HS_CHECK(ms < 2000);
+    /* Zero is legal and returns. */
+    hs_leftover_wait_ms(0);
+}
+
+static const struct hs_test_case cases[] = {
+    { "all_term", test_all_term },
+    { "escalation", test_escalation },
+    { "grace_is_a_budget", test_grace_is_a_budget },
+    { "survives_kill", test_survives_kill },
+    { "nothing_running", test_nothing_running },
+    { "gone_before_term", test_gone_before_term },
+    { "list_error", test_list_error },
+    { "bad_args", test_bad_args },
+    { "kind_real", test_kind_real },
+    { "list_rest", test_list_rest },
+    { "alive_rest", test_alive_rest },
+    { "wait_ms_real", test_wait_ms_real },
+};
+
+int main(int argc, char **argv)
+{
+    return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
+}

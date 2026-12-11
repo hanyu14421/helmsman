@@ -8,6 +8,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
 #include "helmsman/control.h"
+#include "helmsman/leftover.h"
 #include "helmsman/file.h"
 #include "helmsman/install.h"
 #include "helmsman/log.h"
@@ -371,6 +372,32 @@ static void late_shutdown(void)
     int rc;
 
     hs_log(HS_LOG_NOTICE, "shutdown: stopping the machine");
+
+    /*
+     * The services are down, so anything still running is a leftover: a
+     * daemonised child, a grandchild that outlived its parent, something that
+     * never read its unit. They are not known to the supervisor and they are
+     * the ones that hold a mount open, so they go before the mount table does.
+     * Three seconds to leave on SIGTERM, then SIGKILL -- a machine that will
+     * not go down because one process refuses is the worse failure.
+     */
+    {
+        struct hs_leftover_report left;
+
+        rc = hs_leftover_end_rest(3000, 2000, &left);
+        if (rc < 0)
+            hs_log(HS_LOG_WARN, "shutdown: could not look for leftovers (%s)",
+                   strerror(-rc));
+        else if (left.found == 0)
+            hs_log(HS_LOG_INFO, "shutdown: nothing left running");
+        else if (left.survived > 0)
+            hs_log(HS_LOG_WARN, "shutdown: %zu survived SIGKILL", left.survived);
+        else
+            hs_log(HS_LOG_INFO,
+                   "shutdown: ended %zu leftover process(es), %zu needed "
+                   "SIGKILL", left.found, left.killed);
+    }
+
     rc = hs_boot_seed_save("");
     if (rc < 0)
         hs_log(HS_LOG_WARN, "shutdown: no seed saved (%s); the next boot "

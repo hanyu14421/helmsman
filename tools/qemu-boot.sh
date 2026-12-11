@@ -130,6 +130,7 @@ ninja -C "$here/build-static" >>"$work/meson.log" 2>&1 || fail "ninja failed"
 #    options) and a stand-in for fsck.ext4 (no libc in the guest, and real
 #    e2fsprogs is dynamic; the shim exits with the code in /etc/fsck-exit).
 cat >"$work/init.c" <<'EOF'
+#include <signal.h>
 #include <stdio.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -139,6 +140,25 @@ int main(void)
     char *argv[] = { "helmsman", "--early-boot", "--log-level=debug",
                      "--once", 0 };
     int i;
+    pid_t child;
+
+    /*
+     * Two leftovers that no unit knows about: the kind of thing a service
+     * leaves behind when it daemonises. One leaves on SIGTERM, one ignores it
+     * and has to be killed -- without them the shutdown path is only ever
+     * exercised on a machine with nothing left to end.
+     */
+    child = fork();
+    if (child == 0) {
+        for (;;)
+            pause(); /* default SIGTERM: dies when asked */
+    }
+    child = fork();
+    if (child == 0) {
+        (void)signal(SIGTERM, SIG_IGN);
+        for (;;)
+            pause(); /* and this one does not */
+    }
 
     /*
      * Mounts to take down that the container we test in cannot make, because
@@ -342,6 +362,10 @@ assert_clean_boot() {
         fail "expected /dev to be busy and retried lazily"
     grep -q "shutdown: .* 1 detached late" "$log" ||
         fail "the lazy pass did not run for /dev"
+    # The two processes /init forked to stand in for daemonised children: one
+    # leaves on SIGTERM, the other ignores it and gets SIGKILL.
+    grep -q "shutdown: ended 2 leftover process(es), 1 needed SIGKILL" "$log" ||
+        fail "leftovers were not ended: $(grep "shutdown: .*leftover" "$log")"
 }
 
 build_initramfs

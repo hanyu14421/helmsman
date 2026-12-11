@@ -1,0 +1,84 @@
+/*
+ * Everything still running when the manager has finished stopping its services.
+ *
+ * A service that daemonises, a grandchild that outlived its parent, a helper
+ * that never got the message -- none of them are known to the supervisor any
+ * more, and all of them can hold a mount open or write to a filesystem that is
+ * about to be unmounted. The end of a boot is not a state machine; it is the
+ * one moment where the answer is "the machine, not the units".
+ *
+ * The rule is the usual one, and it is the last one: SIGTERM, a bounded grace
+ * period, then SIGKILL. Nothing here waits forever -- a machine that cannot be
+ * shut down because one process refuses to leave is worse than a process that
+ * dies without a chance to clean up.
+ *
+ * Everything outside the process table is passed in, so the escalation can be
+ * tested without signalling the machine the tests run on.
+ */
+#ifndef HELMSMAN_LEFTOVER_H
+#define HELMSMAN_LEFTOVER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <sys/types.h>
+
+struct hs_leftover_ops {
+    /* Every process that should be asked to leave: no init, no self, no kernel
+     * threads, no zombies. Allocates *pids; the caller frees. */
+    int (*list)(pid_t **pids, size_t *n, void *user);
+    /* 0 on success or when the process is already gone; -errno otherwise. */
+    int (*send)(pid_t pid, int sig, void *user);
+    bool (*alive)(pid_t pid, void *user);
+    void (*wait_ms)(unsigned ms, void *user);
+};
+
+struct hs_leftover_report {
+    size_t found;    /* processes the pass started with */
+    size_t termed;   /* SIGTERM delivered */
+    size_t killed;   /* SIGKILL sent after the grace period */
+    size_t survived; /* still alive after SIGKILL and its wait */
+};
+
+/*
+ * SIGTERM, wait up to `grace_ms` in `wait_ms` steps, SIGKILL what is left,
+ * wait up to `wait_ms` again. Sets *out and returns 0, or -EINVAL / -ENOMEM.
+ * Surviving processes are reported, not an error: the caller logs and goes on.
+ */
+int hs_leftover_end(const struct hs_leftover_ops *ops, void *user,
+                    unsigned grace_ms, unsigned wait_ms,
+                    struct hs_leftover_report *out);
+
+/* The real thing: /proc for the list, kill(2) for the signals. */
+int hs_leftover_end_rest(unsigned grace_ms, unsigned wait_ms,
+                         struct hs_leftover_report *out);
+
+/*
+ * What the pass makes of one pid. Separated out because it is the part with
+ * judgement in it -- a zombie answers kill(pid, 0), and a kernel thread answers
+ * it too -- and a judgement call that cannot be tested is a guess.
+ */
+enum hs_proc_kind {
+    HS_PROC_GONE = 0, /* no such process */
+    HS_PROC_ZOMBIE,   /* died, waiting to be reaped: already gone for our purpose */
+    HS_PROC_KTHREAD,  /* kernel thread: no executable, nothing to end */
+    HS_PROC_ALIVE,
+};
+
+enum hs_proc_kind hs_leftover_kind(pid_t pid);
+
+/* kill(2) with errno turned into a return value. 0 or -errno. */
+int hs_leftover_signal(pid_t pid, int sig);
+
+/*
+ * The three real operations, exposed one by one because none of them signals
+ * anything and each can be checked cheaply: the list must hold a process the
+ * test just forked and must not hold itself, aliveness must go false when a
+ * child is reaped, and the wait must actually wait. What cannot be tested here
+ * is the whole pass -- it signals the machine it runs on, which on a developer
+ * box is the wrong machine.
+ */
+int hs_leftover_list_rest(pid_t **pids, size_t *n);
+bool hs_leftover_alive_rest(pid_t pid);
+void hs_leftover_wait_ms(unsigned ms);
+
+#endif /* HELMSMAN_LEFTOVER_H */
