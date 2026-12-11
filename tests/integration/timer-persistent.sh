@@ -89,12 +89,14 @@ grep -qx fresh "$wrk/run.log" && fail "fresh ran although it is not due"
 grep -qx forgetful "$wrk/run.log" && fail "forgetful ran although Persistent=no"
 true
 
-# The fire left a record behind, dated now rather than 2020.
+# The fire left a record behind, dated now rather than 2020. `stat -c` is not
+# portable enough to rely on here (chimera's stat rejects it), and `-nt` is
+# understood by every shell this project builds on.
 [ -f "$state/timers/stamp-catchup.timer" ] ||
     fail "the catch-up run left no record"
-stamp=$(stat -c %Y "$state/timers/stamp-catchup.timer")
-[ "$stamp" -gt 1609459200 ] ||
-    fail "the record was not refreshed: $stamp"
+touch -t 202501010000 "$wrk/marker"
+[ "$state/timers/stamp-catchup.timer" -nt "$wrk/marker" ] ||
+    fail "the record was not refreshed"
 
 # And the record suppresses a second catch-up: restarting the timer unit must
 # not run it again in the same day.
