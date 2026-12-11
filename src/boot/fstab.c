@@ -116,6 +116,15 @@ static size_t split_fields(char *line, char *fields[], size_t max)
 /* Absolute, and no "." or ".." component anywhere: "/a/./b" and "/a/b" are
  * the same directory to the kernel but not to a person reading the log, and
  * ".." is how a mount point escapes the tree it claims to be in. */
+/* A swap entry has no mount point: fstab(5) writes `none` there, and
+ * refusing it would turn every swap line into "line ignored", which is both
+ * wrong and louder than the notice it deserves. */
+static bool swap_where(const char *w, const char *fstype)
+{
+    return w && fstype && strcmp(w, "none") == 0 &&
+           strcmp(fstype, "swap") == 0;
+}
+
 static bool mountable_where(const char *w)
 {
     const char *p = w;
@@ -200,7 +209,8 @@ int hs_fstab_parse(const char *text, struct hs_fstab *out)
                      sizeof(e->options));
         /* A mount point that is not absolute cannot be mounted, and one with
          * a dot component means something different than it looks. */
-        if (!mountable_where(e->where)) {
+        if (!mountable_where(e->where) &&
+            !swap_where(e->where, e->fstype)) {
             out->skipped++;
             out->len--;
             continue;
@@ -403,6 +413,63 @@ static int make_where(const char *where)
     return hs_boot_mkdir_p(where);
 }
 
+
+/* Is `where` the same path as `parent`, or below it? /mnt/data/sub is under
+ * /mnt/data; /mnt/database is not under /mnt/data, even though its bytes
+ * start the same way. */
+bool hs_fstab_under(const char *where, const char *parent)
+{
+    size_t n = strlen(parent);
+
+    if (n == 0)
+        return false;
+    if (strncmp(where, parent, n) != 0)
+        return false;
+    return where[n] == '\0' || where[n] == '/';
+}
+
+/* Mount points this boot has already done its own way. A tmpfs over /proc is
+ * not a mount, it is a broken machine: every later open() of /proc/mounts
+ * reads a directory that belongs to nobody. fstab asking for one of these is
+ * a configuration error worth naming, not worth obeying. */
+static bool owned_by_boot(const char *where)
+{
+    static const char *const owned[] = { "/proc", "/sys", "/dev", "/run" };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(owned); i++) {
+        if (strcmp(where, owned[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* The first reason this entry must not be mounted at boot, or 0. The order is
+ * the order the reasons are worth reporting in: the root belongs to S5, swap
+ * needs swapon, noauto is an explicit "not now", the network is not up yet,
+ * and the machine paths belong to S1 through S4. */
+enum hs_fstab_skip hs_fstab_skip_reason(const struct hs_fstab_entry *e)
+{
+    if (strcmp(e->where, "/") == 0)
+        return HS_FSTAB_SKIP_ROOT;
+    if (strcmp(e->fstype, "swap") == 0)
+        return HS_FSTAB_SKIP_SWAP;
+    if (e->noauto)
+        return HS_FSTAB_SKIP_NOAUTO;
+    if (e->network)
+        return HS_FSTAB_SKIP_NETWORK;
+    if (owned_by_boot(e->where))
+        return HS_FSTAB_SKIP_OWNED;
+    return HS_FSTAB_MOUNT;
+}
+
+/* Remembers a mount point that failed, for the children that follow it. */
+static void remember_failed(const char **at, size_t *n, const char *where)
+{
+    if (*n < HS_FSTAB_MAX_ENTRIES)
+        at[(*n)++] = where;
+}
+
 int hs_boot_fstab_mount(struct hs_boot *b, size_t *mounted, size_t *failed)
 {
     char full[BOOT_PATH_MAX];
@@ -410,6 +477,10 @@ int hs_boot_fstab_mount(struct hs_boot *b, size_t *mounted, size_t *failed)
     char path[BOOT_PATH_MAX];
     struct hs_fstab fstab;
     char *text;
+    /* Mount points that failed, by the string in the plan: a child of one of
+     * them must not be mounted. */
+    const char *broken_at[HS_FSTAB_MAX_ENTRIES];
+    size_t broken = 0;
     size_t len = 0;
     size_t i;
     int rc = 0;
@@ -443,28 +514,52 @@ int hs_boot_fstab_mount(struct hs_boot *b, size_t *mounted, size_t *failed)
     for (i = 0; i < fstab.len; i++) {
         const struct hs_fstab_entry *e = &fstab.items[i];
         unsigned long flags;
+        size_t j;
         int mrc;
 
-        if (strcmp(e->where, "/") == 0)
-            continue; /* the root is S5's business */
-        if (strcmp(e->fstype, "swap") == 0) {
+        switch (hs_fstab_skip_reason(e)) {
+        case HS_FSTAB_SKIP_ROOT:
+            continue; /* S5 owns the root */
+        case HS_FSTAB_SKIP_SWAP:
             hs_log(HS_LOG_NOTICE, "boot S5.5 fstab: swap %s not enabled by "
                                   "this stage", e->what);
             continue;
-        }
-        if (e->noauto) {
+        case HS_FSTAB_SKIP_NOAUTO:
             hs_log(HS_LOG_INFO, "boot S5.5 fstab: %s noauto, not mounted",
                    e->where);
             continue;
-        }
-        if (e->network) {
+        case HS_FSTAB_SKIP_NETWORK:
             hs_log(HS_LOG_NOTICE, "boot S5.5 fstab: %s needs the network, "
                                   "not mounted at boot", e->where);
             continue;
+        case HS_FSTAB_SKIP_OWNED:
+            hs_log(HS_LOG_WARN, "boot S5.5 fstab: %s is mounted by the boot "
+                                "itself, ignored", e->where);
+            continue;
+        case HS_FSTAB_MOUNT:
+            break;
         }
+
+        /* A child of a mount point that just failed has nowhere to go: the
+         * directory would be created on whatever is beneath the missing
+         * filesystem, so the mount would "succeed" in the wrong place and
+         * hide the failure. Ordering already put the parent first. */
+        for (j = 0; j < broken; j++) {
+            if (!hs_fstab_under(e->where, broken_at[j]))
+                continue;
+            hs_log(HS_LOG_WARN, "boot S5.5 fstab: %s sits under %s, which "
+                                "failed", e->where, broken_at[j]);
+            if (failed)
+                (*failed)++;
+            break;
+        }
+        if (j < broken)
+            continue;
+
         if (hs_boot_path(b, full, sizeof(full), e->where) != 0) {
             if (failed)
                 (*failed)++;
+            remember_failed(broken_at, &broken, e->where);
             if (!e->nofail && rc == 0)
                 rc = -ENAMETOOLONG;
             continue;
@@ -490,6 +585,7 @@ int hs_boot_fstab_mount(struct hs_boot *b, size_t *mounted, size_t *failed)
         }
         if (failed)
             (*failed)++;
+        remember_failed(broken_at, &broken, e->where);
         /* nofail means "this machine still boots"; anything else means the
          * stage failed, and S5's contract says a failed stage is FATAL. */
         if (e->nofail) {

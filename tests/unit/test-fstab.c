@@ -152,6 +152,42 @@ static void test_order_by_depth(void)
     hs_fstab_free(&f);
 }
 
+static void test_under_and_skip_reasons(void)
+{
+    struct hs_fstab f;
+
+    /* Under is a path question, not a prefix question. */
+    HS_CHECK(hs_fstab_under("/mnt/data/sub", "/mnt/data"));
+    HS_CHECK(hs_fstab_under("/mnt/data", "/mnt/data"));
+    HS_CHECK(!hs_fstab_under("/mnt/database", "/mnt/data"));
+    HS_CHECK(!hs_fstab_under("/mnt", "/mnt/data"));
+    HS_CHECK(!hs_fstab_under("/mnt/data", ""));
+    HS_CHECK(hs_fstab_under("/", "/"));
+
+    HS_EQ_I64(hs_fstab_parse("/dev/sda1 / ext4 defaults 0 1\n"
+                             "/dev/sdb1 /mnt/data ext4 defaults 0 0\n"
+                             "/dev/sdc1 none swap sw 0 0\n"
+                             "/dev/sdd1 /mnt/skip ext4 noauto 0 0\n"
+                             "server:/export /mnt/net nfs defaults 0 0\n"
+                             "tmpfs /proc tmpfs defaults 0 0\n"
+                             "tmpfs /dev/shm tmpfs defaults 0 0\n"
+                             "tmpfs /run/user tmpfs defaults 0 0\n",
+                             &f), 0);
+    HS_REQUIRE(f.len == 8);
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[0]), HS_FSTAB_SKIP_ROOT);
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[1]), HS_FSTAB_MOUNT);
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[2]), HS_FSTAB_SKIP_SWAP);
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[3]), HS_FSTAB_SKIP_NOAUTO);
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[4]), HS_FSTAB_SKIP_NETWORK);
+    /* /proc belongs to S1: a tmpfs over it would hide the machine. */
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[5]), HS_FSTAB_SKIP_OWNED);
+    /* A path *inside* /dev is not the same thing: S3c mounts /dev/shm. */
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[6]), HS_FSTAB_MOUNT);
+    /* Only the exact path is refused, not the subtree. */
+    HS_EQ_I64(hs_fstab_skip_reason(&f.items[7]), HS_FSTAB_MOUNT);
+    hs_fstab_free(&f);
+}
+
 static void test_flags_and_data(void)
 {
     char data[HS_FSTAB_OPTS_MAX];
@@ -242,6 +278,7 @@ int main(int argc, char **argv)
         { "order-by-depth", test_order_by_depth },
         { "flags-and-data", test_flags_and_data },
         { "find-missing", test_find_missing },
+        { "under-and-reasons", test_under_and_skip_reasons },
         { "bad-arguments", test_bad_arguments },
     };
 

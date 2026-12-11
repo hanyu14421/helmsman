@@ -288,15 +288,22 @@ static void test_fstab_mounts_in_a_tree(void)
      * the stage still has to report success and carry on. */
     put_file("/etc/fstab", "/dev/nonexistent /mnt/a ext4 nofail 0 0\n"
                            "/dev/nonexistent /mnt/a/b ext4 nofail,rw 0 0\n"
-                           "/dev/nonexistent /mnt/late ext4 noauto 0 0\n");
+                           "/dev/nonexistent /mnt/late ext4 noauto 0 0\n"
+                           "/dev/nonexistent /mnt/other ext4 nofail 0 0\n");
     HS_EQ_I64(st->pre(&b), 0);
     HS_EQ_I64(st->exec(&b), 0);
-    /* Parents are created before the mount that needs them... */
+    /* The mount point itself is made before the mount that needs it... */
     (void)snprintf(path, sizeof(path), "%s/mnt/a", root);
     HS_CHECK(stat(path, &sb) == 0 && S_ISDIR(sb.st_mode));
+    /* ...but a child of a mount point that failed is not: it would land on
+     * whatever sits under the missing filesystem, so it would look mounted
+     * and hide the failure. */
     (void)snprintf(path, sizeof(path), "%s/mnt/a/b", root);
+    HS_CHECK(stat(path, &sb) != 0);
+    /* An unrelated entry still gets its turn. */
+    (void)snprintf(path, sizeof(path), "%s/mnt/other", root);
     HS_CHECK(stat(path, &sb) == 0 && S_ISDIR(sb.st_mode));
-    /* ...but noauto is not touched at all, not even to make the directory. */
+    /* noauto is not touched at all, not even to make the directory. */
     (void)snprintf(path, sizeof(path), "%s/mnt/late", root);
     HS_CHECK(stat(path, &sb) != 0);
 

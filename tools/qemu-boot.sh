@@ -227,7 +227,9 @@ build_image() {
 	tmpfs	/mnt/data	tmpfs	defaults	0 0
 	tmpfs	/mnt/skip	tmpfs	noauto	0 0
 	/dev/nonexistent	/mnt/nofail	ext4	nofail	0 0
+	tmpfs	/mnt/nofail/child	tmpfs	defaults	0 0
 	tmpfs	/mnt/data/sub	tmpfs	defaults	0 0
+	/dev/nonexistent-swap	none	swap	sw	0 0
 	EOF
     echo helmsman-qemu >"$work/hostname"
     for dir in bin sbin etc run proc sys dev mnt tmp var; do
@@ -247,9 +249,12 @@ boot() {
     # file.locking=off: on a network or FUSE filesystem QEMU's write lock fails
     # with "Failed to get write lock" before the guest runs a single
     # instruction. -nic none: no network, and no option ROM files to find.
-    timeout 300 "$qemu" -m 256 $fw -nic none \
+    # panic=1: when helmsman exits, PID 1 is gone and the kernel panics; with a
+    # panic timeout it reboots, and -no-reboot turns that into an immediate
+    # exit instead of a machine that sits halted until the timeout below.
+    timeout 180 "$qemu" -m 256 $fw -nic none \
         -kernel "$work/kernel/vmlinuz" -initrd "$work/initramfs.cpio.gz" \
-        -append "console=ttyS0 root=$rootdev rw rdinit=/init" \
+        -append "console=ttyS0 root=$rootdev rw rdinit=/init panic=1" \
         -drive file="$image",format=raw,if=virtio,file.locking=off \
         -nographic -no-reboot >"$log" 2>&1 || true
     grep -q "Run /init as init process" "$log" ||
@@ -278,12 +283,21 @@ assert_clean_boot() {
     [ "$parent" -lt "$child" ] || fail "/mnt/data/sub was mounted before its parent"
     grep -q "/mnt/skip noauto, not mounted" "$log" || fail "noauto was mounted"
     grep -q "/mnt/nofail failed" "$log" || fail "nofail was not reported"
+    # A child of the failed mount point must not be mounted either: it would
+    # land on whatever is beneath the missing filesystem.
+    grep -q "/mnt/nofail/child sits under /mnt/nofail" "$log" ||
+        fail "a child of a failed mount point was still mounted"
+    grep -q "swap /dev/nonexistent-swap not enabled" "$log" ||
+        fail "the swap entry was not reported"
 }
 
 build_initramfs
 build_image
 boot
 assert_clean_boot
+# Keep the good boot's log: the second boot overwrites $log, and when it is the
+# one that fails, the evidence of what did work is what a reader needs.
+cp "$log" "$work/boot-clean.log"
 
 # 6. A root that fsck rejects stops the boot where it is.
 build_image

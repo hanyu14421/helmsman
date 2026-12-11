@@ -154,6 +154,22 @@ void hs_fstab_free(struct hs_fstab *f);
  * parents before children, then by path so the order is deterministic. */
 void hs_fstab_order(struct hs_fstab *f);
 
+/* Why an entry is not mounted at boot, in the order the reasons are worth
+ * reporting. HS_FSTAB_MOUNT means "mount it". */
+enum hs_fstab_skip {
+    HS_FSTAB_MOUNT = 0,
+    HS_FSTAB_SKIP_ROOT,    /* the root belongs to S5 */
+    HS_FSTAB_SKIP_SWAP,    /* swapon is another stage's business */
+    HS_FSTAB_SKIP_NOAUTO,  /* the file says "not now" */
+    HS_FSTAB_SKIP_NETWORK, /* no network yet */
+    HS_FSTAB_SKIP_OWNED    /* /proc, /sys, /dev, /run: the boot did those */
+};
+
+enum hs_fstab_skip hs_fstab_skip_reason(const struct hs_fstab_entry *e);
+
+/* True when `where` is `parent` or below it, on a path boundary. */
+bool hs_fstab_under(const char *where, const char *parent);
+
 /* The entry for `where`, or NULL. */
 const struct hs_fstab_entry *hs_fstab_find(const struct hs_fstab *f,
                                            const char *where);

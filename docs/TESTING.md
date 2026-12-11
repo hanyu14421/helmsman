@@ -35,9 +35,10 @@ QEMU_ROOT=/path/to/unpacked tools/qemu-boot.sh   # 没装 qemu、也没 root 时
 
 QEMU 跑 TCG，不需要 KVM、不需要 root，所以这台云主机和 CI 都能跑。脚本自己
 搭 64 MB ext4 根镜像、写一个 initramfs（静态 busybox + 五个模块）、把静态
-二进制当 init 启动，然后按日志断言 14 个阶段逐个 `done`，并检查 fstab 的三
-件事：嵌套 tmpfs 先父后子、`noauto` 不挂、`nofail` 只警告不中断。第二遍把
-fsck 的退出码改成 4，断言 boot 停在 `S5.1`、`S5.2` 之后一步都没走。
+二进制当 init 启动，然后按日志断言 14 个阶段逐个 `done`，并检查 fstab 的四
+件事：嵌套 tmpfs 先父后子、`noauto` 不挂、`nofail` 只警告不中断、失败挂载点
+下面的条目被跳过；swap 只记 notice。第二遍把 fsck 的退出码改成 4，断言 boot
+停在 `S5.1`、`S5.2` 之后一步都没走。
 
 两处是特意的：
 
@@ -103,7 +104,7 @@ helmsman 当前（M3 前三块完成）：
 | 环境校验 | 无 | `test-load` 的 `environment-names`：空名、带空格的名、数字开头的名、空值合法、超出 64 条，与 `setenv` 同一套规则 |
 | 服务输出捕获（`catlog`） | 无（dinit 不捕获） | `test-ring`（4 例：初始化与越界参数、溢出丢弃计数、tail 只给最新的、反复回绕后仍按序）+ `test-catlog`（5 例，真子进程：stdout 与 stderr 都进环且字节不变、短缓冲只切旧的一侧、超 32 KiB 时丢弃计数上升且保留最新的、不存在/从未捕获/参数为空、进程退出后仍能读到"最后的话"）+ `integration/catlog.sh`（控制面：两行原样回读、`catlog unit 4` 取尾、空日志、不存在单元、非法字节数） |
 | 配置重读（`reload`） | 无 | `test-control` 的 `reload-and-catlog`（两个动词的解析、第二字段可有可无）+ `integration/reload.sh`（真管理器：新文件登记、编辑后的命令下次启动生效、运行中的只计数不改、删除即卸载、空转全零） |
-| fstab 导入（S5.5） | `fstab-generator` 产出 `.mount` 单元 | `test-fstab`（9 例，纯函数：字段与注释、`\040`/`\011`/`\134` 转义、短行与相对/点号挂载点被拒、重复挂载点折叠为最后一条、`noauto`/`nofail`/`_netdev`/nfs 类型、按深度排序、选项到 `mount(2)` flag 与 data 的翻译、空参数）+ `test-sys` 的 `fstab-in-a-tree`（真管理器逻辑：`nofail` 失败后继续且父目录先建、`noauto` 连目录都不建、无 `nofail` 即阶段失败、无可挂条目即 SKIP）与 `fstab-root-swap`（`/` 归 S5、swap 不挂、空 fstab 不算错）+ `integration/fstab.sh`（真进程：预置 S0–S4 进度后走到 S5.5，日志里 `/mnt/a` 先于 `/mnt/a/b`、`noauto` 目录不存在、网络挂载延后、`nofail` 失败不中断；无 `nofail` 时停在 S5.5 且 S6 未运行）|
+| fstab 导入（S5.5） | `fstab-generator` 产出 `.mount` 单元 | `test-fstab`（10 例，纯函数：字段与注释、`\040`/`\011`/`\134` 转义、短行与相对/点号挂载点被拒、重复挂载点折叠为最后一条、`noauto`/`nofail`/`_netdev`/nfs 类型、按深度排序、选项到 `mount(2)` flag 与 data 的翻译、空参数、`hs_fstab_under` 的路径边界与五个跳过理由的先后）+ `test-sys` 的 `fstab-in-a-tree`（真管理器逻辑：`nofail` 失败后继续且父目录先建、失败的挂载点下面的条目一个目录都不建而同级的照挂、`noauto` 连目录都不建、无 `nofail` 即阶段失败、无可挂条目即 SKIP）与 `fstab-root-swap`（`/` 归 S5、swap 不挂、空 fstab 不算错）+ `integration/fstab.sh`（真进程：预置 S0–S4 进度后走到 S5.5，日志里 `/mnt/a` 先于 `/mnt/a/b`、`noauto` 目录不存在、网络挂载延后、`nofail` 失败不中断；无 `nofail` 时停在 S5.5 且 S6 未运行）|
 | root 重挂载 / cgroup2 | 无对照 | `test-sys` 的 `root-stages-skip`（`--root=` 时 S5/S5.1/S5.2/S5.3/S5.5 全部 SKIP）、`machine-verifies-readonly`（`verify` 只读，任何机器上都能跑）、`machine-prechecks-readonly`（pre 只问内核，永不返回 FATAL）、`cgroup-never-lies`（返回 0 必须 verify 通过）|
 | fsck（S5.1） | `systemd-fsck` 独立单元 | `test-sys` 的 `fsck-precheck`（无 fstab、`passno 0`、树、`UUID=` 四种跳过）+ `fsck-exec-no-device`（exec 重读 fstab，找不到设备/工具时报失败而不是谎称检查过）+ `test-bootutil` 的 `child-status`（真子进程：退出码透传、exec 失败 127、被信号杀 `-EINTR`、超时 SIGKILL 后 `-ETIMEDOUT`）|
 | machine-id / hostname | `systemd-machine-id-setup` | `test-sys` 的 `machine-id`（生成 32 位小写十六进制、写进 `/run`、第二次启动 SKIP、`/run` 里的 id 也算数）、`machine-id-failures`（文件被删 verify 报错、`/run` 不可写则阶段失败）、`hostname-precheck`（无文件 / 空文件 / 超长名都不动内核）|
@@ -115,7 +116,8 @@ helmsman 当前（M3 前三块完成）：
 S5–S8 的 `exec` 里"真挂载、真 remount、真改 hostname"的那几行在本机与 CI 里
 都无法执行（没有 `CAP_SYS_ADMIN`，也不该让测试去动宿主机的 `/`），所以它们
 不在这 85.7% 里；能测的一半（解析、排序、翻译、precheck、verify、失败路径、
-超时与退出码）都测了，并且 `integration/fstab.sh` 用预置进度文件绕过 S0–S4，
+超时与退出码）都测了，真机那一层（`tools/qemu-boot.sh`）另外断言"失败挂载点下面的条目被跳过"和 swap 只记 notice，
+`integration/fstab.sh` 用预置进度文件绕过 S0–S4，
 让 S5.5/S6/S8 在真管理器里跑一遍。
 
 覆盖率下降是**真实的**，不是换了算法：新代码里 fork 与 exec 之间的一段无法被
