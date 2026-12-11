@@ -361,7 +361,7 @@ static void test_notify_ready(void)
     /* A stranger's READY is not the service's READY: same datagram, same
      * socket, wrong pid. */
     HS_CHECK(send_from_test(svc->notify_path, "READY=1\n"));
-    for_msec(f.loop, 300);
+    for_msec(f.loop, 900);
     HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
 
     hs_supervisor_shutdown_force(f.sup);
@@ -469,11 +469,14 @@ static void test_stop_records_crash(void)
     }
     HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
     for_msec(f.loop, 600);
-    /* The stop failed: nonzero exit, reason from the status, and on-failure
-     * put it back up. */
-    HS_EQ_I64(svc->rt.restarts, 1);
-    HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
-    HS_CHECK(svc->pid > 0);
+    /* The stop failed -- the reason says so, and `status` shows it -- but it
+     * stays stopped: a restart policy that argues with an explicit stop makes
+     * the manager un-stoppable. The reason and the policy are two different
+     * questions about the same exit. */
+    HS_EQ_I64(svc->rt.restarts, 0);
+    HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
+    HS_EQ_I64(svc->rt.reason, HS_STOP_SIGNALED);
+    HS_CHECK(svc->pid <= 0);
 
     hs_supervisor_shutdown_force(f.sup);
     for_msec(f.loop, 300);

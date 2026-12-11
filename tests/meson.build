@@ -163,6 +163,12 @@ test('timer-persistent',
   timeout: 60,
   suite: 'integration')
 
+test('stop-restart',
+  find_program('integration/stop-restart.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('hangup',
   find_program('integration/hangup.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

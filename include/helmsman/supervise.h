@@ -70,6 +70,13 @@ struct hs_service {
     struct hs_loop_source *notify_src;
     char notify_path[HS_NOTIFY_PATH_MAX];
     bool start_pending; /* start requested while stopping */
+    /* Someone asked for this stop -- the control plane, a dependent, or the
+     * shutdown path. It survives until the next start, so the restart policy
+     * can tell "it died" from "it was ended": a service that exits nonzero
+     * while being stopped is still a stop, and Restart= must not undo a
+     * request a human made. The reason recorded is still the real one, so
+     * `status` keeps showing the failure. */
+    bool stop_requested;
     /* A start deadline passed and the child was killed: the exit that follows
      * is the one we caused, so the state machine does not need to see it. */
     bool start_timeout_reap;

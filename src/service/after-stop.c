@@ -72,6 +72,13 @@ void hs_service_after_stop(struct hs_service *svc)
         svc->rt.restarts = 0;
 
     action = hs_state_restart_decision(&svc->rt, &svc->cfg);
+    /* A stop someone asked for is final whatever the exit looked like. The
+     * reason stays as recorded -- a service that exits 3 after SIGTERM is
+     * still shown as failed -- but the policy does not argue with a request:
+     * `stop` that a Restart= pointer turns back into a start is a manager
+     * that cannot be told to stop. */
+    if (svc->stop_requested)
+        action = HS_RESTART_NONE;
     if (action == HS_RESTART_NOW && svc->stop_pid > 0) {
         /* The process died while its ExecStop= was still running. Restarting
          * now would put two generations of the service in one stop command's

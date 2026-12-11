@@ -455,6 +455,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         return -EBUSY;
     }
     hs_supervisor_disarm_restart(svc);
+    svc->stop_requested = false;
 
     rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
     if (rc != 0) {
@@ -569,6 +570,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     svc->start_pending = false;
     svc->waiting_deps = false;
     hs_supervisor_disarm_restart(svc);
+    svc->stop_requested = true;
     /* An explicit stop clears the restart history: the next failure starts
      * counting from zero, or a service stopped by hand would never restart. */
     svc->rt.restarts = 0;
