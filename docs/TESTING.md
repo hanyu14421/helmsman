@@ -48,8 +48,9 @@ root、不需要 KVM、不需要 `/dev/kvm`，普通进程即可，所以能在�
 - 失败日志只有"the stage itself failed"时，串口上没有任何线索；`errno`
   必须同时进控制台。
 
-这一层不进 CI 的阻塞路径（要下 30 MB 的 UML 内核、要 `/usr/sbin/debugfs`），
-按需手动跑；`UML_KERNEL` 没设就跳过并以 77 退出。
+这一层不进 CI：GitHub 的宿主把 `/proc/iomem` 抹平成空表，UML 在
+`mmapper_init` 那里就退出（`find_iomem failed`，root 也一样），连内核都没起来。
+所以它按需手动跑；`UML_KERNEL` 没设就以 77 退出。
 
 ## 模糊测试
 

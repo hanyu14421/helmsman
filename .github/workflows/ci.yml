@@ -201,61 +201,6 @@ jobs:
             exit 1
           fi
 
-  uml-boot:
-    name: Real kernel boot (UML, no root)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-
-      - name: Install dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc libc6-dev meson ninja-build pkg-config e2fsprogs curl dpkg
-
-      - name: Fetch a user-mode Linux kernel
-        shell: bash
-        run: |
-          set -euo pipefail
-          # 6.1 is the newest Debian UML build that runs on an old glibc; on a
-          # newer one it is simply a binary that asks for less than it gets.
-          url=https://deb.debian.org/debian/pool/main/u/user-mode-linux
-          deb=$(curl -fsSL "$url/" | grep -o 'user-mode-linux_6\.1um[^"]*_amd64\.deb' | sort -u | tail -1)
-          test -n "$deb"
-          curl -fsSL -o uml.deb "$url/$deb"
-          mkdir -p "$RUNNER_TEMP/uml"
-          dpkg-deb -x uml.deb "$RUNNER_TEMP/uml"
-          test -x "$RUNNER_TEMP/uml/usr/bin/linux.uml"
-
-      - name: Boot as PID 1 on a real kernel
-        shell: bash
-        run: |
-          set -euo pipefail
-          # UML maps the host's physical memory and needs /proc/iomem for it,
-          # which a non-root user only sees truncated on these runners
-          # (mmapper_init: find_iomem failed). It needs no privileges of its
-          # own, so root is only for that read.
-          sudo -E env "PATH=$PATH" \
-            UML_KERNEL="$RUNNER_TEMP/uml/usr/bin/linux.uml" \
-            UML_WORK="$RUNNER_TEMP/uml-work" \
-            tools/uml-boot.sh
-          sudo cp "$RUNNER_TEMP/uml-work/boot.log" uml-boot.log
-          grep -c "boot S" uml-boot.log >/dev/null
-
-      - name: Keep the boot log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: uml-boot-log
-          path: uml-boot.log
-          if-no-files-found: ignore
-
   fuzz-build:
     name: Fuzz targets compile and smoke (Clang)
     runs-on: ubuntu-24.04
