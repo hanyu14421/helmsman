@@ -4,3 +4,4 @@ evidence/
 *.o
 *.a
 compile_commands.json
+.uml-boot/

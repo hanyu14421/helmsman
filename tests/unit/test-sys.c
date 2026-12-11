@@ -194,6 +194,27 @@ static void test_long_root_is_refused(void)
     HS_EQ_I64(st->exec(&b), -ENAMETOOLONG);
 }
 
+static void test_devpts_creates_its_directory(void)
+{
+    struct hs_boot b = { .root = root };
+    const struct hs_stage *st;
+    char path[512];
+    struct stat sb;
+
+    fresh();
+    st = stage_by_id("S3b");
+    HS_REQUIRE(st != NULL);
+    /* S3 may have replaced /dev with a devtmpfs, which has no /dev/pts: the
+     * stage has to create it or the mount is ENOENT (this is what a UML boot
+     * hit before the fix). */
+    (void)snprintf(path, sizeof(path), "%s/dev", root);
+    HS_REQUIRE(mkdir(path, 0755) == 0);
+    (void)st->exec(&b);
+    (void)snprintf(path, sizeof(path), "%s/dev/pts", root);
+    HS_CHECK(stat(path, &sb) == 0 && S_ISDIR(sb.st_mode));
+    cleanup();
+}
+
 static void test_dev_run_creates_directories(void)
 {
     struct hs_boot b = { .root = root };
@@ -506,6 +527,7 @@ int main(int argc, char **argv)
         { "console-precheck", test_console_precheck },
         { "long-root", test_long_root_is_refused },
         { "shm-directory", test_dev_run_creates_directories },
+        { "devpts-directory", test_devpts_creates_its_directory },
         { "root-stages-skip", test_root_stages_skip_in_a_tree },
         { "fstab-in-a-tree", test_fstab_mounts_in_a_tree },
         { "machine-id", test_machine_id },

@@ -31,6 +31,12 @@ Options (see `meson_options.txt`):
 The same source builds against glibc and musl, with GCC and Clang. There are no
 libc branches: anything glibc-only is banned by policy and by a CI check.
 
+Booting for real, without root: `tools/uml-boot.sh` runs the static binary as
+PID 1 on a user-mode Linux kernel, on a 64 MB ext4 image it builds itself, and
+checks that S0 through S8 finish and that fstab mounts in the right order. Point
+`UML_KERNEL` at a `linux.uml` binary; see the script header for the one-line
+Debian download. It is not part of CI: it needs a kernel image and `debugfs`.
+
 ## Layout
 
 ```

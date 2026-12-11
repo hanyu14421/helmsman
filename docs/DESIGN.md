@@ -518,6 +518,7 @@ static const boot_stage_t stages[] = {
 - **先问 fstab，再问是不是机器根**：`--root=` 的树不该为了"检查根"打一条与自己无关的 notice；顺序反过来日志更干净，行为不变。
 - **machine-id 双写**：`/etc/machine-id` 有效（32 位小写十六进制）就跳过；否则生成一个写 `/run/machine-id`（0444，本次启动的权威），再尝试写 `/etc/machine-id`——写不进去只警告。已经存在 `/run/machine-id` 也算有 id，所以崩溃后重跑不会换 id。
 - **hostname 只按文件设**：没有 `/etc/hostname`、文件为空、名字超过 64 字节都不动内核的默认值。`sethostname` 在 glibc 里藏在 `_DEFAULT_SOURCE` 后面，本项目不放开特性级别（§3.2），因此原型在 `ids.c` 里自己声明一行。
+- **`/dev/pts` 由 S3b 自己建**：S3 可能已经把一个新的 devtmpfs 挂到 `/dev` 上，而 devtmpfs 里没有 `/dev/pts`；真机启动时 `mount("devpts", "/dev/pts", …)` 就这么回了 `ENOENT`。凡是"挂在 `/dev` 下面"的挂载点，目录一律由阶段件创建，不假设镜像里那个还在（`/dev/shm` 同理）。
 - **`sethostname`/`s5_verify` 这类只能读的函数才是可测的一半**：`verify` 只读 `statfs`/文件，任何机器上都能跑；`exec` 会真挂载/真改状态，在无权限的 CI 里只验证"返回 0 就一定 verify 通过"这条规则。
 
 ### 11.2 阶段
@@ -553,7 +554,7 @@ S7 seed（随机种子落盘）尚未实现：它不影响这一批阶段，且�
 阶段 FATAL
   → /run/helmsman/boot-failure.log（阶段 id、errno、一行原因）
   → console 输出一行（形状对齐 dinit 的加载失败文案）
-  → 不启动 boot，等价于"boot 服务加载失败"
+  → 早期启动到此为止，管理器照常起来（degraded），不重跑这个阶段
   → --auto-recovery ? 启动 recovery 服务 : 显示 console 菜单并等待
   → 绝不 exit，绝不循环重启
 ```
@@ -566,6 +567,8 @@ S7 seed（随机种子落盘）尚未实现：它不影响这一批阶段，且�
 - `recovery` 服务不存在或起不来时：报一行错，回到 console 菜单，**进程不退出**
 - console 菜单在事件循环里以 fd watcher 实现，**不得阻塞读**，否则控制面一起失联
 - `s` 键走 `boot/exec.c` 直接执行 `/bin/sulogin`（失败退回 `/bin/sh`），**不经过单元加载器**——加载器本身可能就是坏的
+
+**boot 停下来不等于机器不启动**：`hs_boot_run` 返回失败后记一条 ERR（含 errno 与 `strerror`），再记一条"boot stopped at S5.1; starting the services anyway"，然后照常进管理器。没有 `/proc` 的机器是坏的，什么都不启动的机器更坏；`status` 会把这件事算成 `degraded`。
 
 `status` 的 `maintenance` / `degraded` / `running` 是**算出来的**，不是存下来的。
 

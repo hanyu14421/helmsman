@@ -386,6 +386,9 @@ int main(int argc, char **argv)
                  * without /proc is broken, but a machine that starts nothing
                  * at all is worse. The failure is recorded and reported. */
                 (void)hs_boot_record_failure(&boot);
+                hs_log(HS_LOG_ERR,
+                       "boot stopped at %s; starting the services anyway",
+                       boot.failure.stage);
             }
         }
     }

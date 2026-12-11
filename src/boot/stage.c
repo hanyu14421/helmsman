@@ -309,7 +309,11 @@ int hs_boot_record_failure(const struct hs_boot *b)
         } while (wrote < 0 && errno == EINTR);
     }
     (void)close(fd);
-    hs_log(HS_LOG_ERR, "boot failed at %s: %s", b->failure.stage,
-           b->failure.reason);
+    /* The errno goes to the console too, not just to the file: the console is
+     * what a person sees when a machine stops before the log is writable
+     * anywhere else, and "the stage itself failed" alone helps nobody. */
+    hs_log(HS_LOG_ERR, "boot failed at %s: %s (errno %d: %s)",
+           b->failure.stage, b->failure.reason, b->failure.error,
+           strerror(b->failure.error > 0 ? b->failure.error : EIO));
     return 0;
 }

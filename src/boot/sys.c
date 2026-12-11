@@ -230,6 +230,18 @@ static int s3b_pre(struct hs_boot *b)
 
 static int s3b_exec(struct hs_boot *b)
 {
+    char dir[BOOT_PATH_MAX];
+
+    /* /dev/pts has to be created here, not assumed: S3 may have mounted a
+     * fresh devtmpfs over /dev, which has no /dev/pts in it, and the same is
+     * true on a real boot where the initramfs mounted devtmpfs and the root
+     * filesystem's /dev/pts is now hidden underneath. A UML boot found this:
+     * mount() answered ENOENT and the stage failed on a root that looked
+     * perfectly normal from the outside. */
+    if (pjoin(dir, sizeof(dir), b, "/dev/pts") != 0)
+        return -ENAMETOOLONG;
+    if (mkdir(dir, 0755) != 0 && errno != EEXIST)
+        return -errno;
     return mount_at(b, "devpts", "/dev/pts", "devpts", 0, "mode=0620,gid=5");
 }
 
