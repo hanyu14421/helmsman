@@ -144,11 +144,53 @@ static void test_timer_one_shots(void)
     fixture_close(&f);
 }
 
+/*
+ * OnUnitInactiveSec= counts from the end of the service's last generation.
+ * Two things have to be true and are easy to get wrong: a service that has
+ * never stopped counts from boot, so a lone OnUnitInactiveSec= still fires,
+ * and a recorded stop is the reference point from then on.
+ */
+static void test_timer_unit_inactive(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+    struct hs_service *target;
+
+    HS_REQUIRE(fixture_open(&f));
+    target = hs_service_create(f.sup, "watched.service");
+    HS_REQUIRE(target != NULL);
+    target->cfg.kind = HS_UNIT_SERVICE;
+    /* Internal: it has no process, so no generation can end here; the field is
+     * written by hand to stand for a service that did run. */
+    target->cfg.type = HS_SVC_TYPE_INTERNAL;
+
+    svc = hs_service_create(f.sup, "watched.timer");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.kind = HS_UNIT_TIMER;
+    svc->cfg.on_unit_inactive_ms = 5000;
+
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_CHECK(svc->timer_due_ms > 0);
+    HS_EQ_U64(svc->timer_due_ms, f.sup->boot_ms + 5000);
+
+    /* A stop 500 ms ago means the next fire is 4.5 s away, not 5 s from now. */
+    target->stopped_ms = hs_clock_monotonic_msec() - 500;
+    hs_timer_arm(svc);
+    HS_EQ_U64(svc->timer_due_ms, target->stopped_ms + 5000);
+    HS_CHECK(svc->timer_due_ms > hs_clock_monotonic_msec());
+
+    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+    hs_supervisor_shutdown_force(f.sup);
+    for_msec(f.loop, 100);
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "timer-window", test_timer_window },
         { "timer-one-shots", test_timer_one_shots },
+        { "timer-unit-inactive", test_timer_unit_inactive },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

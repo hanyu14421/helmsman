@@ -479,6 +479,16 @@ static void test_stop_records_crash(void)
     HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
     HS_EQ_I64(svc->rt.reason, HS_STOP_SIGNALED);
     HS_CHECK(svc->pid <= 0);
+    /* OnUnitInactiveSec= counts from here: the reap of the one generation.
+     * A second stop finds the unit already stopped and must not move it. */
+    HS_CHECK(svc->stopped_ms > 0);
+    {
+        uint64_t first = svc->stopped_ms;
+
+        HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+        for_msec(f.loop, 50);
+        HS_EQ_U64(svc->stopped_ms, first);
+    }
 
     hs_supervisor_shutdown_force(f.sup);
     for_msec(f.loop, 300);

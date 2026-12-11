@@ -305,11 +305,16 @@ static uint64_t next_due(struct hs_service *svc, uint64_t now,
     if (target && c->on_unit_active_ms != UINT64_MAX && target->started_ms != 0)
         best = consider(best,
                         sat_add(target->started_ms, c->on_unit_active_ms), now);
-    if (target && c->on_unit_inactive_ms != UINT64_MAX &&
-        target->stopped_ms != 0)
-        best = consider(best,
-                        sat_add(target->stopped_ms, c->on_unit_inactive_ms),
-                        now);
+    if (target && c->on_unit_inactive_ms != UINT64_MAX) {
+        /* A service that has never stopped since boot counts as having been
+         * inactive at boot: `OnUnitInactiveSec=5min` alone has to fire five
+         * minutes after the machine comes up, not wait for a first run that
+         * nothing would ever ask for. */
+        uint64_t base = target->stopped_ms ? target->stopped_ms
+                                          : svc->sup->boot_ms;
+
+        best = consider(best, sat_add(base, c->on_unit_inactive_ms), now);
+    }
     for (i = 0; i < c->on_calendar.len; i++)
         best = consider(best, calendar_due(c->on_calendar.items[i], now,
                                            now_real_usec),

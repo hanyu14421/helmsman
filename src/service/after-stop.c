@@ -44,8 +44,6 @@ void hs_service_after_stop(struct hs_service *svc)
     struct hs_supervisor *sup = svc->sup;
     enum hs_restart_action action;
 
-    if (svc->rt.state == HS_SVC_STOPPED)
-        svc->stopped_ms = hs_clock_monotonic_msec();
     hs_supervisor_report_state(svc);
     /* Anything parked on this service may now be able to move. */
     hs_deps_notify(sup);

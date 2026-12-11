@@ -416,6 +416,14 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             st.exit_code = -1;
 
         svc->pid = -1;
+        /* One generation is over. This is the moment OnUnitInactiveSec= counts
+         * from, and it is recorded here -- at the only place that knows a
+         * process really ended -- rather than after the state changed. A
+         * failed start never had a generation, so it must not move the
+         * reference point, and a stop that finds the unit already stopped must
+         * not move it again: either would push a five-minute timer out by five
+         * minutes every time something unrelated touched the unit. */
+        svc->stopped_ms = hs_clock_monotonic_msec();
         /* The last words go into the ring before the pipe is closed, so a
          * service that dies mid-sentence still shows what it said. */
         hs_capture_close(svc);
@@ -587,10 +595,13 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         return 0;
 
     if (svc->pid <= 0) {
-        /* Nothing was spawned (internal, or a start that failed early). */
+        /* Nothing was spawned (internal, or a start that failed early). The
+         * stop is still a stop, and it goes through the same tail as a reaped
+         * one: a dependent parked on this unit, a socket waiting to re-arm and
+         * a timer watching it all have to hear the news. Skipping the tail
+         * here left them waiting for a state change nobody announced. */
         (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
-        hs_supervisor_report_state(svc);
-        hs_supervisor_maybe_quit(sup);
+        hs_service_after_stop(svc);
         return 0;
     }
     begin_stop(svc);
