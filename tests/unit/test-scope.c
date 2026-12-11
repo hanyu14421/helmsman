@@ -420,8 +420,17 @@ static void test_edges(void)
     join(path, sizeof(path), dir, "cgroup.events");
     write_file(path, "populated 0\n");
     HS_REQUIRE(chmod(path, 0000) == 0);
+    /* Root reads it anyway, so this half only means something to the rest of
+     * us. The shape test below is the one that holds inside a CI container. */
+    if (geteuid() != 0)
+        HS_CHECK(!hs_scope_empty(&sc));
+    HS_REQUIRE(unlink(path) == 0);
+    HS_REQUIRE(mkdir(path, 0755) == 0);
+    /* cgroup.events that is not a file at all: unreadable for root too, and
+     * "we could not read it" must never read as "the extent is empty". */
     HS_CHECK(!hs_scope_empty(&sc));
-    HS_REQUIRE(chmod(path, 0644) == 0);
+    HS_REQUIRE(rmdir(path) == 0);
+    write_file(path, "populated 0\n");
     HS_CHECK(hs_scope_empty(&sc));
 
     /* And a readable list is a list, not an error. */
