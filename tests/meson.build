@@ -109,6 +109,12 @@ test('control',
   timeout: 60,
   suite: 'integration')
 
+test('exec-pre',
+  find_program('integration/exec-pre.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('exec-stop',
   find_program('integration/exec-stop.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

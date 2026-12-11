@@ -322,29 +322,6 @@ void hs_supervisor_report_state(const struct hs_service *svc)
     hs_service_announce(svc, failed);
 }
 
-static struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid)
-{
-    size_t i;
-
-    for (i = 0; i < sup->count; i++) {
-        if (sup->services[i]->pid == pid)
-            return sup->services[i];
-    }
-    return NULL;
-}
-
-static struct hs_service *service_by_stop_pid(struct hs_supervisor *sup,
-                                              pid_t pid)
-{
-    size_t i;
-
-    for (i = 0; i < sup->count; i++) {
-        if (sup->services[i]->stop_pid == pid)
-            return sup->services[i];
-    }
-    return NULL;
-}
-
 /*
  * ExecStop= has exited: now the service itself is asked to stop. Nothing here
  * decides state -- if the main process went away while the stop command was
@@ -403,6 +380,30 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
                 hs_supervisor_maybe_quit(sup);
                 continue;
             }
+            svc = service_by_pre_pid(sup, pid);
+            if (svc) {
+                /* An ExecStartPre= child left. It is not the service: its
+                 * exit decides whether the service ever runs, and nothing
+                 * about the service's own generation changes here. */
+                svc->pre_pid = -1;
+                if (svc->pre_abandoned) {
+                    /* A stop gave up on this start; the unit is already
+                     * stopped and this exit decides nothing. */
+                    svc->pre_abandoned = false;
+                    hs_supervisor_maybe_quit(sup);
+                    continue;
+                }
+                if (svc->start_timeout_reap) {
+                    /* The start deadline already gave up and this exit is
+                     * the kill it ordered. */
+                    svc->start_timeout_reap = false;
+                    hs_service_after_stop(svc);
+                    continue;
+                }
+                hs_exec_pre_exit(svc, status);
+                hs_supervisor_maybe_quit(sup);
+                continue;
+            }
             /* Not ours (or already reaped): report, do not guess. */
             hs_log(HS_LOG_WARN, "reaped unknown child %ld (status %d)",
                    (long)pid, status);
@@ -448,49 +449,15 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
     }
 }
 
-int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
+/*
+ * Spawn the service's own process. Split out of hs_supervisor_start() because
+ * ExecStartPre= has to run first and then arrive here: "start" becomes two
+ * steps, and the second one is this.
+ */
+int hs_supervisor_spawn_main(struct hs_service *svc)
 {
+    struct hs_supervisor *sup = svc->sup;
     int rc;
-
-    if (!sup || !svc)
-        return -EINVAL;
-    if (sup->shutting_down)
-        return -ESHUTDOWN;
-    if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STARTED)
-        return 0;
-    if (svc->rt.state == HS_SVC_STOPPING) {
-        svc->start_pending = true;
-        return -EBUSY;
-    }
-    hs_supervisor_disarm_restart(svc);
-    svc->stop_requested = false;
-
-    rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
-    if (rc != 0) {
-        hs_log(HS_LOG_ERR, "service %s: cannot start from %s", svc->name,
-               hs_state_name(svc->rt.state));
-        return rc;
-    }
-
-    if (svc->cfg.kind == HS_UNIT_SOCKET ||
-        svc->cfg.kind == HS_UNIT_TIMER ||
-        svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
-        if (svc->cfg.kind == HS_UNIT_TIMER)
-            hs_timer_arm(svc);
-        if (svc->cfg.kind == HS_UNIT_SOCKET) {
-            rc = hs_socket_open(svc);
-            if (rc != 0) {
-                (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
-                hs_service_after_stop(svc);
-                return rc;
-            }
-        }
-        (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
-        hs_supervisor_report_state(svc);
-        hs_deps_notify(sup);
-        hs_supervisor_maybe_quit(sup);
-        return 0;
-    }
 
     /* The readiness channel has to exist before the fork: its path is part of
      * the child's environment, and a service that starts without one would be
@@ -540,12 +507,83 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
     /* oneshot stays STARTING until it exits by itself -- and that is the only
      * state a start deadline can catch. */
-    if (svc->rt.state == HS_SVC_STARTING && svc->cfg.start_timeout_ms > 0)
+    /* Already armed while ExecStartPre= ran: the budget covers the whole
+     * start, and restarting it here would silently extend it. */
+    if (svc->rt.state == HS_SVC_STARTING && svc->cfg.start_timeout_ms > 0 &&
+        !svc->deadline)
         hs_service_deadline_start(svc);
     hs_supervisor_report_state(svc);
     hs_deps_notify(sup);
     hs_supervisor_maybe_quit(sup);
     return 0;
+}
+
+
+int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    int rc;
+
+    if (!sup || !svc)
+        return -EINVAL;
+    if (sup->shutting_down)
+        return -ESHUTDOWN;
+    if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STARTED)
+        return 0;
+    if (svc->rt.state == HS_SVC_STOPPING) {
+        svc->start_pending = true;
+        return -EBUSY;
+    }
+    hs_supervisor_disarm_restart(svc);
+    svc->stop_requested = false;
+    /* Every start walks the preparation list from the top: the previous
+     * generation's progress is not this one's. */
+    svc->pre_done = 0;
+
+    rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
+    if (rc != 0) {
+        hs_log(HS_LOG_ERR, "service %s: cannot start from %s", svc->name,
+               hs_state_name(svc->rt.state));
+        return rc;
+    }
+
+    if (svc->cfg.kind == HS_UNIT_SOCKET ||
+        svc->cfg.kind == HS_UNIT_TIMER ||
+        svc->cfg.type == HS_SVC_TYPE_INTERNAL) {
+        if (svc->cfg.kind == HS_UNIT_TIMER)
+            hs_timer_arm(svc);
+        if (svc->cfg.kind == HS_UNIT_SOCKET) {
+            rc = hs_socket_open(svc);
+            if (rc != 0) {
+                (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+                hs_service_after_stop(svc);
+                return rc;
+            }
+        }
+        (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+        hs_supervisor_report_state(svc);
+        hs_deps_notify(sup);
+        hs_supervisor_maybe_quit(sup);
+        return 0;
+    }
+
+    if (svc->cfg.exec_start_pre.len > 0) {
+        /* Preparation first: the main process must not exist until every
+         * ExecStartPre= has succeeded. The start budget covers this too, so
+         * the deadline is armed here rather than in spawn_main(). */
+        rc = hs_exec_pre_step(svc);
+        if (rc < 0) {
+            (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+            hs_service_after_stop(svc);
+            return rc;
+        }
+        if (svc->cfg.start_timeout_ms > 0)
+            hs_service_deadline_start(svc);
+        hs_supervisor_report_state(svc);
+        hs_deps_notify(sup);
+        hs_supervisor_maybe_quit(sup);
+        return 0;
+    }
+    return hs_supervisor_spawn_main(svc);
 }
 
 
@@ -595,6 +633,17 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         return 0;
 
     if (svc->pid <= 0) {
+        if (svc->pre_pid > 0) {
+            /* The start never reached the main process: an ExecStartPre=
+             * command is what is running. End it, and mark the list spent so
+             * its exit cannot advance a unit that is already stopping. */
+            svc->pre_abandoned = true;
+            svc->pre_done = svc->cfg.exec_start_pre.len;
+            if (kill(svc->pre_pid, SIGKILL) != 0 && errno != ESRCH)
+                hs_log_errno(HS_LOG_WARN, errno,
+                             "service %s: cannot end its ExecStartPre",
+                             svc->name);
+        }
         /* Nothing was spawned (internal, or a start that failed early). The
          * stop is still a stop, and it goes through the same tail as a reaped
          * one: a dependent parked on this unit, a socket waiting to re-arm and

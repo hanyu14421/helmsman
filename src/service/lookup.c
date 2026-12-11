@@ -1,0 +1,48 @@
+/*
+ * "Which unit owns this pid?" asked three times, once per kind of child a
+ * unit can have: the service itself, its ExecStop= command, and its
+ * ExecStartPre= command. Kept together because they answer the same question
+ * and must not drift apart -- a pid belongs to at most one of them, and the
+ * order the reap asks in is the order of their lifetimes.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/supervise.h"
+
+#include "supervisor-internal.h"
+
+struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid)
+{
+    size_t i;
+
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->pid == pid)
+            return sup->services[i];
+    }
+    return NULL;
+}
+
+struct hs_service *service_by_stop_pid(struct hs_supervisor *sup,
+                                              pid_t pid)
+{
+    size_t i;
+
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->stop_pid == pid)
+            return sup->services[i];
+    }
+    return NULL;
+}
+
+struct hs_service *service_by_pre_pid(struct hs_supervisor *sup,
+                                             pid_t pid)
+{
+    size_t i;
+
+    if (pid <= 0)
+        return NULL;
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->pre_pid == pid)
+            return sup->services[i];
+    }
+    return NULL;
+}

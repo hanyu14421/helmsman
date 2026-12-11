@@ -136,6 +136,8 @@ Type=simple
 ExecStart=/usr/sbin/sshd -D -e "LogLevel VERBOSE"
 Environment=PATH=/usr/sbin:/bin
 Restart=on-failure
+ExecStartPre=/bin/sh -c 'sshd -t || exit 1'
+ExecStartPre=/usr/bin/install -d -m 0755 /run/sshd
 ExecStop=/usr/sbin/sshd -T -t
 RestartSec=1s
 TimeoutStopSec=10s
@@ -144,6 +146,15 @@ StandardOutput=append:/var/log/sshd.log
 [Install]
 WantedBy=multi-user
 ```
+
+`ExecStartPre=` runs one command per line, in the order written, before
+`ExecStart=`. Each is a child of its own, waited for without blocking the
+manager; the main process is spawned only after the last one has exited
+successfully. The first non-zero exit (or signal) ends the start there: the
+unit goes to `failed` and `ExecStart=` never runs. They share `ExecStart=`'s
+quoting, environment, `WorkingDirectory=` and `StandardOutput=`, and
+`TimeoutStartSec=` covers them -- a preparation step that hangs holds the
+start budget, not the boot.
 
 `Requires=` is a start gate: if the dependency stops, this service keeps
 running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.

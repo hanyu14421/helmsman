@@ -28,6 +28,20 @@ void hs_service_deadline_stop(struct hs_service *svc);
 void hs_service_deadline_kill_wait(struct hs_service *svc);
 void hs_service_deadline_clear(struct hs_service *svc);
 
+/* The second half of a start, in supervise.c: everything from the readiness
+ * channel to the fork. hs_supervisor_start() runs ExecStartPre= first and
+ * arrives here when the list is spent. */
+int hs_supervisor_spawn_main(struct hs_service *svc);
+
+/* The pid owners, in lookup.c. NULL when the pid is not ours. */
+struct hs_service *service_by_pid(struct hs_supervisor *sup, pid_t pid);
+struct hs_service *service_by_stop_pid(struct hs_supervisor *sup, pid_t pid);
+struct hs_service *service_by_pre_pid(struct hs_supervisor *sup, pid_t pid);
+
+/* ExecStartPre=, in exec-pre.c: one child at a time, in order. */
+int hs_exec_pre_step(struct hs_service *svc);
+void hs_exec_pre_exit(struct hs_service *svc, int status);
+
 struct hs_supervisor {
     struct hs_loop *loop;
     struct hs_service *services[HS_SUPERVISOR_MAX_SERVICES];

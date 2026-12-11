@@ -93,6 +93,15 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
         if (kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
             hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
                          svc->name);
+    } else if (svc->pre_pid > 0) {
+        /* The budget ran out inside ExecStartPre=: there is no service to
+         * kill yet, and the preparation command is the one holding the
+         * start. Killing it lets the reap report the real reason. */
+        svc->start_timeout_reap = true;
+        if (kill(svc->pre_pid, SIGKILL) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno,
+                         "service %s: SIGKILL of ExecStartPre failed",
+                         svc->name);
     }
 }
 

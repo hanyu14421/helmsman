@@ -55,6 +55,13 @@ struct hs_service {
     struct hs_svc_runtime rt;
     pid_t pid;      /* -1 when nothing is running */
     pid_t stop_pid; /* -1, or the ExecStop= child we are waiting for */
+    /* ExecStartPre= runs one child at a time before the main process: pre_pid
+     * is the one alive now (or -1), pre_done how many of the list are spent. */
+    pid_t pre_pid;
+    size_t pre_done;
+    /* A stop arrived while ExecStartPre= was still running: the child was
+     * killed and its exit must not move the start on. */
+    bool pre_abandoned;
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
     struct hs_supervisor *sup;

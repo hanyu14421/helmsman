@@ -57,6 +57,10 @@ const struct hs_field hs_service_fields[] = {
       "internal: no process, state only (our own type, a barrier node)."),
     F("Service", "ExecStart", HS_FIELD_STRING, exec_start, NULL,
       "Absolute path to the program, followed by its arguments."),
+    F("Service", "ExecStartPre", HS_FIELD_STRVEC, exec_start_pre, NULL,
+      "One command per line; run in order before ExecStart=. The first one to "
+      "exit non-zero aborts the start: the main process is never spawned and "
+      "the unit goes to failed."),
     F("Service", "ExecStop", HS_FIELD_STRING, exec_stop, NULL,
       "Command run when the service is asked to stop, before any signal is "
       "sent. Same quoting rules as ExecStart=."),

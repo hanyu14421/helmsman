@@ -224,7 +224,7 @@ static int spawn_cmd(const struct hs_service_config *cfg,
      * has not been through the loader, so split here rather than exec with an
      * empty argv and blame the program. */
     cmd = declared;
-    if (!declared->buf) {
+    if (!declared || !declared->buf) {
         if (hs_cmdline_split(line, &local, NULL, 0) != 0)
             return -EINVAL;
         cmd = &local;
@@ -368,4 +368,21 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd_stop, cfg->exec_stop, name, manager_env,
                      NULL, NULL, 0, pid_out, NULL);
+}
+
+/*
+ * One ExecStartPre= line, split here because the list is a plain string
+ * vector and a command that never runs has no reason to hold an argv. Same
+ * environment, working directory and StandardOutput= as the service: a
+ * preparation step that could not see the world the service sees would be a
+ * different world.
+ */
+int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
+                      const char *name, const struct hs_strvec *manager_env,
+                      pid_t *pid_out)
+{
+    if (!cfg || !line)
+        return -EINVAL;
+    return spawn_cmd(cfg, NULL, line, name, manager_env, NULL, NULL, 0,
+                     pid_out, NULL);
 }

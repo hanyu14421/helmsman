@@ -55,4 +55,12 @@ int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
  */
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
                        const struct hs_strvec *manager_env, pid_t *pid_out);
+/*
+ * One ExecStartPre= line. No inherited descriptors and no readiness channel:
+ * a preparation command is not the service, and whatever it opens is for the
+ * filesystem, not for fd 3.
+ */
+int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
+                      const char *name, const struct hs_strvec *manager_env,
+                      pid_t *pid_out);
 #endif /* HELMSMAN_PROC_H */

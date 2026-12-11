@@ -210,6 +210,7 @@ struct hs_field {
   - 空引号 `""` 是一个长度为 0 的参数，`argv[0]` 为空则拒绝
   - 引号未闭合 = 加载期错误，报"the command line ends inside \"...\""，不是等到第一次启动
   - 切分结果放在 `cfg->cmd`（一块内存 + NULL 结尾的 `argv`），子进程直接 `execv`，不在 fork 之后重新解析
+  - **`ExecStartPre=` 是一个列表键，每行一条命令**，按书写顺序执行；切分推迟到每次 spawn（`hs_cmdline_split` 在子进程 fork 之前），因为准备命令短命、不值得在加载期占一份 argv
   - **`ExecStop=` 走同一个函数、同一套规则**，结果放 `cfg->cmd_stop`。两把键一条规则，不是两份实现：写 `ExecStop=` 的人能用 `ExecStart=` 能用的每一种引号，检查器报的也是同一句话
 
 **明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值、引号内的变量展开与管道。`Type=` 目前只认 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 是路线图，不是现状。
@@ -476,6 +477,16 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **`ExecStop=` 起不来**（exec 失败）：打一行警告，退回直接 `SIGTERM`。关闭流程不能因为"优雅的那一半"失败而完全不做。
 
 `ExecStop=` 继承服务的 `Environment=`、`WorkingDirectory=` 和 `StandardOutput=`：它跑在服务跑过的那个世界里，不是跑在管理器的默认世界里。
+
+### 10.0.1 `ExecStartPre=`（在服务存在之前）
+
+启动被拆成两半：`hs_exec_pre_step()` 一次只放一个准备命令出去（`svc->pre_pid`），`on_reap()` 认出它、按退出码决定"下一个 / 主进程 / 中止"，主进程那一半是 `hs_supervisor_spawn_main()`——`hs_supervisor_start()` 里原来从就绪通道到 fork 的那一段，原样搬出去，因为准备命令跑完之后要回到同一个入口，不能有第二份 fork 逻辑。
+
+- **一次一个，按书写顺序**：`pre_done` 记到第几条，`pre_pid` 记活着的那个。并发的准备命令等于没有顺序，而没有顺序的 `ExecStartPre=` 和一堆 `ExecStart=` 前缀命令没区别。
+- **第一个非零就中止**：`START_FAILED` 带着真实的退出码/信号，`ExecStart=` 一次也不跑，`Restart=` 看到的是"这一代根本没起来"。`pre_done` 归零，下一次 start 从第一条重来。
+- **`TimeoutStartSec=` 覆盖准备阶段**：`hs_supervisor_start()` 在进入准备列表时就 arm 启动预算，`spawn_main()` 看到 `svc->deadline` 已存在就不再 arm（否则准备花掉的时间会被悄悄续上）。到点时 `svc->pid <= 0`，杀的是 `pre_pid`，不是并不存在的服务。
+- **准备期间收到 stop**：`pid <= 0` 的停止分支发现 `pre_pid > 0`，`SIGKILL` 它并置 `pre_abandoned`——那个退出属于一次被放弃的启动，`on_reap()` 认出标记后只清字段，不推进状态、不再 spawn。一个"停完了"的单元背后不能还挂着我们自己的子进程。
+- **进程归属靠三个查找**（`src/service/lookup.c`）：`service_by_pid`（服务本体）、`service_by_stop_pid`（`ExecStop=`）、`service_by_pre_pid`（`ExecStartPre=`）。一只 pid 只属于其中一个，`on_reap()` 按它们生命周期的顺序问，问不到才是"不是我们的"。
 
 ### 10.0.1 停止期间的退出：算不算"停住了"
 

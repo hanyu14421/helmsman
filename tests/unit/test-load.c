@@ -69,6 +69,8 @@ static void test_full_service(void)
                    "WorkingDirectory=/run\n"
                    "Environment=HOME=/root\n"
                    "Environment=PATH=/bin\n"
+                   "ExecStartPre=/bin/mkdir -p /run/sshd\n"
+                   "ExecStartPre=/bin/sh -c 'chmod 0755 /run/sshd'\n"
                    "Restart=on-failure\n"
                    "RestartSec=250ms\n"
                    "RestartLimit=3\n"
@@ -93,6 +95,9 @@ static void test_full_service(void)
     HS_EQ_STR(cfg.wants.items[0], "logger");
     HS_EQ_U64(cfg.environment.len, 2);
     HS_EQ_STR(cfg.environment.items[1], "PATH=/bin");
+    HS_EQ_U64(cfg.exec_start_pre.len, 2);
+    HS_EQ_STR(cfg.exec_start_pre.items[0], "/bin/mkdir -p /run/sshd");
+    HS_EQ_STR(cfg.exec_start_pre.items[1], "/bin/sh -c 'chmod 0755 /run/sshd'");
     hs_service_config_free(&cfg);
 }
 
@@ -225,6 +230,37 @@ static void test_required_exec(void)
                    "[Service]\nType=internal\nExecStart=/bin/true\n"),
               0);
     HS_EQ_U64(diags.warnings, 1); /* internal ignores ExecStart */
+    hs_service_config_free(&cfg);
+}
+
+/* Preparation commands are kept as written: the list is what the supervisor
+ * walks, and a loader that re-joined or re-split them here would be a second
+ * implementation of the same parsing. */
+static void test_exec_start_pre_accumulates(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=oneshot\n"
+                   "ExecStartPre=/bin/a\n"
+                   "ExecStartPre=/bin/b --flag\n"
+                   "ExecStart=/bin/c\n"),
+              0);
+    HS_EQ_U64(cfg.exec_start_pre.len, 2);
+    HS_EQ_STR(cfg.exec_start_pre.items[1], "/bin/b --flag");
+    hs_service_config_free(&cfg);
+
+    /* An empty value clears the list, like every other list key. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=oneshot\n"
+                   "ExecStartPre=/bin/a\n"
+                   "ExecStartPre=\n"
+                   "ExecStart=/bin/c\n"),
+              0);
+    HS_EQ_U64(cfg.exec_start_pre.len, 0);
     hs_service_config_free(&cfg);
 }
 
@@ -587,6 +623,7 @@ int main(int argc, char **argv)
         { "unknown-section-warns-once", test_unknown_section_warns_once },
         { "duplicate-scalar", test_duplicate_scalar_warns_last_wins },
         { "required-exec", test_required_exec },
+        { "exec-start-pre", test_exec_start_pre_accumulates },
         { "environment", test_environment_needs_equals },
         { "environment-names", test_environment_names_are_checked },
         { "empty-value", test_empty_value_resets },

@@ -112,6 +112,10 @@ struct hs_service_config {
     enum hs_service_type type;
     char *exec_start;      /* the line as written, for status */
     struct hs_cmdline cmd; /* exec_start split, built at load time */
+    /* ExecStartPre=: one command per line, run in order before exec_start.
+     * Kept as written and split at spawn time -- each line is a separate
+     * short-lived child, so splitting early would buy nothing. */
+    struct hs_strvec exec_start_pre;
     char *exec_stop;       /* optional; run before the process is signalled */
     struct hs_cmdline cmd_stop;
     char *working_directory;
