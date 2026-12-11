@@ -425,8 +425,9 @@ assert_clean_boot() {
     # them may outlive it.
     grep -q "shutdown: 1 swept after the list" "$log" ||
         fail "the forked child was not swept: $(grep "shutdown: .*swept" "$log")"
-    grep -q "the subtree ended in one write" "$log" &&
+    if grep -q "the subtree ended in one write" "$log"; then
         fail "a subtree that emptied one at a time was killed in one write"
+    fi
     report=$(grep -n "shutdown: ended 3 leftover" "$log" | tail -1 | cut -d: -f1)
     last_escapee=$(grep -n "helmsman-escapee alive" "$log" | tail -1 |
                    cut -d: -f1)
@@ -440,6 +441,17 @@ assert_clean_boot() {
     # the option of one write, and chose the per-process pass instead.
     grep -q "boot S5.4: joined /sys/fs/cgroup/helmsman.scope" "$log" ||
         fail "the boot did not join a scope: $(grep "S5.4" "$log")"
+    # The three stand-ins were forked by /init before the scope existed, so they
+    # inherited the root cgroup. Adoption at S5.4 is what puts them in it -- and
+    # without that the shutdown would leave them alone, because the subtree is
+    # the machine it is allowed to end.
+    grep -q "boot S5.4: adopted 3 process(es)" "$log" ||
+        fail "the boot chain's leftovers were not adopted: $(grep "adopted" "$log")"
+    # Nothing on this guest is outside the scope, so the shutdown must not
+    # pretend it left something running.
+    if grep -q "outside the scope" "$log"; then
+        fail "the report counted processes on a machine that has none outside"
+    fi
 }
 
 build_initramfs

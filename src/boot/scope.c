@@ -9,6 +9,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/file.h"
 #include "helmsman/log.h"
+#include "helmsman/leftover.h"
 #include "helmsman/scope.h"
 #include "helmsman/strerror.h"
 
@@ -265,6 +266,19 @@ int hs_scope_leave(const struct hs_scope *s)
     return write_text(path, pid);
 }
 
+int hs_scope_add(const struct hs_scope *s, pid_t pid)
+{
+    char path[HS_SCOPE_PATH_MAX];
+    char text[32];
+
+    if (!s || pid <= 0)
+        return -EINVAL;
+    if (join_path(path, sizeof(path), s->dir, "cgroup.procs") != 0)
+        return -ENAMETOOLONG;
+    (void)snprintf(text, sizeof(text), "%ld\n", (long)pid);
+    return write_text(path, text);
+}
+
 int hs_scope_kill(const struct hs_scope *s)
 {
     char path[HS_SCOPE_PATH_MAX];
@@ -320,6 +334,19 @@ static int s54_exec(struct hs_boot *b)
     }
     hs_log(HS_LOG_INFO, "boot S5.4: joined %s%s", dir,
            sc.have_kill ? " (cgroup.kill available)" : "");
+    /* Everything already running when this directory appeared was started by
+     * the boot chain -- initramfs helpers, whatever /init forked before it
+     * became us -- and inherited the root cgroup. They are ours, so they go
+     * into the scope once, here; the shutdown pass can then answer "the
+     * machine" with one list instead of two. */
+    {
+        size_t adopted = 0;
+
+        if (hs_leftover_adopt(&sc, &adopted) == 0 && adopted > 0)
+            hs_log(HS_LOG_INFO,
+                   "boot S5.4: adopted %zu process(es) left by the boot chain",
+                   adopted);
+    }
     return 0;
 }
 

@@ -87,6 +87,13 @@ void hs_main_late_shutdown(void)
         if (left.scope_populated)
             hs_log(HS_LOG_WARN,
                    "shutdown: the cgroup subtree is still populated");
+        /* The other half of "the subtree is the machine": what the scope does
+         * not hold was not ended, and saying how much keeps "nothing left
+         * running" from being read as "the machine was empty". */
+        if (left.outside > 0)
+            hs_log(HS_LOG_INFO,
+                   "shutdown: %zu process(es) outside the scope, left alone",
+                   left.outside);
         if (!left.by_cgroup && left.found > 0)
             hs_log(HS_LOG_INFO, "shutdown: no cgroup scope, the list came from "
                                 "/proc");

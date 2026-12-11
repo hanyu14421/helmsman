@@ -47,6 +47,11 @@ struct hs_leftover_report {
     /* Processes that were not in the list at all: a child forked on the way
      * out, discovered by re-reading the subtree and ended one at a time. */
     size_t swept;
+    /* Processes on the machine that are not in the subtree and were therefore
+     * not asked to leave -- other people's containers, mostly. Counted, never
+     * signalled: the boundary is the whole point of using the scope as the
+     * list. Only filled in when the pass had a scope. */
+    size_t outside;
     /* Where the list came from, and whether the end was one write instead of
      * one signal per pid. Both are facts about *how* the machine was cleared,
      * which a log line is allowed to mention and a test is allowed to check. */
@@ -60,9 +65,21 @@ struct hs_leftover_report {
     bool scope_populated;
 };
 
-/* Why the pass needs a scope at all is in scope.h; this is the one call site.
- * The scope is optional: NULL, or a scope that is not there, is the ladder this
- * file already had -- /proc for the list, one signal per pid. */
+/*
+ * Why the pass needs a scope at all is in scope.h; this is the one call site.
+ *
+ * When there is a scope, it *is* the list: the subtree is what this boot
+ * started, the kernel keeps it current, and everything outside it belongs to
+ * somebody else -- a container runtime moved its processes out of our cgroup
+ * precisely so that ending our boot would not end them. Reading /proc there
+ * would overrule that, so this pass does not: it ends the subtree and counts
+ * the rest (`outside`) instead of signalling it.
+ *
+ * NULL, or a scope that is not there, is the ladder this file always had:
+ * /proc for the list, one signal per pid. That path is coarser by nature --
+ * on a machine without cgroup2 there is only one table -- and it is the
+ * degraded answer, not a second opinion.
+ */
 int hs_leftover_scope_end(const struct hs_scope *scope,
                           const struct hs_leftover_ops *ops, void *user,
                           unsigned grace_ms, unsigned wait_ms,
@@ -90,6 +107,21 @@ int hs_leftover_end(const struct hs_leftover_ops *ops, void *user,
 /* The real thing: /proc for the list, kill(2) for the signals. */
 int hs_leftover_end_rest(unsigned grace_ms, unsigned wait_ms,
                          struct hs_leftover_report *out);
+
+/*
+ * The processes that were already running when the scope was created, which
+ * the scope therefore does not hold: children of PID 1 at S5.4 -- the
+ * initramfs's helpers, whatever /init forked before it became us. Read from
+ * `dir` instead of /proc so the filter can be tested on a fixture; the caller
+ * then writes each one into the scope (hs_scope_add) once, at boot.
+ */
+int hs_leftover_boot_children(const char *dir, pid_t **pids, size_t *n);
+
+/* The same, done for real: adopt into `scope`, and report how many the kernel
+ * accepted. Called from S5.4 only; failure to move one process is not an error
+ * for the boot, so the count is the answer and the return value only says
+ * whether /proc could be read. */
+int hs_leftover_adopt(const struct hs_scope *scope, size_t *adopted);
 
 /*
  * What the pass makes of one pid. Separated out because it is the part with

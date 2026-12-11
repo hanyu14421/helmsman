@@ -24,66 +24,6 @@
 
 #include <sys/wait.h>
 
-/* Reads the state character out of /proc/<pid>/stat: "1234 (name) S ...".
- * The name can contain spaces and parentheses, so the state is whatever
- * follows the last ')'. Returns 0, or -errno. */
-static int proc_state(pid_t pid, char *state)
-{
-    char path[64];
-    char *text;
-    size_t len = 0;
-    char *close;
-    int rc = 0;
-
-    (void)snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
-    text = hs_file_read(path, 4096, &len);
-    if (!text)
-        return -errno;
-    close = strrchr(text, ')');
-    if (!close || close[1] != ' ' || close[2] == '\0')
-        rc = -EINVAL;
-    else
-        *state = close[2];
-    free(text);
-    return rc;
-}
-
-/* A kernel thread has no executable: readlink(/proc/<pid>/exe) fails with
- * ENOENT. Signalling one is harmless and pointless, and this keeps the log
- * honest about what was ended. */
-static bool is_kernel_thread(pid_t pid)
-{
-    char path[64];
-    char buf[2];
-
-    (void)snprintf(path, sizeof(path), "/proc/%ld/exe", (long)pid);
-    if (readlink(path, buf, sizeof(buf)) >= 0)
-        return false;
-    return errno == ENOENT;
-}
-
-enum hs_proc_kind hs_leftover_kind(pid_t pid)
-{
-    char state = '?';
-
-    if (pid <= 0)
-        return HS_PROC_GONE;
-    if (proc_state(pid, &state) < 0)
-        return HS_PROC_GONE;
-    if (state == 'Z')
-        return HS_PROC_ZOMBIE;
-    if (is_kernel_thread(pid))
-        return HS_PROC_KTHREAD;
-    return HS_PROC_ALIVE;
-}
-
-int hs_leftover_signal(pid_t pid, int sig)
-{
-    if (kill(pid, sig) != 0)
-        return -errno;
-    return 0;
-}
-
 /*
  * Wait for `pids` to leave, but not for long: the answer is "who is still
  * here", and the caller decides what that means.
@@ -148,40 +88,6 @@ static void wait_scope_empty(const struct hs_scope *scope,
         ops->reap(user);
 }
 
-/* Append `more` to `*v`, skipping anything already in it. The two lists
- * overlap by design -- a process we started is in both -- and a pid signalled
- * twice is only a wasted kill(2), but a pid counted twice would make the
- * report lie about how many processes there were. */
-static int merge_pids(pid_t **v, size_t *n, const pid_t *more, size_t m)
-{
-    size_t i;
-    size_t j;
-
-    if (m == 0)
-        return 0;
-    for (i = 0; i < m; i++) {
-        bool seen = false;
-
-        for (j = 0; j < *n; j++) {
-            if ((*v)[j] == more[i]) {
-                seen = true;
-                break;
-            }
-        }
-        if (seen)
-            continue;
-        {
-            pid_t *grown = realloc(*v, (*n + 1) * sizeof(**v));
-
-            if (!grown)
-                return -ENOMEM;
-            *v = grown;
-            (*v)[(*n)++] = more[i];
-        }
-    }
-    return 0;
-}
-
 /*
  * The processes that appear after the list was taken.
  *
@@ -225,7 +131,7 @@ static bool sweep_known(const struct sweep *sw, pid_t pid, size_t *at)
     return false;
 }
 
-/* One round: whatever the two lists say is running, treated once. `asked` is
+/* One round: whatever the list says is running now, treated once. `asked` is
  * what appeared for the first time; the return value is whether this round did
  * anything at all, which is what tells the caller it is finished. */
 static bool sweep_round(const struct hs_scope *scope,
@@ -234,29 +140,20 @@ static bool sweep_round(const struct hs_scope *scope,
                         size_t *asked)
 {
     pid_t *found = NULL;
-    pid_t *scoped = NULL;
     size_t m = 0;
-    size_t k = 0;
     size_t i;
     bool did = false;
 
-    /* Both lists again, for the same reason the first pass read both: a child
-     * forked by a process that was never in the scope (something /init left
-     * behind before the scope existed) is only in /proc, and a child forked by
-     * one that was is in both. A snapshot is a snapshot either way; this one
-     * is taken now. */
-    if (ops->list(&found, &m, user) < 0) {
-        m = 0;
-        found = NULL;
-    }
-    if (hs_scope_pids(scope, &scoped, &k) == 0 && k > 0) {
-        if (merge_pids(&found, &m, scoped, k) < 0) {
-            free(scoped);
-            free(found);
+    /* The same list the pass started from, taken again -- not a second
+     * opinion. With a scope that is the subtree, and it is already current: a
+     * child forked while we were waiting is in it before any snapshot could
+     * be. Without one, /proc is the only table there is. */
+    if (scope) {
+        if (hs_scope_pids(scope, &found, &m) < 0)
             return false;
-        }
+    } else if (ops->list(&found, &m, user) < 0) {
+        return false;
     }
-    free(scoped);
     if (!found)
         return false;
     for (i = 0; i < m; i++) {
@@ -293,17 +190,51 @@ static bool sweep_round(const struct hs_scope *scope,
     return did;
 }
 
+/*
+ * The processes on this machine that this pass is not ending, because they are
+ * not in the subtree. Read-only, best effort, and deliberately just a number:
+ * a container runtime that moved its processes out of our cgroup made a
+ * decision, and the shutdown's job is to respect it, not to audit it. The
+ * count exists so that "nothing left running" cannot be read as "the machine
+ * was empty".
+ */
+static size_t count_outside(const struct hs_scope *scope,
+                            const struct hs_leftover_ops *ops, void *user)
+{
+    pid_t *all = NULL;
+    pid_t *ours = NULL;
+    size_t na = 0;
+    size_t no = 0;
+    size_t i;
+    size_t out = 0;
+
+    if (ops->list(&all, &na, user) < 0)
+        return 0;
+    if (hs_scope_pids(scope, &ours, &no) < 0)
+        no = 0;
+    for (i = 0; i < na; i++) {
+        size_t j;
+        bool mine = false;
+
+        for (j = 0; j < no && !mine; j++)
+            mine = ours[j] == all[i];
+        if (!mine && ops->alive(all[i], user))
+            out++;
+    }
+    free(all);
+    free(ours);
+    return out;
+}
+
 int hs_leftover_scope_end(const struct hs_scope *scope,
                           const struct hs_leftover_ops *ops, void *user,
                           unsigned grace_ms, unsigned wait_ms,
                           struct hs_leftover_report *out)
 {
-    struct hs_leftover_report rep = { 0, 0, 0, 0, 0, 0, false, false, false };
+    struct hs_leftover_report rep = { 0, 0, 0, 0, 0, 0, 0, false, false, false };
     pid_t *pids = NULL;
-    pid_t *scoped = NULL;
     bool *gone = NULL;
     size_t n = 0;
-    size_t m = 0;
     size_t left = 0;
     size_t i;
     int rc;
@@ -311,25 +242,30 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
     if (!ops || !ops->list || !ops->send || !ops->alive || !ops->wait_ms)
         return -EINVAL;
     /*
-     * Two lists, and both are needed. /proc is everything that is running,
-     * including a process that moved itself to another cgroup -- a container
-     * runtime puts its containers somewhere else. The scope is what this boot
-     * started, and it is the only one the kernel can end in a single write and
-     * report empty afterwards. Neither alone is the machine, so the answer is
-     * the union, and the report says whether the scope was available.
+     * One list, and when there is a scope it is the scope's. /proc answers
+     * "every process on this machine", and on this machine not everything is
+     * ours: a container runtime moves its containers out of our subtree
+     * precisely so that ending our boot does not end them. Reading /proc here
+     * would overrule a boundary the kernel is already keeping, and ending
+     * those processes is the one thing this pass must not do -- so it ends the
+     * subtree and counts the rest.
+     *
+     * What the boot chain left behind is not a hole in that: those processes
+     * were adopted into the scope at S5.4 (hs_leftover_adopt), so "the
+     * subtree" already contains them. Without a scope there is only /proc,
+     * which is the degraded answer and says so in the report.
      */
-    rc = ops->list(&pids, &n, user);
+    if (scope) {
+        rc = hs_scope_pids(scope, &pids, &n);
+        if (rc == 0)
+            rep.by_cgroup = true;
+        else
+            rc = ops->list(&pids, &n, user); /* the directory went away */
+    } else {
+        rc = ops->list(&pids, &n, user);
+    }
     if (rc < 0)
         return rc;
-    if (scope && hs_scope_pids(scope, &scoped, &m) == 0) {
-        rep.by_cgroup = true;
-        rc = merge_pids(&pids, &n, scoped, m);
-        free(scoped);
-        if (rc < 0) {
-            free(pids);
-            return rc;
-        }
-    }
     rep.found = n;
     /* calloc(0) is allowed to return NULL and "nothing of ours is running" is a
      * real answer; one slot keeps the loops over an empty range harmless and
@@ -377,27 +313,27 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
         }
     }
     /*
-     * What is left is answered by the kernel where there is a kernel answer,
-     * and the list is taken again either way.
+     * What is left is answered by the same list, taken again -- and where
+     * there is a scope, by the kernel's own count of it.
      *
      * `left` counts the processes the first list held. A parent that forks on
      * its way out leaves a child nobody listed; by the end of the grace period
      * the parent is gone and `left` is zero, so a decision gated on it would
-     * skip exactly the case this pass exists for. A cgroup is the sharper
-     * instrument -- it names the subtree and says when it is empty -- so it is
-     * stepped out of first: the subtree contains this process, and "is the
-     * subtree empty" cannot be true while we are still in it. Killing ourselves
-     * before the mounts come down is the failure this file exists to prevent,
-     * so a scope we cannot leave is a scope we do not write to.
-     *
-     * The re-read does not need the cgroup: without one, /proc is still a list,
-     * and a newcomer is still one signal away. What the cgroup adds is the
-     * stopping condition.
+     * skip exactly the case this pass exists for. So the pass does not stop on
+     * `left`: it keeps taking the list again and ends whatever is in it, and
+     * the list it takes is the subtree's when there is one. The subtree is
+     * stepped out of first -- it contains this process, and "is the subtree
+     * empty" cannot be true while we are still in it. Killing ourselves before
+     * the mounts come down is the failure this file exists to prevent, so a
+     * scope we cannot leave is a scope we do not write to.
      */
     {
         struct sweep sw;
         unsigned waited = 0;
-        bool in_scope = scope && hs_scope_leave(scope) == 0;
+        /* Only a list that really came from the scope can be ended by the
+         * scope's own answers; a directory that vanished falls back to /proc
+         * for both the list and the stopping condition. */
+        bool in_scope = rep.by_cgroup && hs_scope_leave(scope) == 0;
 
         (void)memset(&sw, 0, sizeof(sw));
         /* The first list is in the sweep already: it has had its SIGTERM and,
@@ -410,7 +346,7 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
         }
         if (n > HS_SWEEP_MAX)
             sw.capped = true;
-        /* One at a time, and only what the lists still hold. A round that found
+        /* One at a time, and only what the list still holds. A round that found
          * nothing to do ends the pass when there is nothing left to wait for:
          * the subtree empty, or -- without one -- the list empty. */
         while (!sw.capped) {
@@ -451,6 +387,11 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
             wait_scope_empty(scope, ops, user, wait_ms);
         }
         if (in_scope) {
+            /* The other half of "the subtree is the machine": what it does not
+             * hold is somebody else's, and is left alone -- but counted, so
+             * the log can say the machine went down with other people's
+             * processes still running instead of implying it was empty. */
+            rep.outside = count_outside(scope, ops, user);
             if (hs_scope_empty(scope)) {
                 left = 0;
             } else {
@@ -476,137 +417,3 @@ int hs_leftover_end(const struct hs_leftover_ops *ops, void *user,
     return hs_leftover_scope_end(NULL, ops, user, grace_ms, wait_ms, out);
 }
 
-/* ---- the real machine ---------------------------------------------------- */
-
-/* The list does not signal anything, so it is safe to call and safe to test.
- * A directory that cannot be finished being read is an error, not a short
- * list: "these are all the processes" and "these are the ones I got through"
- * are not the same answer, and the caller acts on the difference. */
-int hs_leftover_list_dir(const char *dir, pid_t **pids, size_t *n)
-{
-    pid_t self = getpid();
-    pid_t *v = NULL;
-    size_t count = 0;
-    size_t cap = 0;
-    DIR *d;
-
-    if (!dir || !pids || !n)
-        return -EINVAL;
-    d = opendir(dir);
-    if (!d)
-        return -errno;
-    for (;;) {
-        struct dirent *de;
-        long pid;
-        char *end;
-
-        errno = 0;
-        de = readdir(d);
-        if (!de) {
-            int err = errno;
-
-            if (err != 0) {
-                free(v);
-                (void)closedir(d);
-                return -err;
-            }
-            break;
-        }
-        if (de->d_name[0] < '0' || de->d_name[0] > '9')
-            continue;
-        pid = strtol(de->d_name, &end, 10);
-        if (*end != '\0' || pid <= 1 || pid == (long)self)
-            continue;
-        if (hs_leftover_kind((pid_t)pid) != HS_PROC_ALIVE)
-            continue;
-        if (count == cap) {
-            size_t want = cap ? cap * 2 : 32;
-            pid_t *grown = realloc(v, want * sizeof(*grown));
-
-            if (!grown) {
-                free(v);
-                (void)closedir(d);
-                return -ENOMEM;
-            }
-            v = grown;
-            cap = want;
-        }
-        v[count++] = (pid_t)pid;
-    }
-    (void)closedir(d);
-    *pids = v;
-    *n = count;
-    return 0;
-}
-
-int hs_leftover_list_rest(pid_t **pids, size_t *n)
-{
-    return hs_leftover_list_dir("/proc", pids, n);
-}
-
-/* kill(pid, 0) answers "could I signal it", which a zombie also says yes to.
- * The kind is the part that knows the difference. */
-bool hs_leftover_alive_rest(pid_t pid)
-{
-    return hs_leftover_kind(pid) == HS_PROC_ALIVE;
-}
-
-void hs_leftover_wait_ms(unsigned ms)
-{
-    struct timespec ts;
-
-    ts.tv_sec = (time_t)(ms / 1000u);
-    ts.tv_nsec = (long)(ms % 1000u) * 1000000L;
-    while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
-        ;
-}
-
-static int real_list(pid_t **pids, size_t *n, void *user)
-{
-    (void)user;
-    return hs_leftover_list_rest(pids, n);
-}
-
-static int real_send(pid_t pid, int sig, void *user)
-{
-    (void)user;
-    return hs_leftover_signal(pid, sig);
-}
-
-static bool real_alive(pid_t pid, void *user)
-{
-    (void)user;
-    return hs_leftover_alive_rest(pid);
-}
-
-static void real_wait_ms(unsigned ms, void *user)
-{
-    (void)user;
-    hs_leftover_wait_ms(ms);
-}
-
-/* Dead children keep their cgroup populated; collecting them is what turns
- * "still there" into "gone" for the kernel's own count. */
-static void real_reap(void *user)
-{
-    (void)user;
-    while (waitpid(-1, NULL, WNOHANG) > 0)
-        ;
-}
-
-static const struct hs_leftover_ops real_ops = {
-    real_list, real_send, real_alive, real_wait_ms, real_reap,
-};
-
-int hs_leftover_end_rest(unsigned grace_ms, unsigned wait_ms,
-                         struct hs_leftover_report *out)
-{
-    struct hs_scope scope;
-
-    /* 1 = we joined one at boot; 0 or an error = the /proc ladder. Both are
-     * normal, and neither is a reason to refuse to go down. */
-    if (hs_scope_open(&scope, HS_SCOPE_DIR) != 1)
-        return hs_leftover_end(&real_ops, NULL, grace_ms, wait_ms, out);
-    return hs_leftover_scope_end(&scope, &real_ops, NULL, grace_ms, wait_ms,
-                                 out);
-}

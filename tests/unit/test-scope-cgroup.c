@@ -249,33 +249,96 @@ static void drop_scope(const char *dir)
         HS_CHECK(!"could not remove the fixture");
 }
 
-/* Both lists are asked, and the union is the answer: the scope is what this
- * boot started, /proc is what is running (a container runtime moves its
- * containers out of our cgroup, and they are still ours to end). */
-static void test_scope_list(void)
+/*
+ * The scope is the machine, and that is the point of using it.
+ *
+ * 101 and 102 are in the subtree: listed, signalled, ended. 103 is running and
+ * reachable and stays exactly where it is -- a container runtime moved it out
+ * of our cgroup so that ending this boot would not end it, and this pass does
+ * not overrule that by reading /proc. It is counted instead, so the log can say
+ * the machine went down with processes in it.
+ */
+static void test_scope_boundary(void)
 {
-    char dir[] = "/tmp/hs-scope-left-XXXXXX";
+    char root[] = "/tmp/hs-scope-edge-XXXXXX";
+    char dir[400];
     struct hs_scope sc;
     struct fake_table t;
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 101, true, true);
-    put(&t, 102, true, true);
-    put(&t, 103, true, true);
-    HS_REQUIRE(mkdtemp(dir) != NULL);
-    scope_file(dir, "cgroup.procs", "1\n101\n102\n");
+    put_in_scope(&t, 101, true, true);
+    put_in_scope(&t, 102, true, true);
+    put(&t, 103, true, true); /* alive, signallable, and not ours */
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    (void)snprintf(dir, sizeof(dir), "%s/scope", root);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    t.scope_dir = dir;
+    scope_file(root, "cgroup.procs", "1\n");
+    scope_sync(&t);
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
 
     HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 300, 300, &rep), 0);
     HS_CHECK(rep.by_cgroup);
     HS_CHECK(!rep.cg_killed);
-    HS_EQ_U64(rep.found, 3); /* 101 and 102 in both lists, 103 only in /proc */
-    HS_EQ_U64(rep.termed, 3);
-    HS_EQ_I64(fake_find(&t, 103)->terms, 1);
-    /* Nothing is signalled twice because it appeared in both lists. */
+    HS_EQ_U64(rep.found, 2); /* the subtree, not the machine */
+    HS_EQ_U64(rep.termed, 2);
     HS_EQ_I64(fake_find(&t, 101)->terms, 1);
-    drop_scope(dir);
+    HS_EQ_I64(fake_find(&t, 103)->terms, 0); /* never asked */
+    HS_EQ_I64(fake_find(&t, 103)->kills, 0);
+    HS_EQ_U64(rep.outside, 1);
+    HS_EQ_U64(rep.swept, 0);
+    HS_EQ_U64(rep.survived, 0);
+    HS_CHECK(!rep.scope_populated);
+    drop_scope(root);
+}
+
+/*
+ * What the boot chain left behind, and only that.
+ *
+ * At S5.4 the only processes that exist are the ones the boot chain started:
+ * children of PID 1. They inherited the root cgroup, so the scope does not
+ * list them; adopting them there is what makes "the subtree" mean "the
+ * machine". The filter is ppid == 1, which also excludes kernel threads (their
+ * parent is 2) without a second read, and skips a zombie that is already gone.
+ */
+static void test_boot_children(void)
+{
+    char root[] = "/tmp/hs-adopt-XXXXXX";
+    char path[500];
+    pid_t *pids = NULL;
+    size_t n = 0;
+    FILE *f;
+
+    HS_REQUIRE(mkdtemp(root) != NULL);
+#define HS_CHILD(name, body)                                                  \
+    do {                                                                      \
+        (void)snprintf(path, sizeof(path), "%s/%s", root, name);              \
+        HS_REQUIRE(mkdir(path, 0755) == 0);                                   \
+        (void)snprintf(path, sizeof(path), "%s/%s/stat", root, name);         \
+        f = fopen(path, "w");                                                 \
+        HS_REQUIRE(f != NULL);                                                \
+        (void)fputs(body, f);                                                 \
+        (void)fclose(f);                                                      \
+    } while (0)
+
+    HS_CHILD("10", "10 (worker) S 1 10 10 0 -1\n");
+    HS_CHILD("11", "11 (drained) Z 1 11 11 0 -1\n");
+    HS_CHILD("12", "12 (someone) S 7 12 12 0 -1\n");
+    (void)snprintf(path, sizeof(path), "%s/13", root); /* no stat: unreadable */
+    HS_REQUIRE(mkdir(path, 0755) == 0);
+    (void)snprintf(path, sizeof(path), "%s/stat", root); /* not a pid */
+    f = fopen(path, "w");
+    HS_REQUIRE(f != NULL);
+    (void)fputs("0 (nothing) S 1 0 0 0 -1\n", f);
+    (void)fclose(f);
+#undef HS_CHILD
+
+    HS_EQ_I64(hs_leftover_boot_children(root, &pids, &n), 0);
+    HS_EQ_U64(n, 1);
+    HS_CHECK(n == 1 && pids[0] == 10);
+    free(pids);
+    drop_scope(root);
 }
 
 /*
@@ -523,7 +586,8 @@ static void test_scope_absent(void)
 }
 
 static const struct hs_test_case cases[] = {
-    { "scope_list", test_scope_list },
+    { "scope_boundary", test_scope_boundary },
+    { "boot_children", test_boot_children },
     { "scope_kill", test_scope_kill },
     { "scope_kill_missing", test_scope_kill_missing },
     { "scope_escape", test_scope_escape },

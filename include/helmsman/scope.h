@@ -56,6 +56,13 @@ int hs_scope_create(struct hs_scope *s, const char *dir);
  * which is the whole point: no per-child race, no moving children one by one. */
 int hs_scope_join(const struct hs_scope *s);
 
+/* Put one more process into the scope. Used once, at S5.4, for what the boot
+ * chain had already started: those are children of PID 1 and therefore ours,
+ * but they were forked before this directory existed, so they inherited the
+ * root cgroup and the subtree would not list them. -errno on refusal (a kernel
+ * thread, a process that just died, no permission to move it). */
+int hs_scope_add(const struct hs_scope *s, pid_t pid);
+
 /* Every pid in the subtree except this process, from cgroup.procs. Does not
  * judge whether a pid is worth signalling -- leftover.c does that. */
 int hs_scope_pids(const struct hs_scope *s, pid_t **pids, size_t *n);
