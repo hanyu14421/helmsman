@@ -126,12 +126,15 @@ static void on_notify(struct hs_loop *loop, int fd, uint32_t events, void *user)
             return; /* an empty datagram is nothing to say */
         buf[got] = '\0';
 
-        for (cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
-            if (cm->cmsg_level == SOL_SOCKET &&
-                cm->cmsg_type == SCM_CREDENTIALS) {
-                (void)memcpy(&cred, CMSG_DATA(cm), sizeof(cred));
-                have_cred = true;
-            }
+        /* One control message is all the kernel sends back when SO_PASSCRED
+         * is on, so walking the chain with CMSG_NXTHDR() buys nothing -- and
+         * that macro compares a size_t against a ptrdiff_t under musl, which
+         * is a -Wsign-compare error there and not on glibc. */
+        cm = CMSG_FIRSTHDR(&msg);
+        if (cm && cm->cmsg_level == SOL_SOCKET &&
+            cm->cmsg_type == SCM_CREDENTIALS) {
+            (void)memcpy(&cred, CMSG_DATA(cm), sizeof(cred));
+            have_cred = true;
         }
         if (have_cred && cred.pid > 0 && cred.pid != svc->pid) {
             hs_log(HS_LOG_WARN,
