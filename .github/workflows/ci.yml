@@ -237,15 +237,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          UML_KERNEL="$RUNNER_TEMP/uml/usr/bin/linux.uml" tools/uml-boot.sh
-          grep -c "boot S" .uml-boot/boot.log >/dev/null
+          # UML maps the host's physical memory and needs /proc/iomem for it,
+          # which a non-root user only sees truncated on these runners
+          # (mmapper_init: find_iomem failed). It needs no privileges of its
+          # own, so root is only for that read.
+          sudo -E env "PATH=$PATH" \
+            UML_KERNEL="$RUNNER_TEMP/uml/usr/bin/linux.uml" \
+            UML_WORK="$RUNNER_TEMP/uml-work" \
+            tools/uml-boot.sh
+          sudo cp "$RUNNER_TEMP/uml-work/boot.log" uml-boot.log
+          grep -c "boot S" uml-boot.log >/dev/null
 
       - name: Keep the boot log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: uml-boot-log
-          path: .uml-boot/boot.log
+          path: uml-boot.log
           if-no-files-found: ignore
 
   fuzz-build:
