@@ -19,6 +19,7 @@ unit_tests = {
   'stage': {'src': files('test-stage.c')},
   'sys': {'src': files('test-sys.c')},
   'shutdown': {'src': files('test-shutdown.c')},
+  'scope': {'src': files('test-scope.c')},
   'leftover': {'src': files('test-leftover.c')},
   'final': {'src': files('test-final.c')},
   'ids': {'src': files('test-ids.c')},

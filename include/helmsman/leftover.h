@@ -18,6 +18,8 @@
 #ifndef HELMSMAN_LEFTOVER_H
 #define HELMSMAN_LEFTOVER_H
 
+#include "helmsman/scope.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -30,6 +32,10 @@ struct hs_leftover_ops {
     int (*send)(pid_t pid, int sig, void *user);
     bool (*alive)(pid_t pid, void *user);
     void (*wait_ms)(unsigned ms, void *user);
+    /* Optional: collect dead children. Only the cgroup path needs it, because
+     * a zombie keeps its cgroup populated and the kernel would then say the
+     * subtree is not empty. May be NULL. */
+    void (*reap)(void *user);
 };
 
 struct hs_leftover_report {
@@ -38,7 +44,20 @@ struct hs_leftover_report {
     size_t killed;   /* SIGKILL sent after the grace period */
     size_t refused;  /* signal not allowed: EPERM, not ESRCH */
     size_t survived; /* still alive after SIGKILL and its wait */
+    /* Where the list came from, and whether the end was one write instead of
+     * one signal per pid. Both are facts about *how* the machine was cleared,
+     * which a log line is allowed to mention and a test is allowed to check. */
+    bool by_cgroup;  /* the list came from cgroup.procs, not /proc */
+    bool cg_killed;  /* cgroup.kill ended the subtree, not a list of signals */
 };
+
+/* Why the pass needs a scope at all is in scope.h; this is the one call site.
+ * The scope is optional: NULL, or a scope that is not there, is the ladder this
+ * file already had -- /proc for the list, one signal per pid. */
+int hs_leftover_scope_end(const struct hs_scope *scope,
+                          const struct hs_leftover_ops *ops, void *user,
+                          unsigned grace_ms, unsigned wait_ms,
+                          struct hs_leftover_report *out);
 
 /*
  * SIGTERM, wait up to `grace_ms` in `wait_ms` steps, SIGKILL what is left,

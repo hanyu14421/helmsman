@@ -8,6 +8,7 @@ core_sources = files(
   'boot/fsck.c',
   'boot/ids.c',
   'boot/leftover.c',
+  'boot/scope.c',
   'boot/final.c',
   'boot/seed.c',
   'boot/shutdown.c',

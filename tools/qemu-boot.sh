@@ -375,6 +375,12 @@ assert_clean_boot() {
     # leaves on SIGTERM, the other ignores it and gets SIGKILL.
     grep -q "shutdown: ended 2 leftover process(es), 1 needed SIGKILL" "$log" ||
         fail "leftovers were not ended: $(grep "shutdown: .*leftover" "$log")"
+    # cgroup2 was mounted at S5.3, so the end of the machine knows how to empty
+    # a subtree in one write as well as signal it pid by pid.
+    grep -q "boot S5.4: joined /sys/fs/cgroup/helmsman.scope" "$log" ||
+        fail "the boot did not join a scope: $(grep "S5.4" "$log")"
+    grep -q "cgroup subtree killed" "$log" ||
+        fail "the cgroup escalation did not run"
 }
 
 build_initramfs

@@ -68,9 +68,10 @@ static void test_table_shape(void)
     /* The order is the contract: /run before the root is touched, because the
      * progress file lives there and S5 makes the root read-only; /dev/pts
      * after /dev because devtmpfs may replace it. */
-    static const char *const ids[] = { "S0",  "S1", "S2",   "S3", "S3b",
-                                       "S3c", "S4", "S5",   "S5.1", "S5.2",
-                                       "S5.3", "S5.5", "S6", "S7", "S8" };
+    static const char *const ids[] = { "S0",  "S1",   "S2",   "S3", "S3b",
+                                       "S3c", "S4",   "S5",   "S5.1", "S5.2",
+                                       "S5.3", "S5.4", "S5.5", "S6", "S7",
+                                       "S8" };
     size_t i;
 
     /* The machine-level block is S5 through S5.5 -- the runtime already owns
@@ -78,12 +79,18 @@ static void test_table_shape(void)
      * host's, so stirring the host's own bytes back into it does nothing, and
      * the seed file would live in a /var owned by the runtime. S6/S8 write
      * /etc and /run, which a container still has of its own. */
+    /* S5.4 is not skipped in a container on purpose: a delegated hierarchy is
+     * exactly where a container can have a scope of its own, and the stage
+     * degrades to a log line when it cannot -- the runtime that did not
+     * delegate is the normal case, not an error. */
     static const bool machine[] = { false, false, false, false, false,
                                     false, false, true,  true,  true,
-                                    true,  true,  false, true,  false };
+                                    true,  false, true,  false, true,
+                                    false };
     static const bool run_fs[] = { false, false, false, false, false,
                                    false, true,  false, false, false,
-                                   false, false, false, false, false };
+                                   false, false, false, false, false,
+                                   false };
 
     fresh();
     HS_EQ_U64(nstages, sizeof(ids) / sizeof(ids[0]));

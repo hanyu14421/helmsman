@@ -64,10 +64,21 @@ void hs_main_late_shutdown(void)
                    left.refused, left.survived);
         else if (left.survived > 0)
             hs_log(HS_LOG_WARN, "shutdown: %zu survived SIGKILL", left.survived);
+        else if (left.cg_killed)
+            /* The subtree was ended in one write on top of the signals: the
+             * line says so, because "how" is the only thing that separates a
+             * clean end from one that left a forked child behind. */
+            hs_log(HS_LOG_INFO,
+                   "shutdown: ended %zu leftover process(es), %zu needed "
+                   "SIGKILL, cgroup subtree killed",
+                   left.found, left.killed);
         else
             hs_log(HS_LOG_INFO,
                    "shutdown: ended %zu leftover process(es), %zu needed "
                    "SIGKILL", left.found, left.killed);
+        if (!left.by_cgroup && left.found > 0)
+            hs_log(HS_LOG_INFO, "shutdown: no cgroup scope, the list came from "
+                                "/proc");
     }
 
     rc = hs_boot_seed_save("");

@@ -575,6 +575,7 @@ static const boot_stage_t stages[] = {
 | S5.1 fsck | fstab 的 `/` 条目 passno≠0 且 `what` 是块设备且 `fsck.<type>` 存在（`--root=` 则 SKIP） | fork+exec `fsck.<type> -a DEV`，10 分钟期限 | 退出码 0 或 1 |
 | S5.2 root-rw | root 是只读 | remount rw（保留其余标志） | `statfs` 报可写 |
 | S5.3 cgroup | `/sys/fs/cgroup` 不是 cgroup2（容器里 SKIP） | `mount cgroup2 nsdelegate` | `cgroup.controllers` 可读且 `f_type` 是 cgroup2 |
+| S5.4 scope | 不是 PID 1，或 `/sys/fs/cgroup` 不是 cgroup2（容器里照试） | 建 `helmsman.scope` 并把 PID 1 写进它的 `cgroup.procs`；任何一步失败只记一行 INFO 并继续 | 自己的 pid 在该目录的 `cgroup.procs` 里（失败只 WARN，不影响启动） |
 | S5.5 fstab | 有既非 `/` 也非 `noauto`/`swap` 的条目（容器里 SKIP） | 按挂载点深度排序后逐条 `mount(2)`：`noauto` 不碰、`_netdev`/网络类型延后、`nofail` 记 WARN、其余失败即阶段失败 | 见 §11.1.2（`is_mount_point` + 逐条结果） |
 | S6 machine-id | `/etc/machine-id` 与 `/run/machine-id` 都不是有效 id | 生成 32 位小写十六进制写 `/run/machine-id`(0444)，再试 `/etc/machine-id` | 长度与字符集 |
 | S7 seed | `/var/lib/helmsman/random-seed` 存在且恰好 512 字节（否则 SKIP）；容器里整段 SKIP | 读这 512 字节写进 `/dev/urandom` | 无（写进内核熵池的东西读不回来，不假装能验） |
@@ -584,6 +585,16 @@ static const boot_stage_t stages[] = {
 S7 两半必须成对：只在关机写、开机没人读的文件是死的；只在开机读、没人写的文件是空的。所以 `boot/seed.c` 里同时有阶段 S7 和 `hs_boot_seed_save()`，后者由 §11.4 的关机序列调用。
 
 **S7 在容器里跳过**：被搅的熵池是宿主内核的，把宿主自己的 512 字节再拌回去是个空操作；而那个文件会落在运行时拥有的 `/var` 上——镜像层或别人的 bind mount。不是我们的熵，也不该写在我们不拥有的地方。systemd 在容器里同样跳过它的 random seed。
+
+**S5.4 只做一件事：让"这次开机启动了哪些进程"变成内核的回答。** `helmsman.scope` 是一个 cgroup2 子目录，PID 1 自己走进去，之后派生的每个进程自动继承——不逐个搬孩子，也就没有"搬之前它已经 fork 了"的窗口。它的三个用途各不相同，缺一个仍能关机：
+
+- `cgroup.procs`：本次开机启动的进程清单；
+- `cgroup.kill`（内核 5.14+）：一次写 `1` 结束整棵子树，包括在清点之后才 fork 出来的；
+- `cgroup.events` 的 `populated 0`：内核说这棵子树空了，比逐个 pid 猜"还在不在"强。
+
+**它不替代 `/proc`，而是并集。** 容器运行时会把容器进程挪到别的 cgroup 去，那些进程不再是我们的后代，却仍然是这台机器上、仍由我们负责结束的进程；反过来，S5.4 之前就在的进程（initramfs 遗留、`/init` 自己 fork 的孩子）不在 scope 里。关机清点因此同时读两张表、按 pid 去重（§11.5）。
+
+**没有任何一条是开机的要求。** 容器运行时不委派 cgroup 时 `mkdir` 返回 `EROFS`；老内核没有 `cgroup.kill`；`/sys/fs/cgroup` 可能根本不存在。三种情况都只落到一行日志，然后 `/proc` 那条老阶梯照常工作。这是"能知道得更多"的改进，不是新依赖。
 
 `/dev/shm` 与 `/sys/fs/cgroup` 是相对最小 init 的两处增补：没有前者 `shm_open` 全废，没有后者 cgroup 归位没有落点。
 
@@ -639,7 +650,7 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 - **读不完的目录是错误，不是短清单**："这些就是全部进程"和"这些是我读到一半的进程"不是同一个答案，调用方要据此决定能不能往下走。`readdir()` 的 `EOF` 与出错靠每轮前置 `errno = 0` 区分，出错就整趟返回 `-errno`，`/proc` 打不开同理。
 - **为什么把真实层拆开暴露**：`hs_leftover_list_rest()`、`hs_leftover_list_dir()`、`hs_leftover_alive_rest()`、`hs_leftover_wait_ms()` 单独导出，因为它们都不发信号，在开发机上跑一次不会有后果，可以逐条钉住（列表里有刚 fork 的孩子、没有自己和 pid 1；活/僵尸/已收割三种判定；等待真的等够）。`list_dir()` 多一个目录参数，是为了把过滤器放到一个由测试摆布的目录上：活着的子进程被收进来，`1`、自己、非数字名、带尾巴的数字、不存在的 pid 全被挡在外面，顺带钉住"路径不存在是 `-ENOENT`、给了个普通文件是 `-ENOTDIR`"。整趟 `hs_leftover_end_rest()` 只在 pid 1 上调用：它的正确行为就是把开发机上的编译器、测试 harness 和兄弟进程一起结束掉，这件事只该在客机里发生一次，由 QEMU 的断言来钉。
 - **结束残留进程的边界**：只按 `/proc` 里"现在活着、不是 1、不是自己、不是内核线程（`/proc/<pid>/exe` 读不到）、不是僵尸（`stat` 的 state 是 `Z`）"这一组条件挑；不查进程树、不看 cgroup、不关心它是谁的孙子。pid 复用在这一步之后没有意义，因为接下来没有任何东西还需要它活着。
-- **不做的事**：不写 cgroup 级 kill（上面这遍已经覆盖了同一批进程，而 cgroup 版本需要 cgroup2 且容器里根本没跑过）。**`reboot(2)` 曾经也在这条清单里**，理由写的是"下电是策略，不是管理器的默认行为"——那条理由是错的，见 §11.5：不是默认动作的问题，而是 PID 1 没有别的选择。
+- ~~**不做的事**：不写 cgroup 级 kill~~（上面这遍已经覆盖了同一批进程，而 cgroup 版本需要 cgroup2 且容器里根本没跑过）——**这条理由是错的**，见 §11.5：一遍平铺的 `/proc` 清单漏掉清点之后才 fork 出来的进程，而 cgroup 恰好能补这一刀；cgroup 不可用时降级回老路径。**`reboot(2)` 曾经也在这条清单里**，理由写的是"下电是策略，不是管理器的默认行为"——那条理由是错的，见 §11.5：不是默认动作的问题，而是 PID 1 没有别的选择。
 - **真机上的已知现象**：`/dev` 每次都会 EBUSY（本进程持有它），由懒卸载兜住并记一行；`test-shutdown` 钉住"只有那一个走懒路径"，QEMU 作业钉住"它也真的被卸掉了"。
 - **真机上的验证**：容器里没有 `unshare(1)`，叠加挂载造不出来，所以由 QEMU 客机的 `/init` 在 exec 之前造——`/mnt/stack` 上叠三层 tmpfs，另加 80 个各自挂一层的路径，一共 91 个非根挂载实例，超过旧上限 64。断言是 `0 mounted left, 91 unmounted`：既钉住"同路径三层都摘掉了"，也钉住"没有在第 65 个停手"。
 
@@ -672,7 +683,17 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 | `SIGRTMIN+13/14/15` | 同样三件事，"立刻" | 跳过 `ExecStop=` 与 `SIGTERM`，直接 SIGKILL 再停机 |
 
 - **`SIGTERM` 是偏离 systemd 的一处**：systemd 在 PID 1 上把 `SIGTERM` 当 reexec（sysvinit 兼容）。我们做不了 reexec——服务是我们的子进程，state 在内存里，exec 之后整棵树的账就没了，等于把所有服务变成孤儿。所以 `SIGTERM` 走关机，并把这条偏离写在这里，而不是假装对齐。
-- **"立刻"的意思是强制**：`hs_supervisor_shutdown_force()` 先把服务推进 `STOPPING`（否则回收时会被记成 `terminated-by-signal`，一台正在下电的机器反而报告了一个 failed unit），再对主进程和正在跑的 `ExecStop=` 各发一个 `SIGKILL`。服务还是子进程，还是要被 reap，所以循环照常跑到最后一个子进程消失。
+- **"立刻"的意思是强制**，而强制有五行，顺序不能换：
+  1. **先拆重启定时器**（`disarm_restart`）。这不是整洁问题：`hs_supervisor_idle()` 把挂着的定时器算作"还没完"，循环就继续跑；定时器到期后删掉自己、发现正在关机、直接 return，而它返回的那条路径不会重新检查退出条件——于是所有进程都已死、管理器永远不退出。评审在这一条上是对的。
+  2. 清掉 `start_pending` 与 `waiting_deps`：一个排队的启动不会再被尝试，留着这个标志会让 `hs_supervisor_settled()` 永远为假。
+  3. 把 `STARTING` 和 `STARTED` 都推进 `STOPPING`。只处理 `STARTED` 会在启动中途强制时把服务记成 `exited-nonzero`/`terminated-by-signal`——正在主动关机的机器不该报告一个失败单元。
+  4. 对主进程和正在跑的 `ExecStop=` 各发 `SIGKILL`；`kill` 的 `ESRCH` 之外都记一行 WARN。
+  5. 状态是 `STOPPING` 但根本没有进程的（依赖没满足就排着队的、internal 单元），直接补 `HS_EV_STOPPED`：不会有 reap 来替它说这句话。
+  服务还是子进程，还是要被 reap，所以循环照常跑到最后一个子进程消失。
+- **残留进程清点是两张表的并集**：`/proc`（这台机器上所有活着的进程）∪ `helmsman.scope` 的 `cgroup.procs`（这次开机启动的），按 pid 去重。只读 `/proc` 会漏掉"清点之后才 fork"的，只读 cgroup 会漏掉被运行时挪走的容器进程和 S5.4 之前的遗留。宽的宽限、SIGKILL、再等，序列不变。
+- **SIGKILL 之后加一记 `cgroup.kill`**：一次写 `1` 结束整棵子树，补上并发 fork 的那一刀。写之前先把 PID 1 挪到父 cgroup——子树里有我们自己，把自己杀掉就没有后面的卸载了（父 cgroup 是 root，root 不受"无内部进程"规则约束，所以这一步合法）。内核说有 `cgroup.kill`（5.14+）才做，没有就跳过。
+- **结束时信内核的计数**：`cgroup.events` 的 `populated 0` 一旦成立，`survived` 就归零——逐 pid 轮询"还能杀到吗"只是个近似，僵尸和刚死未回收的进程都会骗过它。回收死孩子（`waitpid(-1, WNOHANG)`）要在看 `populated` 之前做，僵尸也算"有人"。
+- **最终动作是第一个说出口的那个**：`hs_final_latch()` 只在 `NONE` 时接受动作，之后再来的不同动词记一行 `already reboot (asked by …), ignoring poweroff` 并丢掉。理由很实际：`Powering off.` 已经写进日志、syscall 即将发出，再接受一个 reboot 就是对一个已经做出的决定撒谎。**紧急程度单独累加**：强制请求照样强制，因为"有个服务不肯走"这个理由不会因为动词已经定了而消失。
 - **ctrl-alt-del 的连击限流不做**：systemd 在 2 秒内第 8 次 ctrl-alt-del 时跳到"立刻"动作。我们没有 target 可以跳，两次请求的效果本来就一样。
 
 ---

@@ -17,6 +17,10 @@ int hs_boot_path(const struct hs_boot *b, char *buf, size_t cap,
 
 bool hs_boot_is_dir(const char *path);
 
+/* True when the boot root is the machine itself, not a test tree. Stages that
+ * touch the running kernel (mounts, cgroups, reboot) ask this first. */
+bool hs_boot_is_machine(const struct hs_boot *b);
+
 /* mkdir -p. Returns 0, or -errno from the first directory that could not be
  * created (EEXIST is success). */
 int hs_boot_mkdir_p(const char *path);
@@ -27,12 +31,14 @@ int hs_boot_mkdir_p(const char *path);
  * killing it. */
 int hs_boot_run_child(char *const argv[], int timeout_ms);
 
-/* S5 does the root, S5.1 the check, S5.2 the write-back, S5.3 cgroups,
- * S5.5 fstab, S6 the machine id, S8 the hostname. */
+/* S5 does the root, S5.1 the check, S5.2 the write-back, S5.3 cgroups, S5.4
+ * the scope init joins so shutdown knows what it started, S5.5 fstab, S6 the
+ * machine id, S8 the hostname. */
 extern const struct hs_stage hs_stage_s5;
 extern const struct hs_stage hs_stage_s5_1;
 extern const struct hs_stage hs_stage_s5_2;
 extern const struct hs_stage hs_stage_s5_3;
+extern const struct hs_stage hs_stage_s5_4;
 extern const struct hs_stage hs_stage_s5_5;
 extern const struct hs_stage hs_stage_s6;
 extern const struct hs_stage hs_stage_s7;

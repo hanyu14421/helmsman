@@ -373,7 +373,7 @@ static const struct hs_stage *const stage_list[] = {
     /* From here on the root is the subject: read-only for the check, writable
      * again after it, then everything fstab asks for in one pass. */
     &hs_stage_s5, &hs_stage_s5_1, &hs_stage_s5_2, &hs_stage_s5_3,
-    &hs_stage_s5_5, &hs_stage_s6, &hs_stage_s7, &hs_stage_s8,
+    &hs_stage_s5_4, &hs_stage_s5_5, &hs_stage_s6, &hs_stage_s7, &hs_stage_s8,
 };
 
 const struct hs_stage *hs_boot_stages(size_t *n)

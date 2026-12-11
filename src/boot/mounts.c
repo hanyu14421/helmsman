@@ -35,7 +35,7 @@ static unsigned long carry_flags(unsigned long f_flag)
     return f_flag & CARRY_FLAGS;
 }
 
-static bool machine_root(const struct hs_boot *b)
+bool hs_boot_is_machine(const struct hs_boot *b)
 {
     return !b->root || b->root[0] == '\0' || strcmp(b->root, "/") == 0;
 }
@@ -59,7 +59,7 @@ static int s5_pre(struct hs_boot *b)
     bool ro = false;
     int rc;
 
-    if (!machine_root(b)) {
+    if (!hs_boot_is_machine(b)) {
         hs_log(HS_LOG_INFO, "boot S5: --root=%s, the root stays as it is",
                b->root);
         return 1;
@@ -126,7 +126,7 @@ static int s52_pre(struct hs_boot *b)
     bool ro = false;
     int rc;
 
-    if (!machine_root(b))
+    if (!hs_boot_is_machine(b))
         return 1;
     rc = hs_boot_root_flags("/", &flags, &ro);
     if (rc < 0)
@@ -174,7 +174,7 @@ static int cgroup2_here(void)
 
 static int s53_pre(struct hs_boot *b)
 {
-    if (!machine_root(b))
+    if (!hs_boot_is_machine(b))
         return 1;
     /* Inside a container the runtime owns the hierarchy; mounting another one
      * is at best useless and at worst hides the controllers we were given. */
