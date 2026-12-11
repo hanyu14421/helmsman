@@ -76,6 +76,12 @@ void hs_main_late_shutdown(void)
             hs_log(HS_LOG_INFO,
                    "shutdown: ended %zu leftover process(es), %zu needed "
                    "SIGKILL", left.found, left.killed);
+        /* The kernel's answer, and the only one that can speak for a process
+         * that was forked after the list was taken: `survived` counts the list,
+         * this counts the subtree. */
+        if (left.scope_populated)
+            hs_log(HS_LOG_WARN,
+                   "shutdown: the cgroup subtree is still populated");
         if (!left.by_cgroup && left.found > 0)
             hs_log(HS_LOG_INFO, "shutdown: no cgroup scope, the list came from "
                                 "/proc");

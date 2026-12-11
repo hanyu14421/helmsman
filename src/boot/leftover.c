@@ -117,6 +117,37 @@ static size_t wait_until_gone(const struct hs_leftover_ops *ops, void *user,
     return *left;
 }
 
+/*
+ * Wait for the subtree to empty, by the kernel's own count.
+ *
+ * Not the same question as wait_until_gone(): that one asks about the pids we
+ * listed, and a process forked on the way out was never listed. cgroup.events
+ * counts the subtree, including what appeared after the snapshot. A zombie
+ * still counts as populated, so the reaper runs between polls.
+ *
+ * The budget is a bound, not a promise: whatever is still there when it runs
+ * out is reported, not waited for again.
+ */
+static void wait_scope_empty(const struct hs_scope *scope,
+                             const struct hs_leftover_ops *ops, void *user,
+                             unsigned budget_ms)
+{
+    unsigned waited = 0;
+
+    while (!hs_scope_empty(scope) && waited < budget_ms) {
+        unsigned step = 50;
+
+        if (step > budget_ms - waited)
+            step = budget_ms - waited;
+        if (ops->reap)
+            ops->reap(user);
+        ops->wait_ms(step, user);
+        waited += step;
+    }
+    if (ops->reap)
+        ops->reap(user);
+}
+
 /* Append `more` to `*v`, skipping anything already in it. The two lists
  * overlap by design -- a process we started is in both -- and a pid signalled
  * twice is only a wasted kill(2), but a pid counted twice would make the
@@ -156,7 +187,7 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
                           unsigned grace_ms, unsigned wait_ms,
                           struct hs_leftover_report *out)
 {
-    struct hs_leftover_report rep = { 0, 0, 0, 0, 0, false, false };
+    struct hs_leftover_report rep = { 0, 0, 0, 0, 0, false, false, false };
     pid_t *pids = NULL;
     pid_t *scoped = NULL;
     bool *gone = NULL;
@@ -188,14 +219,12 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
             return rc;
         }
     }
-    if (n == 0) {
-        free(pids);
-        if (out)
-            *out = rep;
-        return 0;
-    }
     rep.found = n;
-    gone = calloc(n, sizeof(*gone));
+    /* calloc(0) is allowed to return NULL and "nothing of ours is running" is a
+     * real answer; one slot keeps the loops over an empty range harmless and
+     * the sweep at the end is still attempted -- the snapshot is not the
+     * subtree. */
+    gone = calloc(n ? n : 1, sizeof(*gone));
     if (!gone) {
         free(pids);
         return -ENOMEM;
@@ -235,25 +264,44 @@ int hs_leftover_scope_end(const struct hs_scope *scope,
             else if (src == -ESRCH)
                 gone[i] = true;
         }
-        /*
-         * And then the one write, if the kernel knows how. It is not a
-         * replacement for the signals above: it ends the subtree, which is
-         * where a service that forked between the list and the kill ends up.
-         * Step out first -- the subtree contains this process, and killing
-         * ourselves before the mounts come down is the failure this file
-         * exists to prevent.
-         */
-        if (scope && hs_scope_leave(scope) == 0 && hs_scope_kill(scope) == 0)
-            rep.cg_killed = true;
-        wait_until_gone(ops, user, pids, n, gone, &left, wait_ms, 50);
+    }
+    /*
+     * The last act is the subtree, and it is not conditional on `left`.
+     *
+     * `left` counts the processes we listed. A parent that forks on its way
+     * out leaves a child nobody listed; by the time the grace period is over
+     * the parent is gone, `left` is zero, and a write gated on `left > 0`
+     * would skip exactly the case a cgroup exists to catch. So the write
+     * happens whenever there is a scope that can take it -- cheap on an empty
+     * subtree, and the kernel's answer afterwards is worth having either way.
+     *
+     * It is not a replacement for the signals above: it ends the subtree,
+     * which is where a process that forked between the list and the kill ends
+     * up, and it is also how the machine is declared empty. Step out first --
+     * the subtree contains this process, and killing ourselves before the
+     * mounts come down is the failure this file exists to prevent.
+     */
+    if (scope && hs_scope_leave(scope) == 0 && hs_scope_kill(scope) == 0)
+        rep.cg_killed = true;
+    if (rep.cg_killed) {
         /* The kernel's count beats our poll: a pid we cannot see any more is
          * not the same as a subtree the kernel has not finished emptying. */
-        if (rep.cg_killed) {
-            if (ops->reap)
-                ops->reap(user);
-            if (hs_scope_empty(scope))
-                left = 0;
+        wait_scope_empty(scope, ops, user, wait_ms);
+        if (hs_scope_empty(scope)) {
+            left = 0;
+        } else {
+            rep.scope_populated = true;
+            left = 0;
+            for (i = 0; i < n; i++) {
+                if (!gone[i] && ops->alive(pids[i], user))
+                    left++;
+            }
         }
+    } else if (left > 0) {
+        /* No subtree to end, so the pid list is the only answer there is.
+         * Whatever is left when the wait is over is reported, not hidden: a
+         * machine without cgroup.kill can only end what it was able to see. */
+        wait_until_gone(ops, user, pids, n, gone, &left, wait_ms, 50);
     }
     rep.survived = left;
     free(gone);

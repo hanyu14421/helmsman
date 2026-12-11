@@ -49,6 +49,10 @@ struct hs_leftover_report {
      * which a log line is allowed to mention and a test is allowed to check. */
     bool by_cgroup;  /* the list came from cgroup.procs, not /proc */
     bool cg_killed;  /* cgroup.kill ended the subtree, not a list of signals */
+    /* The kernel still reports processes in the subtree after the write. It
+     * counts things the pid list never saw, so it is the only field that can
+     * speak for a child forked on its way out; `survived` cannot. */
+    bool scope_populated;
 };
 
 /* Why the pass needs a scope at all is in scope.h; this is the one call site.

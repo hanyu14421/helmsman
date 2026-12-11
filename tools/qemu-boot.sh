@@ -130,11 +130,36 @@ ninja -C "$here/build-static" >>"$work/meson.log" 2>&1 || fail "ninja failed"
 #    options) and a stand-in for fsck.ext4 (no libc in the guest, and real
 #    e2fsprogs is dynamic; the shim exits with the code in /etc/fsck-exit).
 cat >"$work/init.c" <<'EOF'
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/*
+ * A process that forks on its way out. The child it leaves behind was never
+ * in the shutdown's list -- the list was taken before -- so only the cgroup
+ * can end it. It says so on the kernel log while it waits, which gives the
+ * runner a line number to compare against the sweep: everything it printed
+ * must come before "cgroup subtree killed", and nothing after.
+ */
+static void escapee(int sig)
+{
+    int fd;
+
+    (void)sig;
+    if (fork() != 0)
+        _exit(0);
+    fd = open("/dev/kmsg", O_WRONLY);
+    for (;;) {
+        if (fd >= 0)
+            (void)write(fd, "helmsman-escapee alive\n", 23);
+        usleep(100000);
+    }
+}
+
 int main(void)
 {
     char *argv[] = { "helmsman", "--early-boot", "--log-level=debug",
@@ -158,6 +183,16 @@ int main(void)
         (void)signal(SIGTERM, SIG_IGN);
         for (;;)
             pause(); /* and this one does not */
+    }
+    child = fork();
+    if (child == 0) {
+        struct sigaction sa;
+
+        (void)memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = escapee;
+        (void)sigaction(SIGTERM, &sa, NULL);
+        for (;;)
+            pause(); /* and this one forks by way of leaving */
     }
 
     /*
@@ -373,8 +408,20 @@ assert_clean_boot() {
         fail "the lazy pass did not run for /dev"
     # The two processes /init forked to stand in for daemonised children: one
     # leaves on SIGTERM, the other ignores it and gets SIGKILL.
-    grep -q "shutdown: ended 2 leftover process(es), 1 needed SIGKILL" "$log" ||
+    grep -q "shutdown: ended 3 leftover process(es), 1 needed SIGKILL" "$log" ||
         fail "leftovers were not ended: $(grep "shutdown: .*leftover" "$log")"
+    # The child forked on the way out was never in the list, so its end can only
+    # have come from the cgroup write. It talks until it dies: every line it
+    # printed has to sit above the sweep, and none of them may outlive it.
+    sweep=$(grep -n "cgroup subtree killed" "$log" | tail -1 | cut -d: -f1)
+    last_escapee=$(grep -n "helmsman-escapee alive" "$log" | tail -1 |
+                   cut -d: -f1)
+    first_escapee=$(grep -n "helmsman-escapee alive" "$log" | head -1 |
+                    cut -d: -f1)
+    [ -n "$sweep" ] || fail "the cgroup sweep never reported"
+    [ -n "$first_escapee" ] || fail "the forked child never ran"
+    [ "${last_escapee:-0}" -lt "$sweep" ] ||
+        fail "a process forked on its way out outlived the sweep"
     # cgroup2 was mounted at S5.3, so the end of the machine knows how to empty
     # a subtree in one write as well as signal it pid by pid.
     grep -q "boot S5.4: joined /sys/fs/cgroup/helmsman.scope" "$log" ||

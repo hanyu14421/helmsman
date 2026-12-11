@@ -41,6 +41,9 @@ struct fake_table {
      * the subtree and the children having been collected, so the fixture is
      * emptied at that point. */
     const char *scope_dir;
+    /* The subtree that does not empty: the kernel keeps reporting processes
+     * after the write, which is the one thing a pid list cannot show. */
+    bool stay_populated;
 };
 
 static int fake_list(pid_t **pids, size_t *n, void *user)
@@ -129,7 +132,8 @@ static void fake_reap(void *user)
         (void)snprintf(path, sizeof(path), "%s/cgroup.events", t->scope_dir);
         f = fopen(path, "w");
         if (f) {
-            (void)fputs("populated 0\nfrozen 0\n", f);
+            (void)fputs(t->stay_populated ? "populated 1\nfrozen 0\n"
+                                          : "populated 0\nfrozen 0\n", f);
             (void)fclose(f);
         }
     }
@@ -300,6 +304,127 @@ static void test_scope_kill_missing(void)
     drop_scope(dir);
 }
 
+/*
+ * The case the cgroup is for: a process that forks on its way out.
+ *
+ * The parent leaves on SIGTERM, so the pid list we took is empty by the end of
+ * the grace period -- and the child it forked, which no list ever held, is
+ * still in the subtree. The write must therefore not be conditioned on the
+ * list: this is the regression the review found (the old code only escalated
+ * when something from the snapshot was still alive).
+ */
+static void test_scope_escape(void)
+{
+    char root[] = "/tmp/hs-scope-escape-XXXXXX";
+    char dir[400];
+    char path[500];
+    struct hs_scope sc;
+    struct fake_table t;
+    struct hs_leftover_report rep;
+    char buf[8] = "";
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 501, true, true); /* leaves on SIGTERM: nothing left in the list */
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    (void)snprintf(dir, sizeof(dir), "%s/scope", root);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    t.scope_dir = dir;
+    scope_file(root, "cgroup.procs", "1\n");
+    scope_file(dir, "cgroup.procs", "501\n");
+    scope_file(dir, "cgroup.events", "populated 1\n");
+    scope_file(dir, "cgroup.kill", "0\n");
+    HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
+
+    HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 200, &rep), 0);
+    HS_CHECK(rep.by_cgroup);
+    HS_EQ_U64(rep.termed, 1);
+    HS_EQ_U64(rep.killed, 0); /* the list was empty before the escalation */
+    /* …and still the subtree was ended, because "the list is empty" and "the
+     * subtree is empty" are different sentences. */
+    HS_CHECK(rep.cg_killed);
+    HS_CHECK(!rep.scope_populated);
+    HS_EQ_U64(rep.survived, 0);
+    {
+        FILE *f;
+
+        (void)snprintf(path, sizeof(path), "%s/cgroup.kill", dir);
+        f = fopen(path, "r");
+        HS_REQUIRE(f != NULL);
+        {
+            size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+
+            buf[got] = '\0';
+        }
+        (void)fclose(f);
+    }
+    HS_EQ_STR(buf, "1\n");
+    drop_scope(root);
+}
+
+/* The same machine without cgroup.kill: the escalation still runs, the child
+ * forked on the way out is beyond our reach, and the report does not claim
+ * otherwise. */
+static void test_scope_escape_without_kill(void)
+{
+    char root[] = "/tmp/hs-scope-nowrite-XXXXXX";
+    char dir[400];
+    struct hs_scope sc;
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 601, true, true);
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    (void)snprintf(dir, sizeof(dir), "%s/scope", root);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    t.scope_dir = dir;
+    scope_file(root, "cgroup.procs", "1\n");
+    scope_file(dir, "cgroup.procs", "601\n");
+    scope_file(dir, "cgroup.events", "populated 0\n");
+    HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
+    HS_CHECK(!sc.have_kill);
+
+    HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep), 0);
+    HS_CHECK(!rep.cg_killed);
+    HS_CHECK(!rep.scope_populated);
+    HS_EQ_U64(rep.survived, 0); /* nothing we could see is running */
+    drop_scope(root);
+}
+
+/* The write happened and the kernel still says the subtree has processes in
+ * it: the one fact the pid list cannot carry, and the reason the kernel's
+ * count is asked instead of trusting our own. */
+static void test_scope_still_populated(void)
+{
+    char root[] = "/tmp/hs-scope-stay-XXXXXX";
+    char dir[400];
+    struct hs_scope sc;
+    struct fake_table t;
+    struct hs_leftover_report rep;
+
+    (void)memset(&t, 0, sizeof(t));
+    put(&t, 701, true, true);
+    HS_REQUIRE(mkdtemp(root) != NULL);
+    (void)snprintf(dir, sizeof(dir), "%s/scope", root);
+    HS_REQUIRE(mkdir(dir, 0755) == 0);
+    t.scope_dir = dir;
+    t.stay_populated = true;
+    scope_file(root, "cgroup.procs", "1\n");
+    scope_file(dir, "cgroup.procs", "701\n");
+    scope_file(dir, "cgroup.events", "populated 1\n");
+    scope_file(dir, "cgroup.kill", "0\n");
+    HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
+
+    HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 150, &rep), 0);
+    HS_CHECK(rep.cg_killed);
+    HS_CHECK(rep.scope_populated);
+    HS_EQ_U64(rep.survived, 0); /* nothing from the list, and the report says
+                                 * so -- scope_populated is the other half */
+    /* The budget was spent waiting, not skipped. */
+    HS_CHECK(t.waited_ms >= 100);
+    drop_scope(root);
+}
+
 /* A scope that is not there is not an empty machine: the /proc ladder runs and
  * the report says so. This is the container path, exercised as a unit. */
 static void test_scope_absent(void)
@@ -324,6 +449,9 @@ static const struct hs_test_case cases[] = {
     { "scope_list", test_scope_list },
     { "scope_kill", test_scope_kill },
     { "scope_kill_missing", test_scope_kill_missing },
+    { "scope_escape", test_scope_escape },
+    { "scope_escape_without_kill", test_scope_escape_without_kill },
+    { "scope_still_populated", test_scope_still_populated },
     { "scope_absent", test_scope_absent },
 };
 
