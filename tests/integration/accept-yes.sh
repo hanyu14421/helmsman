@@ -74,6 +74,20 @@ wait_state() {
     fail "$1=$2 never appeared; list: $(list_once)"
 }
 
+# wait_count <n> -- until exactly <n> instances are up. The manager accepts
+# connections on its own schedule, so time spent before it looks must be
+# waited for, not guessed: a fixed sleep is a bet that a loaded box loses.
+wait_count() {
+    n=0
+    while [ "$n" -lt 80 ]; do
+        c=$(started_count)
+        [ "$c" -eq "$1" ] && return 0
+        n=$((n + 1))
+        sleep 0.1
+    done
+    fail "$1 instances wanted, $c are up; list: $(list_once)"
+}
+
 # wait_listen <path> -- the socket unit arms asynchronously.
 wait_listen() {
     n=0
@@ -140,7 +154,7 @@ EOF
 cat >"$units/echo@.service" <<EOF
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'cat >/dev/null; sleep 1; echo hi'
+ExecStart=/bin/sh -c 'cat >/dev/null; sleep 2; echo hi'
 EOF
 mgr_start two >/dev/null
 
@@ -149,9 +163,7 @@ client "$listen" "a" >"$wrk/two-a.out" 2>&1 &
 ca=$!
 client "$listen" "b" >"$wrk/two-b.out" 2>&1 &
 cb=$!
-sleep 0.5
-n=$(started_count)
-[ "$n" -eq 2 ] || fail "2: $n instances are up, want 2; list: $(list_once)"
+wait_count 2
 wait "$ca" || fail "2: the first client failed"
 wait "$cb" || fail "2: the second client failed"
 [ "$(cat "$wrk/two-a.out")" = "hi" ] || fail "2: the first reply was not 'hi'"
@@ -173,7 +185,7 @@ EOF
 cat >"$units/echo@.service" <<EOF
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'cat >/dev/null; sleep 1; echo x'
+ExecStart=/bin/sh -c 'cat >/dev/null; sleep 2; echo x'
 EOF
 mgr_start max >/dev/null
 
@@ -182,6 +194,7 @@ client "$listen" "a" >"$wrk/max-a.out" 2>&1 &
 ca=$!
 client "$listen" "b" >"$wrk/max-b.out" 2>&1 &
 cb=$!
+wait_count 1
 sleep 0.5
 n=$(started_count)
 [ "$n" -eq 1 ] || fail "3: $n instances are up, want 1; list: $(list_once)"
@@ -212,11 +225,18 @@ python3 - "$listen" <<'PY'
 import socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(5)
-s.connect(sys.argv[1])
-s.sendall(b"x\n")
 try:
+    s.connect(sys.argv[1])
+except OSError:
+    # The listener took us and closed us before we finished arriving. That is
+    # the same answer as reading EOF, just earlier: the point is that the peer
+    # is not left hanging until the timeout.
+    raise SystemExit(0)
+try:
+    s.sendall(b"x\n")
     data = s.recv(64)
-except ConnectionResetError:
+except (ConnectionResetError, BrokenPipeError):
+    # Already closed while we were talking: closed is closed, however early.
     data = b""
 if data != b"":
     raise SystemExit("expected the connection to be closed")
