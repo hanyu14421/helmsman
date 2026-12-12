@@ -409,6 +409,29 @@ static void dst_no_skip(void)
     }
     at = hs_calendar_next(&cal, (int64_t)(base + 30 * 60) * 1000000 + 500000);
     HS_EQ_I64(at / 1000000, (int64_t)(base + 31 * 60));
+
+    /* The mid-minute search is a property of today only. Tomorrow the same
+     * wall clock minute is asked from its head, so the :00 second that is
+     * behind `from` on the clock is still a trigger a day later. */
+    err[0] = '\0';
+    if (hs_calendar_parse("*-*-* 00:30:00", &cal, err, sizeof(err)) != 0) {
+        fprintf(stderr, "dst_no_skip: parse 3: %s\n", err);
+        HS_REQUIRE(false);
+        return;
+    }
+    at = hs_calendar_next(&cal, (int64_t)(base + 30 * 60) * 1000000 + 500000);
+    HS_EQ_I64(at / 1000000, (int64_t)(base + 24 * 3600 + 30 * 60));
+
+    /* A wildcard second is asked at microsecond resolution: the next match is
+     * the next microsecond, not the next minute. */
+    err[0] = '\0';
+    if (hs_calendar_parse("*-*-* *:*:*", &cal, err, sizeof(err)) != 0) {
+        fprintf(stderr, "dst_no_skip: parse 4: %s\n", err);
+        HS_REQUIRE(false);
+        return;
+    }
+    at = hs_calendar_next(&cal, (int64_t)(base + 30 * 60) * 1000000 + 500000);
+    HS_EQ_I64(at, (int64_t)(base + 30 * 60) * 1000000 + 500001);
 }
 
 static void empty_api(void)
