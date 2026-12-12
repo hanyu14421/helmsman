@@ -172,8 +172,10 @@ static void next_moments(void)
                 stamp(2026, 3, 1, 13, 0, 0));
     /* Strictly after means one microsecond after, not one second: every
      * second matches this expression. */
+    /* Whole seconds: a match on `from` is not "next", so the next one is the
+     * second after, not a microsecond after. */
     expect_next("*-*-* *:*:*", stamp(2026, 3, 1, 12, 34, 56),
-                stamp(2026, 3, 1, 12, 34, 56) + 1);
+                stamp(2026, 3, 1, 12, 34, 57));
     /* Friday after 09:00: the answer is Monday, not Saturday. */
     expect_next("Mon..Fri 09:00", stamp(2026, 3, 6, 10, 0, 0),
                 stamp(2026, 3, 9, 9, 0, 0));
@@ -422,8 +424,8 @@ static void dst_no_skip(void)
     at = hs_calendar_next(&cal, (int64_t)(base + 30 * 60) * 1000000 + 500000);
     HS_EQ_I64(at / 1000000, (int64_t)(base + 24 * 3600 + 30 * 60));
 
-    /* A wildcard second is asked at microsecond resolution: the next match is
-     * the next microsecond, not the next minute. */
+    /* A wildcard second names whole seconds: a `from` half a second in is
+     * answered with the start of the next second. */
     err[0] = '\0';
     if (hs_calendar_parse("*-*-* *:*:*", &cal, err, sizeof(err)) != 0) {
         fprintf(stderr, "dst_no_skip: parse 4: %s\n", err);
@@ -431,7 +433,7 @@ static void dst_no_skip(void)
         return;
     }
     at = hs_calendar_next(&cal, (int64_t)(base + 30 * 60) * 1000000 + 500000);
-    HS_EQ_I64(at, (int64_t)(base + 30 * 60) * 1000000 + 500001);
+    HS_EQ_I64(at, (int64_t)(base + 30 * 60 + 1) * 1000000);
 }
 
 static void empty_api(void)
@@ -517,6 +519,58 @@ static void more_shapes(void)
  * fall-back is 25 October: 02:00 BST becomes 01:00 GMT, so local 01:30 is
  * 00:30 and again 01:30 UTC. The spring gap the same rule creates (29 March,
  * 02:30 does not exist) must not produce a wakeup at all. */
+/* A day that is exactly 24 hours long, from midnight to midnight, runs its
+ * readings in the order the clock shows them. `hs_calendar_next` uses that to
+ * stop at the first reading past `from` instead of walking the whole day; the
+ * assertions here are the walking order itself -- the minute the search starts
+ * from, the hour it may skip ahead to, and the day boundary. */
+static void flat_day(void)
+{
+    struct hs_calendar cal;
+    char err[HS_CAL_ERR_MAX];
+    int64_t at;
+
+    /* Every minute at second zero. */
+    err[0] = '\0';
+    HS_REQUIRE(hs_calendar_parse("*:*:00", &cal, err, sizeof(err)) == 0);
+    at = hs_calendar_next(&cal, stamp(2026, 6, 15, 10, 50, 30));
+    HS_EQ_I64(at, stamp(2026, 6, 15, 10, 51, 0));
+    /* The last half minute of an hour: the next reading is the first minute
+     * of the next hour, not the same minute number an hour later. */
+    at = hs_calendar_next(&cal, stamp(2026, 6, 15, 10, 59, 30));
+    HS_EQ_I64(at, stamp(2026, 6, 15, 11, 0, 0));
+
+    /* Every second: a `from` inside a second waits for the second to turn. */
+    err[0] = '\0';
+    HS_REQUIRE(hs_calendar_parse("*:*:*", &cal, err, sizeof(err)) == 0);
+    at = hs_calendar_next(&cal, stamp(2026, 6, 15, 10, 50, 30));
+    HS_EQ_I64(at, stamp(2026, 6, 15, 10, 50, 31));
+    /* Ten milliseconds before the minute turns. */
+    at = hs_calendar_next(&cal, stamp(2026, 6, 15, 10, 50, 59) + 500000);
+    HS_EQ_I64(at, stamp(2026, 6, 15, 10, 51, 0));
+
+    err[0] = '\0';
+    HS_REQUIRE(hs_calendar_parse("hourly", &cal, err, sizeof(err)) == 0);
+    at = hs_calendar_next(&cal, stamp(2026, 6, 15, 10, 50, 30));
+    HS_EQ_I64(at, stamp(2026, 6, 15, 11, 0, 0));
+
+    /* Past midnight: the day loop advances, and the next day is flat too. */
+    err[0] = '\0';
+    HS_REQUIRE(hs_calendar_parse("*-*-* 00:00:00", &cal, err, sizeof(err)) == 0);
+    at = hs_calendar_next(&cal, stamp(2026, 6, 15, 23, 30, 0));
+    HS_EQ_I64(at, stamp(2026, 6, 16, 0, 0, 0));
+
+    /* A month boundary, where the day is still 86400 seconds. */
+    at = hs_calendar_next(&cal, stamp(2026, 1, 31, 23, 30, 0));
+    HS_EQ_I64(at, stamp(2026, 2, 1, 0, 0, 0));
+
+    /* A weekend, three days of flat days walked in order. */
+    err[0] = '\0';
+    HS_REQUIRE(hs_calendar_parse("Mon..Fri 09:00:00", &cal, err, sizeof(err)) == 0);
+    at = hs_calendar_next(&cal, stamp(2026, 12, 11, 10, 0, 0)); /* Friday */
+    HS_EQ_I64(at, stamp(2026, 12, 14, 9, 0, 0));               /* Monday */
+}
+
 static void dst_rollback(void)
 {
     struct hs_calendar cal;
@@ -561,6 +615,15 @@ static void dst_rollback(void)
     at = hs_calendar_next(&cal, at);
     HS_EQ_I64(at / 1000000, (int64_t)second + 24 * 3600);
 
+    /* A reading from the first pass is served again in the second: asked
+     * from 01:30 summer time, 01:00 still lies ahead as 01:00 standard. The
+     * day is 25 hours long, so the search must not assume the clock runs in
+     * order and start at the current hour. */
+    err[0] = '\0';
+    HS_REQUIRE(hs_calendar_parse("*-*-* 01:00:00", &cal, err, sizeof(err)) == 0);
+    at = hs_calendar_next(&cal, (int64_t)(base + 30 * 60) * 1000000);
+    HS_EQ_I64(at / 1000000, (int64_t)base + 60 * 60);
+
     /* 01:30 on 29 March happens nowhere: the clock jumps 01:00 -> 02:00. */
     err[0] = '\0';
     HS_REQUIRE(hs_calendar_parse("*-*-* 01:30:00", &cal, err, sizeof(err)) == 0);
@@ -592,6 +655,7 @@ int main(int argc, char **argv)
         { "bad-inputs", bad_inputs },
         { "more-forms", more_forms },
         { "walks", walks },
+        { "flat-day", flat_day },
         { "dst-rollback", dst_rollback },
         { "dst-no-skip", dst_no_skip },
         { "empty-api", empty_api },

@@ -82,8 +82,14 @@ static int64_t usec_next(const struct hs_calendar *cal, int64_t from)
 
     if (from < 0)
         from = 0;
-    if (cal->second_any)
-        return from < HS_CAL_USEC_MINUTE ? from : -1;
+    if (cal->second_any) {
+        /* `*` in the seconds field names every whole second, not every
+         * instant: a `from` halfway through a second is answered with the
+         * start of the next one. */
+        int64_t v = ((from + 999999) / 1000000) * 1000000;
+
+        return v < HS_CAL_USEC_MINUTE ? v : -1;
+    }
     for (i = 0; i < cal->nsecond; i++) {
         const struct hs_cal_usec_span *sp = &cal->second[i];
         int64_t cand;
@@ -266,6 +272,67 @@ static int to_epochs(struct tm *tm, time_t out[2])
     return n;
 }
 
+/* One candidate reading of the day, as the earliest instant it names that is
+ * strictly after `from_usec`, or 0. `same_minute` is the minute `from` sits in:
+ * its first reading may be behind `from` while the repeated one is ahead, so
+ * that minute is asked from its head and from strictly after. */
+static int64_t candidate_at(const struct hs_calendar *cal, const struct tm *day,
+                            int h, int m, bool same_minute, int64_t uf,
+                            int64_t from_usec)
+{
+    struct tm cand = *day;
+    int64_t u;
+    int64_t at;
+
+    cand.tm_hour = h;
+    cand.tm_min = m;
+    u = usec_next(cal, 0);
+    if (u < 0)
+        return 0;
+    cand.tm_sec = (int)(u / 1000000);
+    at = instant_after(&cand, u, from_usec);
+    if (same_minute) {
+        int64_t later = usec_next(cal, uf);
+
+        if (later >= 0) {
+            int64_t e;
+
+            cand.tm_sec = (int)(later / 1000000);
+            e = instant_after(&cand, later, from_usec);
+            if (e != 0 && (at == 0 || e < at))
+                at = e;
+        }
+    }
+    return at;
+}
+
+/* Does this local day run its readings and its instants in the same order? A
+ * day that is exactly 86400 seconds long, from midnight to midnight, has no
+ * reading repeated and none skipped: every wall clock on it names one instant
+ * and the order is the clock's. That is the normal day, and it is worth
+ * knowing because then the first candidate past `from` is the answer, instead
+ * of the whole day being walked to find the smallest.
+ *
+ * The one shape this cannot see is a day with two offset changes that cancel
+ * out -- forward one hour in the morning and back one hour at night, leaving
+ * the length at 86400 while the middle runs out of order. tzdata has never
+ * recorded such a day, and the assumption is written down here rather than
+ * left implicit: if one ever appears, this returns a late instant, not a
+ * wrong one, and the day is still handled by the scan that owns the order. */
+static bool flat_day(struct tm *day_tm, time_t day_start)
+{
+    struct tm next_tm = *day_tm;
+    time_t next;
+
+    next_tm.tm_mday++;
+    next_tm.tm_hour = 0;
+    next_tm.tm_min = 0;
+    next_tm.tm_sec = 0;
+    next_tm.tm_isdst = -1;
+    next = mktime(&next_tm);
+    return next != (time_t)-1 && next - day_start == 86400;
+}
+
 int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
 {
     char saved_tz[HS_CAL_TZ_MAX];
@@ -275,6 +342,7 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
     struct tm day_tm;
     int hf, mf;
     int64_t uf;
+    time_t day_start = (time_t)-1;
     int day_count = 0;
 
     if (!cal || from_usec <= 0)
@@ -321,41 +389,37 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
             restore_timezone(saved_tz, tz_changed);
             return 0;
         }
+        day_start = day;
     }
 
     while (day_count < HS_CAL_DAYS_MAX) {
         if (date_match(cal, &tm)) {
             int h, m;
             int64_t best = 0;
+            bool flat = day_start != (time_t)-1 && flat_day(&tm, day_start);
 
-            for (h = comp_next(&cal->hour, 0); h >= 0 && h < 24;
-                 h = comp_next(&cal->hour, h + 1)) {
-                for (m = comp_next(&cal->minute, 0); m >= 0 && m < 60;
-                     m = comp_next(&cal->minute, m + 1)) {
-                    struct tm cand = tm;
-                    int64_t at = 0;
-                    int64_t u;
+            /* On a day whose clock runs in order, the first reading past
+             * `from` is the earliest instant, so the walk stops there. On a
+             * day that turns its clock back, a later reading can name an
+             * earlier instant, and only the smallest of the whole day will
+             * do -- that is the scan with no early exit. */
+            for (h = comp_next(&cal->hour, day_count == 0 && flat ? hf : 0);
+                 h >= 0 && h < 24; h = comp_next(&cal->hour, h + 1)) {
+                int m0 = (day_count == 0 && flat && h == hf) ? mf : 0;
 
-                    cand.tm_hour = h;
-                    cand.tm_min = m;
-                    u = usec_next(cal, 0);
-                    if (u >= 0) {
-                        cand.tm_sec = (int)(u / 1000000);
-                        at = instant_after(&cand, u, from_usec);
+                for (m = comp_next(&cal->minute, m0);
+                     m >= 0 && m < 60; m = comp_next(&cal->minute, m + 1)) {
+                    bool same = day_count == 0 && h == hf && m == mf;
+                    int64_t at = candidate_at(cal, &tm, h, m, same, uf,
+                                              from_usec);
+
+                    if (at == 0)
+                        continue;
+                    if (flat) {
+                        restore_timezone(saved_tz, tz_changed);
+                        return at;
                     }
-                    if (day_count == 0 && h == hf && m == mf) {
-                        int64_t later = usec_next(cal, uf);
-
-                        if (later >= 0) {
-                            int64_t e;
-
-                            cand.tm_sec = (int)(later / 1000000);
-                            e = instant_after(&cand, later, from_usec);
-                            if (e != 0 && (at == 0 || e < at))
-                                at = e;
-                        }
-                    }
-                    if (at != 0 && (best == 0 || at < best))
+                    if (best == 0 || at < best)
                         best = at;
                 }
             }
@@ -380,6 +444,7 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
                 break;
             if (localtime_r(&next, &tm) == NULL)
                 break;
+            day_start = next;
         }
         day_count++;
     }
