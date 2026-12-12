@@ -88,8 +88,13 @@ static int progress_append(const struct hs_boot *b, const char *id)
     start = lseek(fd, 0, SEEK_END);
     n = snprintf(line, sizeof(line), "%s\n", id);
     rc = hs_write_all(fd, line, (size_t)n);
-    if (rc != 0 && start >= 0)
-        (void)ftruncate(fd, start);
+    if (rc != 0 && start >= 0) {
+        /* If the rollback itself fails, say so: the next boot is about to
+         * read a stage nobody completed. */
+        if (ftruncate(fd, start) != 0)
+            hs_log(HS_LOG_WARN, "boot: cannot roll back %s: %s", PROGRESS_FILE,
+                   strerror(errno));
+    }
     (void)close(fd);
     return rc == 0 ? 0 : -1;
 }
