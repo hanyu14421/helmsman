@@ -235,7 +235,10 @@ cat >"$wrk/budget-units/slowstop.service" <<UNIT
 [Service]
 Type=simple
 ExecStart=/bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
-ExecStop=/bin/sh -c 'exec sleep 3'
+# Deliberately longer than the budget: a script that finishes right at the
+# deadline makes this case a race with the timer, and on a fast machine the
+# script wins and the timeout never fires.
+ExecStop=/bin/sh -c 'exec sleep 6'
 TimeoutStopSec=3s
 UNIT
 mgr_start budget
