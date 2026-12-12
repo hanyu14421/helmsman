@@ -103,16 +103,20 @@ static void test_pids(void)
     pid_t *pids = NULL;
     size_t n = 0;
     char text[128];
+    /* The literal must not be this process: on a machine where the test
+     * happens to run as pid 4242, the line meant to survive is the line that
+     * gets dropped, and a correct parser looks broken. Arch did that. */
+    long other = getpid() == 4242 ? 4244 : 4242;
 
     /* init and this process are not leftovers; a line that is not a number is
      * not a pid. Everything else is taken at face value. */
-    (void)snprintf(text, sizeof(text), "1\n4242\n%ld\n\nself\n-7\n4243x\n",
-                   (long)getpid());
+    (void)snprintf(text, sizeof(text), "1\n%ld\n%ld\n\nself\n-7\n4243x\n",
+                   other, (long)getpid());
     HS_REQUIRE(make_scope(dir, sizeof(dir), text, NULL, false));
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
     HS_EQ_I64(hs_scope_pids(&sc, &pids, &n), 0);
     HS_EQ_U64(n, 1);
-    HS_CHECK(pids && pids[0] == 4242);
+    HS_CHECK(pids && pids[0] == other);
     free(pids);
 
     /* More pids than the first allocation, to walk the growth path. */
