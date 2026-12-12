@@ -116,6 +116,13 @@ struct hs_service_config {
      * Kept as written and split at spawn time -- each line is a separate
      * short-lived child, so splitting early would buy nothing. */
     struct hs_strvec exec_start_pre;
+    /* ExecStartPost=: one command per line, run in order after the main
+     * process is up. For oneshot the unit is not reported started until the
+     * list is spent, so "started" still means "everything it had to do at
+     * start-up is done". For simple and notify the service is already
+     * running, and a failing command takes it down -- the start's promise was
+     * broken, and leaving it up would hide that. */
+    struct hs_strvec exec_start_post;
     /* ExecStopPost=: one command per line, run in order every time the unit
      * reaches stopped -- clean exit, crash, failed start, requested stop. It
      * is the tail of a stop, not part of the stop: nothing waits on it except

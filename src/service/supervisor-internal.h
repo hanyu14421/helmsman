@@ -39,6 +39,20 @@ struct hs_service *service_by_stop_pid(struct hs_supervisor *sup, pid_t pid);
 struct hs_service *service_by_pre_pid(struct hs_supervisor *sup, pid_t pid);
 struct hs_service *service_by_stop_post_pid(struct hs_supervisor *sup,
                                             pid_t pid);
+struct hs_service *service_by_start_post_pid(struct hs_supervisor *sup,
+                                             pid_t pid);
+
+/* ExecStartPost=, in start-post.c: the head of a start, once per generation.
+ * hs_start_post_begin() returns true when a command is running and the caller
+ * must not treat the start as finished yet (oneshot). */
+bool hs_start_post_begin(struct hs_service *svc);
+int hs_start_post_step(struct hs_service *svc);
+void hs_start_post_exit(struct hs_service *svc, int status);
+
+/* The non-service children a reap can see, in reap-aux.c: an ExecStop=, an
+ * ExecStartPre=, an ExecStopPost= or an ExecStartPost= command left. Returns
+ * true when the pid was one of them and has been dealt with. */
+bool hs_reap_aux(struct hs_supervisor *sup, pid_t pid, int status);
 
 /* ExecStopPost=, in stop-post.c: the tail of a stop, once per generation. */
 void hs_stop_post_begin(struct hs_service *svc);

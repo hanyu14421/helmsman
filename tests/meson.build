@@ -121,6 +121,12 @@ test('stop-post',
   timeout: 60,
   suite: 'integration')
 
+test('start-post',
+  find_program('integration/start-post.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('exec-pre',
   find_program('integration/exec-pre.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

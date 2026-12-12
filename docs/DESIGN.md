@@ -494,6 +494,19 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **不等它，但也不假装它不存在**：重启可以已经在路上；`hs_supervisor_idle()` / `hs_supervisor_settled()` 把 `stop_post_pid` 算进"我这里还有东西在跑"，所以管理器不会在自己的清理命令还活着的时候退出。与 systemd 的差别是可见状态：systemd 在 `deactivating` 里等，我们状态已经 `stopped`——四态里没有第五个"还在收拾"，用 idle/settled 兜住同一件事。
 - **`start` 重置 `stop_post_ran`**：下一代的结束是下一代的尾巴。
 
+### 10.0.0.1 `ExecStartPost=`（在服务起来之后）
+
+`ExecStopPost=` 的镜像，但它们的退出**故意不对称**：清理命令失败是一条消息，启动命令失败意味着这次启动没有发生。
+
+- **挂点有三个，因为"起来"有三种含义**：`Type=simple` 在 fork 之后就算起来（`spawn_main()` 进 `STARTED` 之后）；`Type=notify` 在 `READY=1` 之后（`notify.c`）；`Type=oneshot` 在主进程成功退出之后（`on_reap()`，`STARTING` + 退出 0 且列表非空时先不 apply 事件）。
+- **oneshot 是门，不是尾巴**：单元停在 `STARTING`，主进程那个退出状态存进 `start_post_status`，列表跑完才 `apply(EXIT, &start_post_status)`。这样 `started`/`stopped` 的含义仍然是"启动时该做的事都做完了"，而不是"主进程退出了、启动命令还在后台跑"。等待期间 `start` 会看到 `STARTING`，依赖门控也照常等它。
+- **oneshot 的启动命令失败**：`START_FAILED` 带真实退出码，单元进 `failed`，`ExecStart=` 的退出码不再被当作成功回放。
+- **simple / notify 的启动命令失败**：进程已经在跑，没法"反启动"，所以请求它停止（`hs_supervisor_stop()`），但**原因改写**成 `exec-failed`（`start_post_broke`，在 `after_stop()` 开头、`report_state()` 之前），并清掉 `stop_requested`——这次停止不是外面要求的，`Restart=on-failure` 应该看得到它是一个失败。若不改写，`status` 会显示 `term-request`，把"启动命令失败"读成"有人让它停"。
+- **停止撞上还在跑的命令**：`hs_supervisor_stop()` 见到 `start_post_pid > 0` 就 `SIGKILL` 并置 `start_post_abandoned`，把列表标记为跑完；那个退出只清字段，不推进状态、不再拉起下一条。
+- **四条命令各有一个 pid 所有者**：`service_by_start_post_pid()` 是 `lookup.c` 里的第四个；`hs_supervisor_idle()` / `settled()` 也算上 `start_post_pid`。
+- **不跑进程的单元**（`Type=internal`、`.socket`、`.timer`）加载期警告：没有执行者。
+- **`on_reap()` 的分派搬到了 `reap-aux.c`**：`ExecStop=`、`ExecStartPre=`、`ExecStopPost=`、`ExecStartPost=` 四个非本体子进程各有各的答案，`supervise.c` 只留一句 `hs_reap_aux()`——顺带让那个文件从 693 行退回 653。
+
 ### 10.0.1 `ExecStartPre=`（在服务存在之前）
 
 启动被拆成两半：`hs_exec_pre_step()` 一次只放一个准备命令出去（`svc->pre_pid`），`on_reap()` 认出它、按退出码决定"下一个 / 主进程 / 中止"，主进程那一半是 `hs_supervisor_spawn_main()`——`hs_supervisor_start()` 里原来从就绪通道到 fork 的那一段，原样搬出去，因为准备命令跑完之后要回到同一个入口，不能有第二份 fork 逻辑。
@@ -507,7 +520,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **不跑进程的单元不能有准备命令**：`Type=internal`、`.socket`、`.timer` 自己没有进程，`ExecStartPre=` 永远没有执行者。加载期给一条警告（和 `ExecStop=` 一样），而不是在 `hs_supervisor_start()` 的分支里被静默跳过——写下来却不跑，等于骗人。
 - **进程归属靠三个查找**（`src/service/lookup.c`）：`service_by_pid`（服务本体）、`service_by_stop_pid`（`ExecStop=`）、`service_by_pre_pid`（`ExecStartPre=`）。一只 pid 只属于其中一个，`on_reap()` 按它们生命周期的顺序问，问不到才是"不是我们的"。
 
-### 10.0.1 停止期间的退出：算不算"停住了"
+### 10.0.2 停止期间的退出：算不算"停住了"
 
 状态机有两个"进程没了"的事件，选哪个就是这条记录的全部含义：`STOPPED` 说停止成功、原因就是这次请求；`EXIT` 说进程按自己的理由结束了，原因从退出状态推。只有三种退出算 `STOPPED`：
 

@@ -60,3 +60,18 @@ struct hs_service *service_by_stop_post_pid(struct hs_supervisor *sup,
     }
     return NULL;
 }
+
+/* The ExecStartPost= child: the same shape as the others, a different list. */
+struct hs_service *service_by_start_post_pid(struct hs_supervisor *sup,
+                                             pid_t pid)
+{
+    size_t i;
+
+    for (i = 0; i < sup->count; i++) {
+        struct hs_service *svc = sup->services[i];
+
+        if (svc->start_post_pid > 0 && svc->start_post_pid == pid)
+            return svc;
+    }
+    return NULL;
+}

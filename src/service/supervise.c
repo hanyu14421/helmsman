@@ -227,7 +227,7 @@ bool hs_supervisor_settled(const struct hs_supervisor *sup)
          * the manager exit with its own process still running. */
         if (svc->waiting_deps || svc->restart_timer != NULL ||
             svc->stop_pid > 0 || svc->pre_pid > 0 ||
-            svc->stop_post_pid > 0)
+            svc->stop_post_pid > 0 || svc->start_post_pid > 0)
             return false;
         if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STOPPING)
             return false;
@@ -261,7 +261,8 @@ bool hs_supervisor_idle(const struct hs_supervisor *sup)
         const struct hs_service *svc = sup->services[i];
 
         if (svc->pid >= 0 || svc->stop_pid > 0 || svc->pre_pid > 0 ||
-            svc->stop_post_pid > 0 || svc->restart_timer != NULL ||
+            svc->stop_post_pid > 0 || svc->start_post_pid > 0 ||
+            svc->restart_timer != NULL ||
             svc->rt.state != HS_SVC_STOPPED)
             return false;
     }
@@ -328,33 +329,6 @@ void hs_supervisor_report_state(const struct hs_service *svc)
     hs_service_announce(svc, failed);
 }
 
-/*
- * ExecStop= has exited: now the service itself is asked to stop. Nothing here
- * decides state -- if the main process went away while the stop command was
- * running, the reap path has already finished the stop, and this only has to
- * notice that there is nobody left to signal.
- */
-static void on_stop_command_done(struct hs_service *svc, int status)
-{
-    hs_log(HS_LOG_DEBUG, "service %s: ExecStop exited (%d)", svc->name, status);
-    if (svc->rt.state != HS_SVC_STOPPING) {
-        /* The stop already finished while the command ran; a restart that was
-         * waiting for it can go now. */
-        if (svc->rt.state == HS_SVC_STOPPED && svc->start_pending &&
-            !svc->sup->shutting_down) {
-            svc->start_pending = false;
-            (void)hs_supervisor_start_with_deps(svc->sup, svc);
-        }
-        return;
-    }
-    if (svc->pid <= 0)
-        return;
-    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
-        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
-                     svc->name);
-    hs_service_deadline_stop(svc);
-}
-
 static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
 {
     struct hs_supervisor *sup = user;
@@ -376,48 +350,10 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             return;
         svc = service_by_pid(sup, pid);
         if (!svc) {
-            svc = service_by_stop_pid(sup, pid);
-            if (svc) {
-                svc->stop_pid = -1;
-                on_stop_command_done(svc, status);
-                /* The service may have finished while the command was still
-                 * running, in which case its own reap already asked whether to
-                 * quit and got "not yet". Ask again now that it is clear. */
-                hs_supervisor_maybe_quit(sup);
+            /* An ExecStop=, ExecStartPre=, ExecStopPost= or ExecStartPost=
+             * child: each has its own owner and its own answer. */
+            if (hs_reap_aux(sup, pid, status))
                 continue;
-            }
-            svc = service_by_pre_pid(sup, pid);
-            if (svc) {
-                /* An ExecStartPre= child left. It is not the service: its
-                 * exit decides whether the service ever runs, and nothing
-                 * about the service's own generation changes here. */
-                svc->pre_pid = -1;
-                if (svc->pre_abandoned) {
-                    /* A stop gave up on this start; the unit is already
-                     * stopped and this exit decides nothing. */
-                    svc->pre_abandoned = false;
-                    hs_supervisor_maybe_quit(sup);
-                    continue;
-                }
-                if (svc->start_timeout_reap) {
-                    /* The start deadline already gave up and this exit is
-                     * the kill it ordered. */
-                    svc->start_timeout_reap = false;
-                    hs_service_after_stop(svc);
-                    continue;
-                }
-                hs_exec_pre_exit(svc, status);
-                hs_supervisor_maybe_quit(sup);
-                continue;
-            }
-            svc = service_by_stop_post_pid(sup, pid);
-            if (svc) {
-                /* A cleanup command left. The unit is already stopped; this
-                 * only decides whether the next one runs and whether the
-                 * manager may now consider itself idle. */
-                hs_stop_post_exit(svc, status);
-                continue;
-            }
             /* Not ours (or already reaped): report, do not guess. */
             hs_log(HS_LOG_WARN, "reaped unknown child %ld (status %d)",
                    (long)pid, status);
@@ -454,6 +390,16 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             svc->rt.last = st;
             hs_service_after_stop(svc);
             continue;
+        }
+        if (svc->cfg.type == HS_SVC_TYPE_ONESHOT && WIFEXITED(status) &&
+            WEXITSTATUS(status) == 0 && svc->cfg.exec_start_post.len > 0) {
+            /* The unit is not started until its start-up commands are: keep
+             * the exit it just produced and replay it when they are done. */
+            svc->start_post_status = st;
+            if (hs_start_post_begin(svc)) {
+                hs_supervisor_maybe_quit(sup);
+                continue;
+            }
         }
         ev = stop_event(svc, status);
         if (hs_state_apply(&svc->rt, ev, &st) != 0)
@@ -524,6 +470,9 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
          * start clock on a running service -- and its stop, arriving later,
          * would have to displace it. */
         hs_service_deadline_clear(svc);
+        /* A simple service is up the moment it is forked, so this is where
+         * its start-up commands go. Their failure stops it (start-post.c). */
+        (void)hs_start_post_begin(svc);
     }
     /* oneshot stays STARTING until it exits by itself -- and that is the only
      * state a start deadline can catch. */
@@ -560,6 +509,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
      * generation's stop, and it has not run its tail yet. */
     svc->pre_done = 0;
     svc->stop_post_ran = false;
+    svc->start_post_ran = false;
 
     rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
     if (rc != 0) {
@@ -639,6 +589,16 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     svc->waiting_deps = false;
     hs_supervisor_disarm_restart(svc);
     svc->stop_requested = true;
+    if (svc->start_post_pid > 0) {
+        /* A start-up command is still running and the unit is coming down:
+         * end it, and let its exit decide nothing. */
+        svc->start_post_abandoned = true;
+        svc->start_post_done = svc->cfg.exec_start_post.len;
+        if (kill(svc->start_post_pid, SIGKILL) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno,
+                         "service %s: cannot end its ExecStartPost",
+                         svc->name);
+    }
     /* An explicit stop clears the restart history: the next failure starts
      * counting from zero, or a service stopped by hand would never restart. */
     svc->rt.restarts = 0;

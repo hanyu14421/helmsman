@@ -29,6 +29,8 @@ core_sources = files(
   'service/state.c',
   'service/stop-all.c',
   'service/stop-post.c',
+  'service/start-post.c',
+  'service/reap-aux.c',
   'service/deadlines.c',
   'service/exec-pre.c',
   'service/lookup.c',

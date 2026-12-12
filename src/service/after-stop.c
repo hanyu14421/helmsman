@@ -44,6 +44,14 @@ void hs_service_after_stop(struct hs_service *svc)
     struct hs_supervisor *sup = svc->sup;
     enum hs_restart_action action;
 
+    /* The service was brought down by its own ExecStartPost=, not by a
+     * request and not by its own exit: say so, and let the restart policy
+     * treat it as the failure it is. */
+    if (svc->start_post_broke && svc->rt.state == HS_SVC_STOPPED) {
+        svc->rt.reason = HS_STOP_EXECFAILED;
+        svc->stop_requested = false;
+        svc->start_post_broke = false;
+    }
     hs_supervisor_report_state(svc);
     /* The tail of the stop starts here, before anything decides what happens
      * next: a cleanup command belongs to the generation that ended, not to the

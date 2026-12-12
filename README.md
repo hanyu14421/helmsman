@@ -138,6 +138,7 @@ Environment=PATH=/usr/sbin:/bin
 Restart=on-failure
 ExecStartPre=/bin/sh -c 'sshd -t || exit 1'
 ExecStartPre=/usr/bin/install -d -m 0755 /run/sshd
+ExecStartPost=/bin/sh -c 'echo started >> /run/sshd.state'
 ExecStop=/usr/sbin/sshd -T -t
 ExecStopPost=/bin/rm -f /run/sshd.pid
 RestartSec=1s
@@ -159,6 +160,16 @@ start budget, not the boot, and the budget ends the moment a `Type=simple`
 service is up, so the stop timeout that comes later gets its own clock.
 A unit with no process of its own (`Type=internal`, a `.socket`, a
 `.timer`) cannot run them: the loader warns instead of ignoring the lines.
+
+`ExecStartPost=` runs once the main process is up: after the fork for
+`Type=simple`, after `READY=1` for `Type=notify`, and after a successful
+`ExecStart=` for `Type=oneshot`. One command per line, in order, same
+environment and `WorkingDirectory=`. A `Type=oneshot` unit is not reported
+started until the list is spent -- the commands are part of the start. A
+failing command fails the start: the oneshot unit goes to `failed` without ever
+running, and a `simple`/`notify` service that is already up is stopped, with
+its reason recorded as `exec-failed` rather than as a stop somebody asked for.
+A unit with no process of its own cannot run them either, and is warned about.
 
 `ExecStopPost=` runs after the unit has stopped, however it stopped: a clean
 exit, a crash, a requested stop, or a start that failed before the main

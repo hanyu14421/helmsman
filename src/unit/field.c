@@ -61,6 +61,10 @@ const struct hs_field hs_service_fields[] = {
       "One command per line; run in order before ExecStart=. The first one to "
       "exit non-zero aborts the start: the main process is never spawned and "
       "the unit goes to failed."),
+    F("Service", "ExecStartPost", HS_FIELD_STRVEC, exec_start_post, NULL,
+      "One command per line; run in order once the main process is up. A "
+      "failure fails the start: for oneshot the unit never reaches started, "
+      "for a running service it is stopped."),
     F("Service", "ExecStop", HS_FIELD_STRING, exec_stop, NULL,
       "Command run when the service is asked to stop, before any signal is "
       "sent. Same quoting rules as ExecStart=."),

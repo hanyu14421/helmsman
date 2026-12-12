@@ -1,0 +1,100 @@
+/*
+ * The children that are not the service: an ExecStop=, an ExecStartPre=, an
+ * ExecStopPost= or an ExecStartPost= command. Each of them has its own pid
+ * owner and its own idea of what its exit means, and none of them is the
+ * generation the service is counted by.
+ *
+ * This lives beside supervise.c rather than in it because the reap loop is the
+ * busiest function in the manager and the dispatch is a table of small
+ * decisions, not part of the state machine.
+ */
+#include "helmsman/compat.h"
+#include "helmsman/clock.h"
+#include "helmsman/log.h"
+#include "helmsman/supervise.h"
+
+#include "supervisor-internal.h"
+
+#include <errno.h>
+#include <signal.h>
+
+/*
+ * ExecStop= has exited: now the service itself is asked to stop. Nothing here
+ * decides state -- if the main process went away while the stop command was
+ * running, the reap path has already finished the stop, and this only has to
+ * notice that there is nobody left to signal.
+ */
+static void on_stop_command_done(struct hs_service *svc, int status)
+{
+    hs_log(HS_LOG_DEBUG, "service %s: ExecStop exited (%d)", svc->name, status);
+    if (svc->rt.state != HS_SVC_STOPPING) {
+        /* The stop already finished while the command ran; a restart that was
+         * waiting for it can go now. */
+        if (svc->rt.state == HS_SVC_STOPPED && svc->start_pending &&
+            !svc->sup->shutting_down) {
+            svc->start_pending = false;
+            (void)hs_supervisor_start_with_deps(svc->sup, svc);
+        }
+        return;
+    }
+    if (svc->pid <= 0)
+        return;
+    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
+                     svc->name);
+    hs_service_deadline_stop(svc);
+}
+
+bool hs_reap_aux(struct hs_supervisor *sup, pid_t pid, int status)
+{
+    struct hs_service *svc = service_by_stop_pid(sup, pid);
+
+    if (svc) {
+        svc->stop_pid = -1;
+        on_stop_command_done(svc, status);
+        /* The service may have finished while the command was still
+         * running, in which case its own reap already asked whether to quit
+         * and got "not yet". Ask again now that it is clear. */
+        hs_supervisor_maybe_quit(sup);
+        return true;
+    }
+    svc = service_by_pre_pid(sup, pid);
+    if (svc) {
+        /* An ExecStartPre= child left. It is not the service: its exit
+         * decides whether the service ever runs, and nothing about the
+         * service's own generation changes here. */
+        svc->pre_pid = -1;
+        if (svc->pre_abandoned) {
+            /* A stop gave up on this start; the unit is already stopped and
+             * this exit decides nothing. */
+            svc->pre_abandoned = false;
+            hs_supervisor_maybe_quit(sup);
+            return true;
+        }
+        if (svc->start_timeout_reap) {
+            /* The start deadline already gave up and this exit is the kill
+             * it ordered. */
+            svc->start_timeout_reap = false;
+            hs_service_after_stop(svc);
+            return true;
+        }
+        hs_exec_pre_exit(svc, status);
+        hs_supervisor_maybe_quit(sup);
+        return true;
+    }
+    svc = service_by_stop_post_pid(sup, pid);
+    if (svc) {
+        /* A cleanup command left. The unit is already stopped; this only
+         * decides whether the next one runs and whether the manager may now
+         * consider itself idle. */
+        hs_stop_post_exit(svc, status);
+        return true;
+    }
+    svc = service_by_start_post_pid(sup, pid);
+    if (svc) {
+        /* A start-up command left: this one does decide something. */
+        hs_start_post_exit(svc, status);
+        return true;
+    }
+    return false;
+}

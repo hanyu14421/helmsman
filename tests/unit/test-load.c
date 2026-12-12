@@ -72,6 +72,7 @@ static void test_full_service(void)
                    "Environment=PATH=/bin\n"
                    "ExecStartPre=/bin/mkdir -p /run/sshd\n"
                    "ExecStartPre=/bin/sh -c 'chmod 0755 /run/sshd'\n"
+                   "ExecStartPost=/bin/sh -c 'echo %i started'\n"
                    "Restart=on-failure\n"
                    "RestartSec=250ms\n"
                    "RestartLimit=3\n"
@@ -99,6 +100,8 @@ static void test_full_service(void)
     HS_EQ_U64(cfg.exec_start_pre.len, 2);
     HS_EQ_STR(cfg.exec_start_pre.items[0], "/bin/mkdir -p /run/sshd");
     HS_EQ_STR(cfg.exec_start_pre.items[1], "/bin/sh -c 'chmod 0755 /run/sshd'");
+    HS_EQ_U64(cfg.exec_start_post.len, 1);
+    HS_EQ_STR(cfg.exec_start_post.items[0], "/bin/sh -c 'echo %i started'");
     HS_EQ_U64(cfg.exec_stop_post.len, 1);
     HS_EQ_STR(cfg.exec_stop_post.items[0], "/bin/rm -f /run/sshd.pid");
     hs_service_config_free(&cfg);
@@ -282,6 +285,22 @@ static void test_exec_start_pre_never_runs(void)
     HS_EQ_STR(diags.items[0].message,
               "this unit runs no process of its own: "
               "ExecStartPre will never run");
+    hs_service_config_free(&cfg);
+}
+
+static void test_exec_start_post_never_runs(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=internal\nExecStartPost=/bin/a\n"),
+              0);
+    HS_EQ_U64(diags.warnings, 1);
+    HS_EQ_STR(diags.items[0].message,
+              "this unit runs no process of its own: "
+              "ExecStartPost will never run");
     hs_service_config_free(&cfg);
 }
 
@@ -646,6 +665,7 @@ int main(int argc, char **argv)
         { "required-exec", test_required_exec },
         { "exec-start-pre", test_exec_start_pre_accumulates },
         { "exec-start-pre-never-runs", test_exec_start_pre_never_runs },
+        { "exec-start-post-never-runs", test_exec_start_post_never_runs },
         { "environment", test_environment_needs_equals },
         { "environment-names", test_environment_names_are_checked },
         { "empty-value", test_empty_value_resets },

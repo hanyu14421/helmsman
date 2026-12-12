@@ -65,6 +65,16 @@ struct hs_service {
     pid_t stop_post_pid;
     size_t stop_post_done;
     bool stop_post_ran;
+    /* ExecStartPost=: the head of a start, one child at a time. For oneshot
+     * the unit waits here before it is reported started, so the exit it is
+     * holding is kept until the list is spent. For simple and notify the
+     * service is already up; a failure asks it to stop. */
+    pid_t start_post_pid;
+    size_t start_post_done;
+    bool start_post_ran;
+    bool start_post_abandoned; /* a stop arrived while it was running */
+    bool start_post_broke;     /* it failed on an already-running service */
+    struct hs_svc_status start_post_status;
     /* A stop arrived while ExecStartPre= was still running: the child was
      * killed and its exit must not move the start on. */
     bool pre_abandoned;

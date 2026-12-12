@@ -67,6 +67,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->depends_ms);
     hs_strvec_clear(&cfg->environment);
     hs_strvec_clear(&cfg->exec_start_pre);
+    hs_strvec_clear(&cfg->exec_start_post);
     hs_strvec_clear(&cfg->exec_stop_post);
     hs_strvec_clear(&cfg->wanted_by);
     hs_strvec_clear(&cfg->listen_stream);
