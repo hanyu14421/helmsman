@@ -68,6 +68,27 @@ ExecStartPost=/bin/false
 TimeoutStopSec=5s
 UNIT
 
+# A oneshot whose start-up command outlives the start budget: the budget has
+# to end that command too, not just the ones it knew about first.
+cat >"$units/slowpost.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=no
+ExecStart=/bin/sh -c 'echo ran >>$wrk/slow'
+ExecStartPost=/bin/sh -c 'echo \$\$ >>$wrk/slowpid; exec sleep 30'
+TimeoutStartSec=1s
+UNIT
+
+# A start-up command that cannot exist at all: a failed start, not a finished
+# list.
+cat >"$units/noprog.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=no
+ExecStart=/bin/true
+ExecStartPost=/nonexistent/start-post-helper
+UNIT
+
 ctl_sock=$wrk/control
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$ctl_sock" \
     >"$wrk/mgr.log" 2>&1 &
@@ -146,5 +167,45 @@ while :; do
     [ "$i" -gt 100 ] && fail "a failing start-up command did not take the service down: $(cat "$wrk/list")"
     sleep 0.05
 done
+
+# The budget ends a start-up command that never returns.
+before=$(date +%s)
+start slowpost.service
+i=0
+while :; do
+    [ "$(state_of slowpost.service)" = failed ] && break
+    i=$((i + 1))
+    [ "$i" -gt 200 ] && fail "the start budget did not end the start-up command: $(cat "$wrk/list")"
+    sleep 0.05
+done
+after=$(date +%s)
+[ $((after - before)) -lt 20 ] ||
+    fail "the start took $((after - before))s: the command outlived its budget"
+grep -q "ExecStartPost still running" "$wrk/mgr.log" ||
+    fail "the budget did not end the start-up command"
+# And the command is really gone, not merely ignored: its pid must be dead.
+spid=$(head -n 1 "$wrk/slowpid" 2>/dev/null)
+[ -n "$spid" ] || fail "the start-up command never reported its pid"
+i=0
+while kill -0 "$spid" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -gt 40 ] && fail "the start-up command outlived the budget: pid $spid"
+    sleep 0.05
+done
+# Its exit is the kill we ordered, not a second event on a stopped unit.
+grep -q "unexpected exit event" "$wrk/mgr.log" &&
+    fail "the reaped command was applied to the state machine again"
+
+# A command that cannot even be created is a failed start, not a finished one.
+start noprog.service
+i=0
+while :; do
+    [ "$(state_of noprog.service)" = failed ] && break
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "an uncreatable start-up command kept the unit up: $(cat "$wrk/list")"
+    sleep 0.05
+done
+grep -q "cannot run ExecStartPost" "$wrk/mgr.log" ||
+    fail "the uncreatable command was not reported"
 
 echo "start-post: ok"

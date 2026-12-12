@@ -503,8 +503,11 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **oneshot 的启动命令失败**：`START_FAILED` 带真实退出码，单元进 `failed`，`ExecStart=` 的退出码不再被当作成功回放。
 - **simple / notify 的启动命令失败**：进程已经在跑，没法"反启动"，所以请求它停止（`hs_supervisor_stop()`），但**原因改写**成 `exec-failed`（`start_post_broke`，在 `after_stop()` 开头、`report_state()` 之前），并清掉 `stop_requested`——这次停止不是外面要求的，`Restart=on-failure` 应该看得到它是一个失败。若不改写，`status` 会显示 `term-request`，把"启动命令失败"读成"有人让它停"。
 - **停止撞上还在跑的命令**：`hs_supervisor_stop()` 见到 `start_post_pid > 0` 就 `SIGKILL` 并置 `start_post_abandoned`，把列表标记为跑完；那个退出只清字段，不推进状态、不再拉起下一条。
+- **启动预算覆盖它，包括 oneshot 自己的进程退出之后**：`on_reap()` 在评估退出事件前会清掉启动预算（服务自己的进程没了），但 oneshot 的启动其实还没结束——命令才是现在要等的东西。所以在 gates 分支里把**同一个预算剩下的部分**装回去（`hs_service_deadline_start_left()`，按 `started_ms` 已花掉的时间扣），不是新开一个：否则准备阶段的耗时会被悄悄续上。到点时 `on_start_deadline()` 的第三条分支认出 `start_post_pid`，先记一条 warn、`SIGKILL`、置 `start_post_abandoned` 并把列表标记跑完；那条退出只清标记，然后（`start_post_timeout`）跑 `after_stop()`——与主进程被杀后由 reap 收尾同一个顺序，重启不会和一条没人回收的命令重叠。
+- **"建不出来"不等于"做完了"**：`hs_start_post_begin()` 返回三值——`1` 有命令在跑、`0` 没有命令或列表跑完、`<0` 一条也建不出来（fork/exec 失败）。调用方必须把负值交给 `hs_start_post_fail()`：oneshot 直接 `START_FAILED`（不把已经拿到的成功退出码回放成成功），simple/notify 走停止并记 `exec-failed`。列表中途某条建不出来同样按失败处理，不再被折叠成"列表自然结束"。
 - **四条命令各有一个 pid 所有者**：`service_by_start_post_pid()` 是 `lookup.c` 里的第四个；`hs_supervisor_idle()` / `settled()` 也算上 `start_post_pid`。
 - **不跑进程的单元**（`Type=internal`、`.socket`、`.timer`）加载期警告：没有执行者。
+- **`hs_service_is_quiescent()` 数所有子进程**：`stopped` 只是状态机有了答案，不代表这个单元不拥有任何东西。`pre_pid`、`start_post_pid`、`stop_post_pid`、`stop_pid` 任一 >0 时，reload/unload 必须返回 `EBUSY`——否则换掉的配置会交给一个按旧列表启动的子进程去回收。
 - **`on_reap()` 的分派搬到了 `reap-aux.c`**：`ExecStop=`、`ExecStartPre=`、`ExecStopPost=`、`ExecStartPost=` 四个非本体子进程各有各的答案，`supervise.c` 只留一句 `hs_reap_aux()`——顺带让那个文件从 693 行退回 653。
 
 ### 10.0.1 `ExecStartPre=`（在服务存在之前）

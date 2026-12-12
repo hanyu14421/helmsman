@@ -13,6 +13,8 @@
 #include "helmsman/supervise.h"
 #include "helmsman/unit.h"
 
+#include "supervisor-internal.h"
+
 #include "framework/hs_test.h"
 
 #include <errno.h>
@@ -178,6 +180,40 @@ static void test_missing_requirement_revives(void)
     fixture_close(&f);
 }
 
+/* "Stopped" says the state machine has an answer; it does not say the unit
+ * owns nothing. Reloading a config under a child that is still running would
+ * have that child reaped against a list it was not started from. */
+static void test_quiescent_counts_aux_children(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    if (!fixture_open(&f)) {
+        HS_CHECK(!"fixture");
+        return;
+    }
+    svc = hs_service_create(f.sup, "quiet");
+    HS_CHECK(svc != NULL);
+    if (svc) {
+        svc->cfg.type = HS_SVC_TYPE_INTERNAL;
+        HS_CHECK(hs_service_is_quiescent(svc));
+        svc->stop_pid = 1111;
+        HS_CHECK(!hs_service_is_quiescent(svc));
+        svc->stop_pid = -1;
+        svc->pre_pid = 2222;
+        HS_CHECK(!hs_service_is_quiescent(svc));
+        svc->pre_pid = -1;
+        svc->start_post_pid = 3333;
+        HS_CHECK(!hs_service_is_quiescent(svc));
+        svc->start_post_pid = -1;
+        svc->stop_post_pid = 4444;
+        HS_CHECK(!hs_service_is_quiescent(svc));
+        svc->stop_post_pid = -1;
+        HS_CHECK(hs_service_is_quiescent(svc));
+    }
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -185,6 +221,8 @@ int main(int argc, char **argv)
         { "parse-refusal", test_parse_refusal },
         { "unload-refusals", test_unload_refusals },
         { "missing-requirement-revives", test_missing_requirement_revives },
+        { "quiescent-counts-aux-children",
+          test_quiescent_counts_aux_children },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

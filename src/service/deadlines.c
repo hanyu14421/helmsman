@@ -75,6 +75,14 @@ void hs_service_deadline_start(struct hs_service *svc)
     arm(svc, svc->cfg.start_timeout_ms, on_start_deadline);
 }
 
+/* The oneshot's own process has finished and its start-up commands are now
+ * what the start is waiting for: they run inside the same budget, not on a new
+ * one. `left_ms` is what remains of it (at least a tick). */
+void hs_service_deadline_start_left(struct hs_service *svc, uint64_t left_ms)
+{
+    arm(svc, left_ms ? left_ms : 1, on_start_deadline);
+}
+
 /* The start budget ran out. The record goes down before the kill: the state
  * machine has to have an answer for the exit that is about to arrive, and
  * "timed out" is the honest one. SIGKILL rather than SIGTERM because the
@@ -106,6 +114,24 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
         if (kill(svc->pre_pid, SIGKILL) != 0 && errno != ESRCH)
             hs_log_errno(HS_LOG_WARN, errno,
                          "service %s: SIGKILL of ExecStartPre failed",
+                         svc->name);
+    } else if (svc->start_post_pid > 0) {
+        /* A oneshot whose own process already finished: the only thing still
+         * holding the start is an ExecStartPost= command. Without this branch
+         * nothing is killed and the command outlives the timeout -- and its
+         * exit would then try to apply EXIT to an already-stopped unit.
+         * The list is marked spent and the tail waits for the reap to report
+         * the real reason, exactly like ExecStartPre=. */
+        hs_log(HS_LOG_WARN,
+               "service %s: ExecStartPost still running after %llu ms, "
+               "killing it",
+               svc->name, (unsigned long long)svc->cfg.start_timeout_ms);
+        svc->start_post_abandoned = true;
+        svc->start_post_timeout = true;
+        svc->start_post_done = svc->cfg.exec_start_post.len;
+        if (kill(svc->start_post_pid, SIGKILL) != 0 && errno != ESRCH)
+            hs_log_errno(HS_LOG_WARN, errno,
+                         "service %s: SIGKILL of ExecStartPost failed",
                          svc->name);
     }
 }

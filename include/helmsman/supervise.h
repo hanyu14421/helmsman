@@ -74,6 +74,7 @@ struct hs_service {
     bool start_post_ran;
     bool start_post_abandoned; /* a stop arrived while it was running */
     bool start_post_broke;     /* it failed on an already-running service */
+    bool start_post_timeout;   /* the start budget killed it; finish after */
     struct hs_svc_status start_post_status;
     /* A stop arrived while ExecStartPre= was still running: the child was
      * killed and its exit must not move the start on. */

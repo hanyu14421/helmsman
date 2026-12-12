@@ -27,6 +27,7 @@ void hs_service_deadline_start(struct hs_service *svc);
 void hs_service_deadline_stop(struct hs_service *svc);
 void hs_service_deadline_kill_wait(struct hs_service *svc);
 void hs_service_deadline_clear(struct hs_service *svc);
+void hs_service_deadline_start_left(struct hs_service *svc, uint64_t left_ms);
 
 /* The second half of a start, in supervise.c: everything from the readiness
  * channel to the fork. hs_supervisor_start() runs ExecStartPre= first and
@@ -43,11 +44,14 @@ struct hs_service *service_by_start_post_pid(struct hs_supervisor *sup,
                                              pid_t pid);
 
 /* ExecStartPost=, in start-post.c: the head of a start, once per generation.
- * hs_start_post_begin() returns true when a command is running and the caller
- * must not treat the start as finished yet (oneshot). */
-bool hs_start_post_begin(struct hs_service *svc);
+ * hs_start_post_begin() returns 1 while a command runs (the start is not
+ * finished), 0 when there is nothing to do, and <0 when none could be
+ * created -- a failed start, which callers must pass to hs_start_post_fail()
+ * rather than run into the success path. */
+int hs_start_post_begin(struct hs_service *svc);
 int hs_start_post_step(struct hs_service *svc);
 void hs_start_post_exit(struct hs_service *svc, int status);
+void hs_start_post_fail(struct hs_service *svc, const struct hs_svc_status *st);
 
 /* The non-service children a reap can see, in reap-aux.c: an ExecStop=, an
  * ExecStartPre=, an ExecStopPost= or an ExecStartPost= command left. Returns

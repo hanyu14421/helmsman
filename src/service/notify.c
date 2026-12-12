@@ -62,7 +62,8 @@ static void report_ready(struct hs_service *svc)
     (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
     hs_log(HS_LOG_NOTICE, "service %s: ready", svc->name);
     /* Ready is the moment the start-up commands have something to talk to. */
-    (void)hs_start_post_begin(svc);
+    if (hs_start_post_begin(svc) < 0)
+        hs_start_post_fail(svc, NULL);
     hs_supervisor_report_state(svc);
     hs_deps_notify(svc->sup);
     hs_supervisor_maybe_quit(svc->sup);

@@ -146,6 +146,12 @@ static void test_idle_counts_preparation(void)
     HS_CHECK(!hs_supervisor_settled(f.sup));
     svc->stop_post_pid = -1;
 
+    /* The head of a start: a stopped oneshot may still owe a command. */
+    svc->start_post_pid = 4444;
+    HS_CHECK(!hs_supervisor_idle(f.sup));
+    HS_CHECK(!hs_supervisor_settled(f.sup));
+    svc->start_post_pid = -1;
+
     fixture_close(&f);
 }
 

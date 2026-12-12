@@ -196,11 +196,20 @@ static bool referenced_by_other(const struct hs_supervisor *sup,
     return false;
 }
 
+/*
+ * "Nothing of this generation is still running" -- and every child counts, not
+ * just the service's own process. A stopped unit can still own an ExecStartPre=,
+ * an ExecStartPost=, an ExecStop= or an ExecStopPost= child, and swapping its
+ * config underneath one of them would have that child reaped against a list it
+ * was not started from.
+ */
 bool hs_service_is_quiescent(const struct hs_service *svc)
 {
     return svc->rt.state == HS_SVC_STOPPED && svc->pid <= 0 &&
-           svc->stop_pid <= 0 && !svc->start_pending && !svc->waiting_deps && !svc->restart_timer &&
-           !svc->deadline;
+           svc->stop_pid <= 0 && svc->pre_pid <= 0 &&
+           svc->start_post_pid <= 0 && svc->stop_post_pid <= 0 &&
+           !svc->start_pending && !svc->waiting_deps &&
+           !svc->restart_timer && !svc->deadline;
 }
 
 int hs_supervisor_unload(struct hs_supervisor *sup, const char *name,

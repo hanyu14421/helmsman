@@ -45,24 +45,41 @@ int hs_start_post_step(struct hs_service *svc)
     return 0;
 }
 
-/* True when a command is running and the caller must not consider the start
- * finished yet. False covers "nothing to do" and "could not start one"; both
- * leave the caller where it was, and the error is already in the log. */
-bool hs_start_post_begin(struct hs_service *svc)
+/* 0: nothing to do (or the list is spent). 1: a command is running, the start
+ * is not finished. <0: one could not be started at all -- which is a failed
+ * start, not a finished one, and callers must not fold it into success. */
+int hs_start_post_begin(struct hs_service *svc)
 {
     int rc;
 
     if (svc->start_post_ran || svc->cfg.exec_start_post.len == 0)
-        return false;
+        return 0;
     svc->start_post_ran = true;
     svc->start_post_done = 0;
     rc = hs_start_post_step(svc);
     if (rc < 0) {
         hs_log_errno(HS_LOG_WARN, -rc, "service %s: cannot run ExecStartPost",
                      svc->name);
-        return false;
+        return rc;
     }
-    return rc > 0;
+    return rc;
+}
+
+/* A start-up command could not be created, or failed. There is no status to
+ * report when it was never created: the log has the errno, and the state says
+ * exec-failed, which is the truth for a start that never got its work done. */
+void hs_start_post_fail(struct hs_service *svc, const struct hs_svc_status *st)
+{
+    if (svc->cfg.type == HS_SVC_TYPE_ONESHOT) {
+        (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, st);
+        hs_service_after_stop(svc);
+        return;
+    }
+    /* Already up. It cannot be un-started, so it comes down, and the reason
+     * will say the start-up command, not the stop, is why. */
+    svc->start_post_broke = true;
+    (void)hs_supervisor_stop(svc->sup, svc);
+    hs_supervisor_maybe_quit(svc->sup);
 }
 
 /* A command exited. Unlike a stop's tail, this decides something: the start
@@ -73,8 +90,17 @@ void hs_start_post_exit(struct hs_service *svc, int status)
 
     svc->start_post_pid = -1;
     if (svc->start_post_abandoned) {
-        /* A stop gave up on this start; its exit decides nothing. */
+        /* A stop, or the start budget, gave up on this start; its exit
+         * decides nothing. If the budget was the one that gave up, the state
+         * already says timed out and the tail was never run: it runs now,
+         * with the command really gone -- the same order the main process
+         * gets, so a restart cannot overlap a command nobody reaped. */
         svc->start_post_abandoned = false;
+        if (svc->start_post_timeout) {
+            svc->start_post_timeout = false;
+            hs_service_after_stop(svc);
+            return;
+        }
         hs_supervisor_maybe_quit(svc->sup);
         return;
     }
@@ -85,23 +111,17 @@ void hs_start_post_exit(struct hs_service *svc, int status)
 
         hs_log(HS_LOG_ERR, "service %s: ExecStartPost failed (%s%d)",
                svc->name, sig ? "signal " : "status ", sig ? sig : code);
-        if (svc->cfg.type == HS_SVC_TYPE_ONESHOT) {
-            (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, &st);
-            hs_service_after_stop(svc);
-            return;
-        }
-        /* Already up. It cannot be un-started, so it comes down, and the
-         * reason will say the start-up command, not the stop, is why. */
-        svc->start_post_broke = true;
-        (void)hs_supervisor_stop(svc->sup, svc);
-        hs_supervisor_maybe_quit(svc->sup);
+        hs_start_post_fail(svc, &st);
         return;
     }
     rc = hs_start_post_step(svc);
     if (rc < 0) {
         hs_log_errno(HS_LOG_WARN, -rc, "service %s: cannot run ExecStartPost",
                      svc->name);
-        rc = 0;
+        /* The next command never existed: that is a start that did not
+         * finish, not a list that ran out. */
+        hs_start_post_fail(svc, NULL);
+        return;
     }
     if (rc > 0)
         return;

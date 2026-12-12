@@ -395,9 +395,30 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             WEXITSTATUS(status) == 0 && svc->cfg.exec_start_post.len > 0) {
             /* The unit is not started until its start-up commands are: keep
              * the exit it just produced and replay it when they are done. */
+            int sp;
+
+            /* The reap cleared the start budget because the service's own
+             * process is gone. The start is not over -- the commands are
+             * what it waits for now -- so put back what is left of the same
+             * budget rather than a fresh one. */
+            if (svc->cfg.start_timeout_ms > 0) {
+                uint64_t spent = hs_clock_monotonic_msec() - svc->started_ms;
+
+                hs_service_deadline_start_left(
+                    svc, spent >= svc->cfg.start_timeout_ms
+                             ? 1
+                             : svc->cfg.start_timeout_ms - spent);
+            }
             svc->start_post_status = st;
-            if (hs_start_post_begin(svc)) {
+            sp = hs_start_post_begin(svc);
+            if (sp > 0) {
                 hs_supervisor_maybe_quit(sup);
+                continue;
+            }
+            if (sp < 0) {
+                /* One could not be created: the start failed, and the exit
+                 * this branch was holding must not be replayed as success. */
+                hs_start_post_fail(svc, NULL);
                 continue;
             }
         }
@@ -472,7 +493,8 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
         hs_service_deadline_clear(svc);
         /* A simple service is up the moment it is forked, so this is where
          * its start-up commands go. Their failure stops it (start-post.c). */
-        (void)hs_start_post_begin(svc);
+        if (hs_start_post_begin(svc) < 0)
+            hs_start_post_fail(svc, NULL);
     }
     /* oneshot stays STARTING until it exits by itself -- and that is the only
      * state a start deadline can catch. */

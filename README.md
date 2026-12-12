@@ -169,7 +169,11 @@ started until the list is spent -- the commands are part of the start. A
 failing command fails the start: the oneshot unit goes to `failed` without ever
 running, and a `simple`/`notify` service that is already up is stopped, with
 its reason recorded as `exec-failed` rather than as a stop somebody asked for.
-A unit with no process of its own cannot run them either, and is warned about.
+`TimeoutStartSec=` covers them too: a start-up command that never returns is
+killed when the budget that covered the start runs out, and the unit goes to
+`failed` as timed out -- for a oneshot, that budget continues through its own
+process's exit rather than starting over. A unit with no process of its own
+cannot run them either, and is warned about.
 
 `ExecStopPost=` runs after the unit has stopped, however it stopped: a clean
 exit, a crash, a requested stop, or a start that failed before the main
