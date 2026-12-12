@@ -585,6 +585,22 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 **实例不重启、不带依赖门控**（当前实现）：连接断了就是断了，重启一个没有客户端的实例只是在空转；依赖（`Requires=`/`After=`）是"这一个单元要启动"的语义，而实例的启动理由是"有一个连接已经到了"，两者冲突时后者更硬。这两条都可以再讨论，但代码里必须只有一种行为。
 
+### 10.0.5 `RemainAfterExit=`：没有进程的 active
+
+一个 `Type=oneshot` 跑完就结束，除非它做的事需要被"记住"：挂一个文件系统、写一个标记、改一次内核参数。`RemainAfterExit=yes` 把这种单元在成功退出后放进 `started`，`pid` 为 `-1`——**active 不等于有进程**，这是本实现里唯一一个这样的状态。
+
+四条由它直接引出的规则：
+
+- **只有成功才留**。`hs_oneshot_done()` 是唯一的判定点：`exit 0` 且未被信号杀死才 `HS_EV_STARTED`，其余照旧走 `HS_EV_EXIT`（stopped / failed）。"它留着了"永远不能把一个失败变成成功。
+- **stop 仍然要跑 `ExecStop=`**。`hs_supervisor_stop()` 在 `pid <= 0` 的分支里，只有"进入本次 stop 前是 `STARTED`"（`was_started`）才 spawn 关闭命令；一个从没起来过的单元没有东西可撤。命令退出后由 `reap-aux.c` 的 `on_stop_command_done()` 落 `HS_EV_STOPPED` 并 `after_stop()`——这是那条分支里 `pid <= 0` 唯一还能发生的情形。
+- **强制关机不用特殊处理**：`stop_all_force()` 本来就有"`pid <= 0 && stop_pid <= 0 && STOPPING` → `STOPPED`"的补齐，语义正好。
+- **`idle` 数的是状态，不是进程**：`hs_supervisor_idle()` 里 `state != STOPPED` 就返回 false，所以一个留着的单元会挡住 `quit_when_idle`（它确实还在"工作"）；而 `settled`（`--once`）只看 `STARTING/STOPPING` 与所有子进程，留着的单元不挡——"启动都完成了"是它的本意。
+
+- **stop 到了之后，`exit 0` 不许把它变成 `started`**。停止请求先落进 `STOPPING`、进程在 0.5 秒后才正常退出，是真实时序：此时 `HS_EV_STARTED` 在 `STOPPING` 上是非法的，而 `hs_oneshot_done()` 若忽略返回值就会广播一个 `started` 然后返回，单元停在 `STOPPING`——没有子进程可等，`stop` 预算之外没有任何东西会推进它。所以它在 apply 失败时返回错误，`on_reap()` 接着按 `stop_event()` 处理这次退出，也就是一次干净的停止。
+- **关闭命令的预算用完之后，停止仍然要闭合**。回收到 `ExecStop=` 的退出通常是收尾的那一步（`on_stop_command_done()` 的 `pid <= 0` 分支），但如果 SIGKILL 之后 reap 迟迟不到，`on_stop_deadline()` 自己落 `HS_EV_STOP_TIMEOUT` 并 `after_stop()`：一个没有主进程的单元没有任何人会被 reap 来推进，等一个永远不会到的退出就是把自己挂死。两条路径互相备份，后到的那个看到状态已不是 `STOPPING` 就安静返回。
+
+**同一个坑的第二次机会**：`RemainAfterExit=` 与 `Type=simple` 一起写是常见的笔误（systemd 允许，语义是"进程退出后单元还 active"，但那几乎总是错）。这里加载期给一条警告而不是错误：单元仍然可用，只是它永远到不了那个状态。
+
 ### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）

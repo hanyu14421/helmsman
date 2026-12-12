@@ -184,4 +184,11 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "[Socket] keys belong in a .socket unit, not a .service",
                     NULL);
     }
+    /* RemainAfterExit= answers "the work is done", and only a one-shot has
+     * work that ends. A simple service that exits is over; a notify service
+     * is active while its process is. Accepting the key there would promise a
+     * state the unit can never hold. */
+    if (cfg->remain_after_exit && cfg->type != HS_SVC_TYPE_ONESHOT)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "RemainAfterExit= only applies to Type=oneshot", NULL);
 }

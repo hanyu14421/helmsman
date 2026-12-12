@@ -37,8 +37,14 @@ static void on_stop_command_done(struct hs_service *svc, int status)
         }
         return;
     }
-    if (svc->pid <= 0)
+    if (svc->pid <= 0) {
+        /* An active unit with nothing running: a oneshot that stayed up with
+         * RemainAfterExit=. The command was its whole stop, and this exit is
+         * the last thing the stop was waiting for. */
+        (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
+        hs_service_after_stop(svc);
         return;
+    }
     if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
         hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
                      svc->name);

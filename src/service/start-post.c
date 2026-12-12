@@ -15,6 +15,7 @@
  * reason is rewritten to exec-failed (start_post_broke), because the unit did
  * not fail by itself and did not fail because somebody asked it to.
  */
+#include "helmsman/clock.h"
 #include "helmsman/compat.h"
 #include "helmsman/log.h"
 #include "helmsman/proc.h"
@@ -82,6 +83,37 @@ void hs_start_post_fail(struct hs_service *svc, const struct hs_svc_status *st)
     hs_supervisor_maybe_quit(svc->sup);
 }
 
+/* The one-shot has finished its work. Succeeding is the only case where
+ * RemainAfterExit= keeps the unit up: a record of completed work with no
+ * process behind it, stopped later on purpose -- and a failed run is still a
+ * failure, so "it stayed up" can never hide one. */
+int hs_oneshot_done(struct hs_service *svc, const struct hs_svc_status *st)
+{
+    if (svc->cfg.remain_after_exit && st->term_signal == 0 &&
+        st->exit_code == 0) {
+        int rc = hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+
+        /* A stop may have arrived while the process was exiting: the unit is
+         * in STOPPING, "started" is not an event it can take, and returning
+         * success here would leave it stopped in name only -- no process, no
+         * stop to wait for, nobody to move it. The caller falls back to the
+         * exit this generation really had. */
+        if (rc != 0)
+            return rc;
+        /* The record is up and it has been up since now: the restart window
+         * measures a run, and a run with no timestamp is measured as zero. */
+        svc->started_ms = hs_clock_monotonic_msec();
+        hs_supervisor_report_state(svc);
+        hs_deps_notify(svc->sup);
+        hs_timer_notify(svc);
+        hs_supervisor_maybe_quit(svc->sup);
+        return 0;
+    }
+    (void)hs_state_apply(&svc->rt, HS_EV_EXIT, st);
+    hs_service_after_stop(svc);
+    return 0;
+}
+
 /* A command exited. Unlike a stop's tail, this decides something: the start
  * either continues or fails. */
 void hs_start_post_exit(struct hs_service *svc, int status)
@@ -127,8 +159,7 @@ void hs_start_post_exit(struct hs_service *svc, int status)
         return;
     if (svc->cfg.type == HS_SVC_TYPE_ONESHOT) {
         /* The list is spent: now the exit it was holding means what it says. */
-        (void)hs_state_apply(&svc->rt, HS_EV_EXIT, &svc->start_post_status);
-        hs_service_after_stop(svc);
+        (void)hs_oneshot_done(svc, &svc->start_post_status);
         return;
     }
     hs_supervisor_maybe_quit(svc->sup);

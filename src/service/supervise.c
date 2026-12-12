@@ -425,6 +425,18 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
                 continue;
             }
         }
+        if (svc->cfg.type == HS_SVC_TYPE_ONESHOT &&
+            svc->cfg.remain_after_exit && WIFEXITED(status) &&
+            WEXITSTATUS(status) == 0) {
+            /* Done, and meant to stay done: the unit is up with no process.
+             * A failure never takes this road -- hs_oneshot_done() checks. */
+            struct hs_svc_status ok = { 0, 0 };
+
+            if (hs_oneshot_done(svc, &ok) == 0)
+                continue;
+            /* A stop got in first: the exit below is what actually happened,
+             * and the stop's own machinery is already waiting for it. */
+        }
         ev = stop_event(svc, status);
         if (hs_state_apply(&svc->rt, ev, &st) != 0)
             hs_log(HS_LOG_ERR, "service %s: %s in state %s", svc->name,
@@ -528,6 +540,8 @@ static void begin_stop(struct hs_service *svc)
 
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 {
+    bool was_started;
+
     if (!sup || !svc)
         return -EINVAL;
     /* An ExecStop= is already the stop. A second request -- a client, then a
@@ -563,6 +577,10 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     if (svc->rt.state == HS_SVC_STOPPED)
         return 0;
 
+    /* A unit can be started without a process: a oneshot that stayed up with
+     * RemainAfterExit=. Its ExecStop= is the only thing that undoes it, so it
+     * still has to run -- there is just no main process to signal after. */
+    was_started = svc->rt.state == HS_SVC_STARTED;
     if (hs_state_apply(&svc->rt, HS_EV_STOP, NULL) != 0)
         return -EPERM;
 
@@ -582,6 +600,18 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
                 hs_log_errno(HS_LOG_WARN, errno,
                              "service %s: cannot end its ExecStartPre",
                              svc->name);
+        }
+        if (was_started && svc->cfg.exec_stop) {
+            pid_t sp = -1;
+
+            if (hs_proc_spawn_stop(&svc->cfg, svc->name, &svc->sup->env,
+                                   &sp) == 0) {
+                svc->stop_pid = sp;
+                hs_service_deadline_stop(svc);
+                return 0;
+            }
+            hs_log_errno(HS_LOG_WARN, errno,
+                         "service %s: ExecStop did not start", svc->name);
         }
         /* Nothing was spawned (internal, or a start that failed early). The
          * stop is still a stop, and it goes through the same tail as a reaped

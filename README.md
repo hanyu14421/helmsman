@@ -175,6 +175,17 @@ killed when the budget that covered the start runs out, and the unit goes to
 process's exit rather than starting over. A unit with no process of its own
 cannot run them either, and is warned about.
 
+`RemainAfterExit=yes` keeps a `Type=oneshot` unit `started` after its process
+has exited 0: the unit is a record that the work is done, not a process.
+Stopping it runs its `ExecStop=` -- the only thing left that can undo what it
+did -- and then it is `stopped`, `exec-stop` skipped only when there is no
+command to run. A failed run still fails: staying up is a way to keep a
+success, never to hide a failure. A stop that arrives while the process is
+still finishing ends it as a stop, not as a start that completed after the
+fact; and an `ExecStop=` that outlives its budget is closed by the manager,
+because there is no process left whose exit could close it. The key is
+meaningful only for `oneshot`, and the loader warns on any other type.
+
 `ExecStopPost=` runs after the unit has stopped, however it stopped: a clean
 exit, a crash, a requested stop, or a start that failed before the main
 process existed. One command per line, in order, with the service's

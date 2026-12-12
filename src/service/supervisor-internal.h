@@ -53,6 +53,11 @@ struct hs_service *service_by_start_post_pid(struct hs_supervisor *sup,
 int hs_start_post_begin(struct hs_service *svc);
 int hs_start_post_step(struct hs_service *svc);
 void hs_start_post_exit(struct hs_service *svc, int status);
+
+/* A one-shot whose process has exited: "started" if it succeeded and is meant
+ * to stay, "stopped"/"failed" otherwise. Both the direct reap path and the
+ * ExecStartPost= tail end here, so there is one answer, not two. */
+int hs_oneshot_done(struct hs_service *svc, const struct hs_svc_status *st);
 void hs_start_post_fail(struct hs_service *svc, const struct hs_svc_status *st);
 
 /* The non-service children a reap can see, in reap-aux.c: an ExecStop=, an

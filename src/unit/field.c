@@ -154,6 +154,10 @@ const struct hs_field hs_service_fields[] = {
       "Start this service when the manager starts, whether or not anything "
       "wants it. Default yes. Our own key: systemd's boot is driven by "
       "targets and enable links, ours also has a plain start flag."),
+    F("Service", "RemainAfterExit", HS_FIELD_BOOL, remain_after_exit, NULL,
+      "A oneshot that exits 0 stays started with no process of its own, until "
+      "it is stopped: the unit is a record that the work is done, not a "
+      "process. Only meaningful for Type=oneshot."),
     F("Service", "RunAsConsole", HS_FIELD_BOOL, run_as_console, NULL,
       "Attach the service to the console for interactive input. "
       "Our own key: systemd spells this StandardInput=tty."),

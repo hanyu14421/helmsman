@@ -213,13 +213,22 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
                "service %s: ExecStop still running after %llu ms, killing it",
                svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
         (void)kill(svc->stop_pid, SIGKILL);
-        if (svc->pid > 0 && kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
-            hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
-                         svc->name);
-        /* The command just ate the budget; the process gets what is left of
-         * it, which is usually nothing -- and "nothing" is SIGKILL, not a
-         * second copy of the number the author wrote. */
-        hs_service_deadline_stop(svc);
+        if (svc->pid > 0) {
+            if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
+                hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
+                             svc->name);
+            /* The command just ate the budget; the process gets what is left
+             * of it, which is usually nothing -- and "nothing" is SIGKILL,
+             * not a second copy of the number the author wrote. */
+            hs_service_deadline_stop(svc);
+            return;
+        }
+        /* No process of its own: a RemainAfterExit= unit whose ExecStop= just
+         * ran out of budget. Nothing is left to signal and nothing will ever
+         * reap this stop -- closing the record here is the only way out of
+         * STOPPING. */
+        (void)hs_state_apply(&svc->rt, HS_EV_STOP_TIMEOUT, NULL);
+        hs_service_after_stop(svc);
         return;
     }
     if (!svc->rt.stop_escalated) {

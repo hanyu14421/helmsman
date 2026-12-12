@@ -145,6 +145,10 @@ struct hs_service_config {
     long restart_limit;
     bool auto_start;
     bool run_as_console;
+    /* RemainAfterExit=: a oneshot that exits 0 stays "started" with no
+     * process, until it is stopped on purpose. Its ExecStop= is then the
+     * only thing that ever undoes what it did. */
+    bool remain_after_exit;
 
     /* [Socket]: the addresses a socket unit listens on. Kept as written --
      * resolution happens at activation, so a name that does not resolve yet

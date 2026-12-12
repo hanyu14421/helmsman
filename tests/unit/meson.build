@@ -12,6 +12,7 @@ unit_tests = {
   'load': {'src': files('test-load.c')},
   'clone': {'src': files('test-clone.c')},
   'accept': {'src': files('test-accept.c')},
+  'remain': {'src': files('test-remain.c')},
   'calendar': {'src': files('test-calendar.c')},
   # The bind helpers are internal to the supervisor, like the notify ones:
   # testing them means seeing src/service.
