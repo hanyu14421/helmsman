@@ -4,12 +4,13 @@
 # the instant into a monotonic deadline once) can only be tested by sleeping
 # through the interval, which is why the seam exists.
 #
-# Five things, on one manager whose wall clock this script moves:
+# Six things, on one manager whose wall clock this script moves:
 #   1  a forward jump over a trigger     -> exactly one fire
 #   2  a jump back onto a served instant -> nothing
 #   3  a jump over five triggers         -> exactly one fire, not five
 #   4  a timezone change                 -> the triggers move with it
-#   5  Persistent= and a 2020 record     -> one catch-up fire on the next start
+#   5  Persistent= across a restart      -> the record dedupes the same instant
+#   6  a timezone change with a record   -> the new zone's instant fires once
 #
 # The clock is a file (--test-clock=): a decimal microsecond count, then an
 # optional POSIX TZ. All instants below are 2026-05-01 UTC.
@@ -135,6 +136,14 @@ set_clock 1777629630000000
 sleep 3
 [ "$(lines "$wrk/count")" -eq 1 ] || fail "2: a served instant fired again"
 
+# 2b: a first line that is not a number is not a clock reading. The instant
+#     stands where it was, so the 10:05 the garbage would have meant never
+#     arrives and nothing fires.
+printf '1777629900000000x\nTZ=GMT\n' >"$clock.new"
+mv "$clock.new" "$clock"
+sleep 3
+[ "$(lines "$wrk/count")" -eq 1 ] || fail "2b: a bad clock line was taken as an instant"
+
 # 3: 10:07:30 is five instants later -> one fire, not five.
 set_clock 1777630050000000
 wait_lines "$wrk/count" 2
@@ -153,18 +162,87 @@ wait_lines "$wrk/zcount" 1
 sleep 2
 [ "$(lines "$wrk/zcount")" -eq 1 ] || fail "4: the moved instant did not fire"
 
-# 5: Persistent= with an old record. Stop, age the stamp, start again at
-#    10:20:00: one catch-up fire, and the non-persistent timer stays quiet.
+# 5: Persistent= resumes from the record this clock wrote, not from the file's
+#    mtime. Step over an instant with p.timer armed: it fires and records the
+#    mark. A restart at the same instant is silent, because the mark says that
+#    instant was served; the next instant fires once.
 kill "$mgr"
 wait "$mgr" 2>/dev/null || true
 mgr=""
-[ -f "$state/timers/stamp-p.timer" ] || fail "5: no stamp was written"
-touch -t 202001010000 "$state/timers/stamp-p.timer" || fail "5: cannot age the stamp"
 rm -f "$wrk/pcount"
 set_clock 1777630800000000
 start_mgr
-"$ctl" --socket="$wrk/ctl.sock" start p.timer >/dev/null || fail "5: start p.timer"
+"$ctl" --socket="$wrk/ctl.sock" start p.timer >/dev/null || fail "5: start"
+wait_lines "$wrk/pcount" 1
+sleep 2
+[ "$(lines "$wrk/pcount")" -eq 1 ] ||
+    fail "5: expected one fire, pcount=$(lines "$wrk/pcount")"
+grep -qx '1777630800999999' "$state/timers/stamp-p.timer" ||
+    fail "5: the record is not the mark, it is '$(cat "$state/timers/stamp-p.timer")'"
+
+kill "$mgr"
+wait "$mgr" 2>/dev/null || true
+start_mgr
+"$ctl" --socket="$wrk/ctl.sock" start p.timer >/dev/null || fail "5: start again"
 sleep 3
-[ "$(lines "$wrk/pcount")" -eq 1 ] || fail "5: expected one catch-up fire, pcount=$(lines "$wrk/pcount")"
+[ "$(lines "$wrk/pcount")" -eq 1 ] ||
+    fail "5: a restart at a served instant fired again, pcount=$(lines "$wrk/pcount")"
+set_clock 1777630860000000
+wait_lines "$wrk/pcount" 2
+sleep 2
+[ "$(lines "$wrk/pcount")" -eq 2 ] ||
+    fail "5: the next instant did not fire, pcount=$(lines "$wrk/pcount")"
+
+# 6: a record written under one zone still dedupes after the zone moves.
+#    w.timer asks for 08:00 local. Under GMT the record is 08:00 UTC; under
+#    GMT-5:30 (= UTC+5:30) that instant is 13:30 local, already served, so the
+#    next fire is 02:30 UTC the following day. A restart then stays silent.
+cat >"$units/w.timer" <<UNIT
+[Timer]
+OnCalendar=*-*-* 08:00:00
+Persistent=yes
+AccuracySec=1ms
+UNIT
+cat >"$units/w.service" <<UNIT
+[Service]
+Type=oneshot
+AutoStart=no
+ExecStart=/bin/sh -c 'echo x >>$wrk/wcount'
+UNIT
+kill "$mgr"
+wait "$mgr" 2>/dev/null || true
+rm -f "$wrk/wcount"
+set_clock 1777622340000000 "TZ=GMT"                # 07:59:00 UTC
+start_mgr
+"$ctl" --socket="$wrk/ctl.sock" start w.timer >/dev/null || fail "6: start"
+# No record at all: one fire now, and the record holds this instant.
+wait_lines "$wrk/wcount" 1
+set_clock 1777622400000000                          # 08:00:00 UTC
+# The catch-up fire is the 07:59 instant; 08:00 still comes on its own.
+sleep 3
+[ "$(lines "$wrk/wcount")" -eq 2 ] ||
+    fail "6: expected the catch-up and then 08:00, wcount=$(lines "$wrk/wcount")"
+
+kill "$mgr"
+wait "$mgr" 2>/dev/null || true
+set_clock 1777622400000000 "TZ=GMT-5:30"
+start_mgr
+"$ctl" --socket="$wrk/ctl.sock" start w.timer >/dev/null || fail "6: start in the new zone"
+sleep 3
+[ "$(lines "$wrk/wcount")" -eq 2 ] ||
+    fail "6: the old zone's instant fired in the new zone, wcount=$(lines "$wrk/wcount")"
+set_clock 1777708200000000                          # 02:30 UTC, 08:00 GMT-5:30
+wait_lines "$wrk/wcount" 3
+sleep 2
+[ "$(lines "$wrk/wcount")" -eq 3 ] ||
+    fail "6: the moved instant did not fire, wcount=$(lines "$wrk/wcount")"
+
+kill "$mgr"
+wait "$mgr" 2>/dev/null || true
+start_mgr
+"$ctl" --socket="$wrk/ctl.sock" start w.timer >/dev/null || fail "6: start once more"
+sleep 3
+[ "$(lines "$wrk/wcount")" -eq 3 ] ||
+    fail "6: a restart at a served instant fired again, wcount=$(lines "$wrk/wcount")"
 
 echo "timer-clock: ok"

@@ -10,7 +10,10 @@
  * second, optionally a POSIX TZ string ("TZ=GMT-2" or just "GMT-2"). A change
  * of zone is applied with setenv + tzset, so the calendar's localtime() sees
  * it. Absent or half-written, the last known value stands: a supervisor tick
- * that caught the writer mid-write must not fire anything.
+ * that caught the writer mid-write must not fire anything. The first line is
+ * accepted only when it is one complete decimal number and nothing else; a
+ * line that ran past the buffer, carried a suffix, or came back empty keeps
+ * the previous instant.
  */
 #include "internal.h"
 
@@ -38,12 +41,37 @@ static void apply_tz(char *line)
         p += 3;
     n = strcspn(p, "\r\n");
     p[n] = '\0';
-    if (p[0] == '\0' || strcmp(p, last_tz) == 0)
+    if (p[0] == '\0' || strlen(p) >= sizeof(last_tz))
+        return;
+    if (strcmp(p, last_tz) == 0)
         return;
     if (setenv("TZ", p, 1) != 0)
         return;
     tzset();
     (void)snprintf(last_tz, sizeof(last_tz), "%s", p);
+}
+
+/* One complete decimal line, nothing before or after it. The caller has
+ * already established that the line ended inside the buffer. */
+static bool parse_usec(char *line, uint64_t *out)
+{
+    char *end = NULL;
+    unsigned long long v;
+
+    while (*line == ' ' || *line == '\t')
+        line++;
+    if (*line < '0' || *line > '9')
+        return false;
+    errno = 0;
+    v = strtoull(line, &end, 10);
+    if (errno != 0 || end == line)
+        return false;
+    while (*end == '\r' || *end == '\n')
+        end++;
+    if (*end != '\0' || v == 0)
+        return false;
+    *out = (uint64_t)v;
+    return true;
 }
 
 static uint64_t read_clock(void)
@@ -55,11 +83,14 @@ static uint64_t read_clock(void)
     if (!f)
         return last_usec;
     if (fgets(line, sizeof(line), f) != NULL) {
-        char *end = NULL;
-        unsigned long long v = strtoull(line, &end, 10);
+        uint64_t v;
 
-        if (end != line)
-            last_usec = (uint64_t)v;
+        /* A line without its newline that is not the end of the file is a
+         * line the writer has not finished: the value is not accepted. */
+        if (strchr(line, '\n') != NULL || feof(f)) {
+            if (parse_usec(line, &v))
+                last_usec = v;
+        }
     }
     if (fgets(line, sizeof(line), f) != NULL)
         apply_tz(line);

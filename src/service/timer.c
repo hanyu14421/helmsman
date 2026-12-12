@@ -81,35 +81,81 @@ static void stamp_path(const char *unit, char *buf, size_t cap)
     (void)snprintf(buf, cap, "%s/timers/stamp-%s", state_root(), unit);
 }
 
-/* The mtime of the stamp, as microseconds since the epoch. Returns false when
- * there is no record: the timer has never fired on this machine. */
+/* The record holds the mark itself -- decimal microseconds since the epoch --
+ * rather than the file's mtime. The mtime is a second clock, kept by a second
+ * mechanism, and a timer that fired under a moved clock must resume from the
+ * same clock it fired under.
+ *
+ * The running mark (`cal_last_usec`) and this record are the same number at
+ * every fire, and the record is only ever written at a fire. A failed write
+ * therefore loses one deduplication -- the next manager may fire the same
+ * instant again -- but can never move the mark backwards: nothing reads a
+ * record over a mark that is already later. */
 static bool stamp_read(const char *unit, uint64_t *usec)
 {
     char path[320];
+    char line[64];
     struct stat st;
+    FILE *f;
+    char *end = NULL;
+    unsigned long long v;
 
     stamp_path(unit, path, sizeof(path));
+    f = fopen(path, "r");
+    if (f) {
+        if (fgets(line, sizeof(line), f) != NULL) {
+            errno = 0;
+            v = strtoull(line, &end, 10);
+            if (end != line && errno == 0 && v > 0) {
+                (void)fclose(f);
+                *usec = (uint64_t)v;
+                return true;
+            }
+        }
+        (void)fclose(f);
+    }
+    /* A stamp written before the record carried its own number: its mtime was
+     * the mark, and it is still the best answer for that file. */
     if (stat(path, &st) != 0)
         return false;
     *usec = (uint64_t)st.st_mtim.tv_sec * 1000000u +
             (uint64_t)st.st_mtim.tv_nsec / 1000u;
-    return true;
+    return *usec > 0;
 }
 
-static void stamp_write(const char *unit)
+static void stamp_write(const char *unit, uint64_t usec)
 {
     char dir[256];
     char path[320];
+    char tmp[340];
     int fd;
+    int rc;
 
     (void)snprintf(dir, sizeof(dir), "%s/timers", state_root());
     mkdir_parents(dir);
     stamp_path(unit, path, sizeof(path));
-    fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-    if (fd < 0)
+    (void)snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        hs_log(HS_LOG_WARN, "timer %s: cannot record the calendar mark: %s",
+               unit, strerror(errno));
         return;
+    }
+    rc = dprintf(fd, "%llu\n", (unsigned long long)usec);
+    if (rc < 0 || fsync(fd) != 0) {
+        hs_log(HS_LOG_WARN, "timer %s: cannot write the calendar mark: %s",
+               unit, strerror(errno));
+        (void)close(fd);
+        (void)unlink(tmp);
+        return;
+    }
     (void)close(fd);
-    (void)utimensat(AT_FDCWD, path, NULL, 0);
+    /* Rename is the commit: a crash leaves the old record or the new one. */
+    if (rename(tmp, path) != 0) {
+        hs_log(HS_LOG_WARN, "timer %s: cannot record the calendar mark: %s",
+               unit, strerror(errno));
+        (void)unlink(tmp);
+    }
 }
 
 /* foo.timer -> foo.service */
@@ -459,7 +505,7 @@ static void on_timer_due(struct hs_loop *loop, void *user)
      * trigger was still consumed, and retrying it on every boot would turn a
      * broken unit into a reboot loop. */
     if (svc->cfg.persistent && svc->cfg.on_calendar.len > 0)
-        stamp_write(svc->name);
+        stamp_write(svc->name, svc->cal_last_usec);
 
     target_name(svc, name, sizeof(name));
     target = hs_supervisor_find(svc->sup, name);

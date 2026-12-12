@@ -441,6 +441,79 @@ static void more_shapes(void)
     }
 }
 
+
+/* The hour a fall-back repeats names two instants, and a calendar that says
+ * 01:30 must fire at both -- otherwise a job scheduled inside that hour runs
+ * once a year and silently skips. The zone is the British one, whose 2026
+ * fall-back is 25 October: 02:00 BST becomes 01:00 GMT, so local 01:30 is
+ * 00:30 and again 01:30 UTC. The spring gap the same rule creates (29 March,
+ * 02:30 does not exist) must not produce a wakeup at all. */
+static void dst_rollback(void)
+{
+    struct hs_calendar cal;
+    char err[HS_CAL_ERR_MAX];
+    struct tm t;
+    time_t base;
+    time_t first;
+    time_t second;
+    int64_t at;
+
+    err[0] = '\0';
+    if (hs_calendar_parse("*-*-* 01:30:00", &cal, err, sizeof(err)) != 0) {
+        fprintf(stderr, "dst_rollback: parse: %s\n", err);
+        HS_REQUIRE(false);
+        return;
+    }
+
+    /* The test's own epochs are computed in a fixed zone first, then the
+     * zone under test is installed. */
+    (void)setenv("TZ", "GMT", 1);
+    tzset();
+    memset(&t, 0, sizeof(t));
+    t.tm_year = 126;
+    t.tm_mon = 9;
+    t.tm_mday = 25;
+    t.tm_isdst = 0;
+    base = mktime(&t);
+    HS_REQUIRE(base != (time_t)-1);
+    first = base + 30 * 60;         /* 00:30 UTC, 01:30 BST */
+    second = base + 90 * 60;        /* 01:30 UTC, 01:30 GMT */
+
+    (void)setenv("TZ", "GMT0BST,M3.5.0/1,M10.5.0/2", 1);
+    tzset();
+
+    at = hs_calendar_next(&cal, (int64_t)base * 1000000);
+    HS_EQ_I64(at / 1000000, (int64_t)first);
+    /* Served once, the hour repeats: the same wall clock is still ahead. */
+    at = hs_calendar_next(&cal, at);
+    HS_EQ_I64(at / 1000000, (int64_t)second);
+    /* Served twice, the next match is tomorrow -- which is past the fall-back,
+     * so 01:30 local is 01:30 UTC again. */
+    at = hs_calendar_next(&cal, at);
+    HS_EQ_I64(at / 1000000, (int64_t)second + 24 * 3600);
+
+    /* 01:30 on 29 March happens nowhere: the clock jumps 01:00 -> 02:00. */
+    err[0] = '\0';
+    HS_REQUIRE(hs_calendar_parse("*-*-* 01:30:00", &cal, err, sizeof(err)) == 0);
+    (void)setenv("TZ", "GMT", 1);
+    tzset();
+    memset(&t, 0, sizeof(t));
+    t.tm_year = 126;
+    t.tm_mon = 2;
+    t.tm_mday = 29;
+    t.tm_isdst = 0;
+    base = mktime(&t);
+    HS_REQUIRE(base != (time_t)-1);
+    (void)setenv("TZ", "GMT0BST,M3.5.0/1,M10.5.0/2", 1);
+    tzset();
+    at = hs_calendar_next(&cal, (int64_t)base * 1000000);
+    /* Tomorrow's 01:30 exists, on summer time, so it is 00:30 UTC. */
+    HS_EQ_I64(at / 1000000, (int64_t)base + 24 * 3600 + 1800);
+
+    (void)setenv("TZ", "GMT", 1);
+    tzset();
+}
+
 int main(void)
 {
     /* Every arithmetic expectation below is in UTC, so the test does not
@@ -458,6 +531,7 @@ int main(void)
     bad_inputs();
     more_forms();
     walks();
+    dst_rollback();
     empty_api();
     more_shapes();
     return 0;

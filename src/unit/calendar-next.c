@@ -198,19 +198,72 @@ static void restore_timezone(const char *saved, bool changed)
     tzset();
 }
 
-/* The same date and time, as a wall clock, in seconds since the epoch. */
-static bool to_epoch(struct tm *tm, time_t *out)
-{
-    struct tm copy = *tm;
+/* The earliest instant this wall clock names that is strictly after
+ * `from_usec`, or 0. Normally there is one; the hour a fall-back repeats has
+ * two, and after the first was served the second is still ahead. */
+static int to_epochs(struct tm *tm, time_t out[2]);
 
-    copy.tm_isdst = -1;
-    *out = mktime(&copy);
-    if (*out == (time_t)-1)
-        return false;
-    /* mktime() normalizes impossible times (02:30 on a spring-forward day
-     * becomes 03:30). If it moved anything, this wall clock does not exist. */
-    return copy.tm_hour == tm->tm_hour && copy.tm_min == tm->tm_min &&
-           copy.tm_sec == tm->tm_sec && copy.tm_mday == tm->tm_mday;
+static int64_t instant_after(struct tm *cand, int64_t u, int64_t from_usec)
+{
+    time_t secs[2];
+    int n = to_epochs(cand, secs);
+    int64_t at = 0;
+    int k;
+
+    for (k = 0; k < n; k++) {
+        int64_t e = (int64_t)secs[k] * 1000000 + (u % 1000000);
+
+        if (e <= from_usec)
+            continue;
+        if (at == 0 || e < at)
+            at = e;
+    }
+    return at;
+}
+
+/* The wall clock `tm` as instants since the epoch, ascending.
+ *
+ * One wall clock usually names one instant, and mktime() with tm_isdst = -1
+ * finds it. The hour a fall-back repeats names two: asking separately for the
+ * daylight and the standard reading finds both, and both are real triggers --
+ * a calendar that says 01:30 fires at 01:30 daylight and again at 01:30
+ * standard. Asking for each reading also rejects the spring-forward gap for
+ * the same reason: the reading it produced is not the one requested. */
+static int to_epochs(struct tm *tm, time_t out[2])
+{
+    int n = 0;
+    int d;
+
+    for (d = 1; d >= 0; d--) {
+        struct tm copy = *tm;
+        struct tm back;
+        time_t t;
+
+        copy.tm_isdst = d;
+        t = mktime(&copy);
+        if (t == (time_t)-1)
+            continue;
+        /* Ask the zone what that instant looks like: mktime() normalizes an
+         * impossible wall clock (02:30 in a spring gap) to the nearest one
+         * that exists, and a reading the zone does not use is not this
+         * wall clock at all. */
+        if (localtime_r(&t, &back) == NULL)
+            continue;
+        if (back.tm_hour != tm->tm_hour || back.tm_min != tm->tm_min ||
+            back.tm_sec != tm->tm_sec || back.tm_mday != tm->tm_mday ||
+            back.tm_mon != tm->tm_mon || back.tm_year != tm->tm_year)
+            continue;
+        if (n > 0 && out[0] == t)
+            continue;
+        out[n++] = t;
+    }
+    if (n == 2 && out[0] > out[1]) {
+        time_t t = out[0];
+
+        out[0] = out[1];
+        out[1] = t;
+    }
+    return n;
 }
 
 int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
@@ -269,19 +322,40 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
                          m = comp_next(&cal->minute, m + 1)) {
                         int64_t from_u = (h == h0 && m == m0) ? u0 : 0;
                         struct tm cand = tm;
-                        time_t secs;
 
+                        cand.tm_hour = h;
+                        cand.tm_min = m;
+                        /* Seconds this minute names that are behind `from`
+                         * may still be ahead on the clock, because a
+                         * fall-back repeats the hour. So when `from` sits
+                         * inside the minute, the minute's head is asked
+                         * first; without a repeat it answers nothing later
+                         * than `from` and the ordinary query takes over. */
+                        if (from_u > 0) {
+                            int64_t head = usec_next(cal, 0);
+                            int64_t at;
+
+                            if (head >= 0) {
+                                cand.tm_sec = (int)(head / 1000000);
+                                at = instant_after(&cand, head, from_usec);
+                                if (at != 0) {
+                                    restore_timezone(saved_tz, tz_changed);
+                                    return at;
+                                }
+                            }
+                        }
                         u = usec_next(cal, from_u);
                         if (u < 0)
                             continue;
-                        cand.tm_hour = h;
-                        cand.tm_min = m;
                         cand.tm_sec = (int)(u / 1000000);
-                        if (!to_epoch(&cand, &secs))
-                            continue;
-                        restore_timezone(saved_tz, tz_changed);
-                        return (int64_t)secs * 1000000 +
-                               (u % 1000000);
+                        {
+                            int64_t at = instant_after(&cand, u, from_usec);
+
+                            if (at == 0)
+                                continue;
+                            restore_timezone(saved_tz, tz_changed);
+                            return at;
+                        }
                     }
                 }
             }

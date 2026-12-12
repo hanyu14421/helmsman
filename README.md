@@ -176,7 +176,11 @@ siblings set the mode of the directory the unit named (default 0755); the
 parents the manager had to invent are 0755 plumbing. Names must be relative,
 with no `.` or `..` component and no `:` -- the loader refuses the rest with a
 line number, and `.` is refused for a reason of its own: it names the runtime
-root itself, and the teardown walks down from there.
+root itself, and the teardown walks down from there. The levels are opened one
+by one with `openat`/`O_NOFOLLOW`, never re-joined into a path: a name whose
+middle component is a symlink fails instead of building its directory on the
+other side of the root, and the teardown unlinks such a link rather than
+walking through it.
 There is no `User=` yet, so nothing is chowned: the directory belongs to
 whoever the manager is. `--runtime-dir=`, `--state-dir=`, `--cache-dir=` and
 `--log-dir=` move the roots for tests and containers.
@@ -323,9 +327,15 @@ monotonic deadline: the timer re-asks the calendar at least once a second, so
 `date -s` moves the trigger. Stepping the clock forward over several instants
 runs the job once, not once per instant; stepping it back onto an instant
 already served runs nothing, because those instants have been served.
-`Persistent=true` runs a calendar trigger that fell due while the machine was
-off -- once, on the next boot -- instead of waiting a whole period for the
-next one. `AccuracySec=` coarsens the wake-up so timers armed for the same
+A clock that falls back repeats an hour, and a calendar that names an instant
+inside it fires at both, because both are real readings of the wall clock; a
+clock that springs forward deletes an hour, and an instant inside it never
+fires. `Persistent=true` runs a calendar trigger that fell due while the
+machine was off -- once, on the next boot -- instead of waiting a whole period
+for the next one; the record it resumes from is the instant itself (decimal
+microseconds in the stamp file), written atomically before the service
+starts, so a restart at an already-served instant stays quiet and a failed
+record costs one deduplication, never a step backwards. `AccuracySec=` coarsens the wake-up so timers armed for the same
 window are served by a single wake-up; it defaults to 0 (exact), unlike
 systemd's one minute, because a one-second trigger that quietly becomes sixty
 is a surprise. `RandomizedDelaySec=` scatters the result so a fleet with the
