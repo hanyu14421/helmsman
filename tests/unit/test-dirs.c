@@ -296,6 +296,67 @@ static void test_teardown_removes_the_tree(void)
     hs_strvec_clear(&svc.cfg.environment);
 }
 
+
+/* A symlink in the middle of a name is not a level: following it would build
+ * the unit's directory on the far side of the root. Creation stops there, and
+ * the teardown unlinks the link instead of walking through it. */
+static void test_link_in_the_chain(void)
+{
+    struct hs_supervisor sup;
+    struct hs_service svc;
+    char link[512];
+    char probe[512];
+    char outside[] = "/tmp/hs-dirs-outside-XXXXXX";
+
+    base(&sup, &svc);
+    HS_REQUIRE(mkdtemp(outside) != NULL);
+    (void)snprintf(link, sizeof(link), "%s/link", root);
+    HS_CHECK(symlink(outside, link) == 0);
+    push(&svc.cfg.runtime_directory, "link/sub");
+
+    HS_CHECK(hs_dirs_prepare(&sup, &svc) != 0);
+    (void)snprintf(probe, sizeof(probe), "%s/sub", outside);
+    HS_CHECK(access(probe, F_OK) != 0);
+
+    (void)unlink(link);
+    (void)rmdir(outside);
+    hs_strvec_clear(&svc.cfg.runtime_directory);
+    hs_service_config_free(&svc.cfg);
+}
+
+static void test_teardown_does_not_follow(void)
+{
+    struct hs_supervisor sup;
+    struct hs_service svc;
+    char probe[512];
+    char outside[] = "/tmp/hs-dirs-outside-XXXXXX";
+    FILE *f;
+
+    base(&sup, &svc);
+    push(&svc.cfg.runtime_directory, "app");
+    HS_EQ_I64(hs_dirs_prepare(&sup, &svc), 0);
+    HS_REQUIRE(mkdtemp(outside) != NULL);
+    (void)snprintf(probe, sizeof(probe), "%s/valuable", outside);
+    f = fopen(probe, "w");
+    HS_REQUIRE(f != NULL);
+    (void)fclose(f);
+
+    /* The unit replaced its own subdirectory with a link before it stopped. */
+    (void)snprintf(probe, sizeof(probe), "%s/app/sub", root);
+    HS_CHECK(symlink(outside, probe) == 0);
+
+    hs_dirs_teardown(&svc);
+    (void)snprintf(probe, sizeof(probe), "%s/app", root);
+    HS_CHECK(access(probe, F_OK) != 0);
+    (void)snprintf(probe, sizeof(probe), "%s/valuable", outside);
+    HS_CHECK(access(probe, F_OK) == 0);
+
+    (void)unlink(probe);
+    (void)rmdir(outside);
+    hs_strvec_clear(&svc.cfg.runtime_directory);
+    hs_service_config_free(&svc.cfg);
+}
+
 static void test_maybe_waits_for_the_cleanup(void)
 {
     struct hs_supervisor sup;
@@ -398,6 +459,8 @@ int main(int argc, char **argv)
         {"creates-and-names", test_creates_and_names},
         {"file-in-the-way", test_file_in_the_way},
         {"teardown", test_teardown_removes_the_tree},
+        {"link-in-chain", test_link_in_the_chain},
+        {"teardown-link", test_teardown_does_not_follow},
         {"maybe-waits", test_maybe_waits_for_the_cleanup},
         {"override", test_overrides_a_user_value},
         {"name-too-long", test_name_too_long},

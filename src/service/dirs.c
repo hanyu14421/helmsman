@@ -1,16 +1,24 @@
 /*
- * RuntimeDirectory= / StateDirectory=: the directories a unit needs to exist
- * before its first process does.
+ * RuntimeDirectory= / StateDirectory= / CacheDirectory= / LogsDirectory=: the
+ * directories a unit needs to exist before its first process does.
  *
- * Two roots, one rule each. Runtime is the manager's own scratch space: made
+ * Four roots, two rules. Runtime is the manager's own scratch space: made
  * before ExecStartPre= so even the preparation step can use it, and removed
- * when the unit finally stops -- a runtime directory that outlives its
- * service is a stale socket file with a directory around it. State is the
- * service's memory: made the same way, never removed by us, because the whole
- * point of state is that it is still there next time.
+ * when the unit finally stops -- a runtime directory that outlives its service
+ * is a stale socket file with a directory around it. State, cache and logs are
+ * the service's memory: made the same way, never removed by us, because the
+ * whole point is that they are still there next time.
  *
- * The absolute paths become $RUNTIME_DIRECTORY and $STATE_DIRECTORY ("a:b" for
+ * The absolute paths become $RUNTIME_DIRECTORY and friends ("a:b" for
  * several), which is how a service learns the name without hard-coding /run.
+ *
+ * Every operation walks the tree by directory descriptor (openat/mkdirat/
+ * fstatat/unlinkat) and never follows a symbolic link. A name in the unit file
+ * is a promise about the root the manager was given; a link planted under that
+ * root would turn "make me a directory" into "write wherever the link points",
+ * and the same for the teardown, which deletes. Checking the name with
+ * hs_relpath_ok() is necessary and not sufficient: it says nothing about what
+ * is already on disk.
  */
 #include "helmsman/compat.h"
 #include "helmsman/log.h"
@@ -22,6 +30,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +38,19 @@
 #include <sys/stat.h>
 
 #define HS_DIRS_PATH_MAX 512
+
+/* The depth a teardown walks. A directory tree deeper than this is not one we
+ * made: the name has no ".." and every level was created by us. */
+#define HS_DIRS_DEPTH_MAX 32
+
+static void dir_tokens_free(char **v, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++)
+        free(v[i]);
+    free(v);
+}
 
 /* One whitespace-separated token, or the whole string when it has none. */
 static int dir_tokens(const char *text, char ***out, size_t *n)
@@ -49,14 +71,16 @@ static int dir_tokens(const char *text, char ***out, size_t *n)
         char **grown = realloc(v, (count + 1) * sizeof(*grown));
 
         if (!grown) { /* GCOVR_EXCL_BR_LINE */
-            free(v); /* GCOVR_EXCL_LINE */
+            dir_tokens_free(v, count); /* GCOVR_EXCL_LINE */
             free(copy); /* GCOVR_EXCL_LINE */
             return -ENOMEM; /* GCOVR_EXCL_LINE */
         }
         v = grown;
         v[count] = hs_strdup(word);
         if (!v[count]) { /* GCOVR_EXCL_BR_LINE */
-            free(v); /* GCOVR_EXCL_LINE */
+            /* The strings already copied are ours: the caller has nothing to
+             * free on this path, so freeing only the array would leak them. */
+            dir_tokens_free(v, count); /* GCOVR_EXCL_LINE */
             free(copy); /* GCOVR_EXCL_LINE */
             return -ENOMEM; /* GCOVR_EXCL_LINE */
         }
@@ -68,81 +92,125 @@ static int dir_tokens(const char *text, char ***out, size_t *n)
     return 0;
 }
 
-static void dir_tokens_free(char **v, size_t n)
+/* Replace "KEY=..." in the service environment, or append it. Called once per
+ * start, so a restart does not pile up copies. The new string is built before
+ * the old one is released: if the allocation fails, the array must still hold
+ * something the later clear can free. */
+static int put_env(struct hs_strvec *vec, const char *key, const char *value)
 {
-    size_t i;
+    size_t klen = strlen(key);
+    size_t vlen = strlen(value);
+    char *entry;
 
-    for (i = 0; i < n; i++)
-        free(v[i]);
-    free(v);
+    entry = malloc(klen + vlen + 2);
+    if (!entry) /* GCOVR_EXCL_BR_LINE */
+        return -ENOMEM; /* GCOVR_EXCL_LINE */
+    (void)snprintf(entry, klen + vlen + 2, "%s=%s", key, value);
+    {
+        size_t i;
+
+        for (i = 0; i < vec->len; i++) {
+            if (strncmp(vec->items[i], key, klen) == 0 &&
+                vec->items[i][klen] == '=') {
+                free(vec->items[i]);
+                vec->items[i] = entry;
+                return 0;
+            }
+        }
+    }
+    if (hs_strvec_push(vec, entry) != 0) { /* GCOVR_EXCL_BR_LINE */
+        free(entry); /* GCOVR_EXCL_LINE */
+        return -ENOMEM; /* GCOVR_EXCL_LINE */
+    }
+    return 0;
 }
 
-/* mkdir every missing level of `abs`, applying `mode` to the last one only:
- * the parents are plumbing, not the thing the unit asked for. */
-static int mkdir_levels(const char *abs, unsigned mode)
+/* The root itself may be a symlink (/var/run on most systems is one): it is
+ * the administrator's configuration, followed on purpose. What is below it is
+ * not. */
+static int open_root(const char *root)
+{
+    int fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+    if (fd >= 0 || errno != ENOENT)
+        return fd;
+    if (mkdir(root, 0755) != 0 && errno != EEXIST)
+        return -1;
+    return open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+/* One level: open it, creating it first when it is not there. O_NOFOLLOW is
+ * what makes a planted link a refusal instead of a detour; O_DIRECTORY makes a
+ * file a refusal instead of a later surprise. */
+static int step_level(int *fd, const char *name, mode_t mode)
+{
+    int next = openat(*fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+                                      O_CLOEXEC);
+
+    if (next < 0 && errno == ENOENT) {
+        if (mkdirat(*fd, name, mode) != 0 && errno != EEXIST)
+            return -errno;
+        next = openat(*fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+                                       O_CLOEXEC);
+    }
+    if (next < 0)
+        return -errno;
+    (void)close(*fd);
+    *fd = next;
+    return 0;
+}
+
+/* Open one level without creating it. The teardown uses this: a remove that
+ * meets a missing parent has nothing to remove, and creating the parent to
+ * find that out is how a deleted tree comes back. */
+static int step_open(int *fd, const char *name)
+{
+    int next = openat(*fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+                                      O_CLOEXEC);
+
+    if (next < 0)
+        return -errno;
+    (void)close(*fd);
+    *fd = next;
+    return 0;
+}
+
+/* Create every missing level of `rel` under `rootfd`, applying `mode` to the
+ * last one only: the parents are plumbing, not the thing the unit asked for. */
+static int make_levels(int rootfd, const char *rel, unsigned mode)
 {
     char path[HS_DIRS_PATH_MAX];
-    size_t len = strlen(abs);
-    size_t i;
+    char *save = NULL;
+    char *word;
+    int fd;
+    int rc = 0;
 
     /* Zero is not a mode anyone asks for: it is a caller that never got as
      * far as the defaults, and a 0000 directory is only good for breaking the
      * service that asked for it. */
     if (mode == 0)
         mode = 0755;
-    if (len >= sizeof(path)) /* GCOVR_EXCL_BR_LINE: abs is bounded by caller */
-        return -ENAMETOOLONG; /* GCOVR_EXCL_LINE */
-    (void)memcpy(path, abs, len + 1);
-    for (i = 1; i <= len; i++) {
-        if (path[i] != '/' && path[i] != '\0')
-            continue;
-        struct stat st;
+    if (strlen(rel) >= sizeof(path))
+        return -ENAMETOOLONG;
+    (void)snprintf(path, sizeof(path), "%s", rel);
+    /* A descriptor of our own: step_level closes the one it leaves, and the
+     * caller's root descriptor is used again for the next name. */
+    fd = dup(rootfd);
+    if (fd < 0)
+        return -errno;
+    word = strtok_r(path, "/", &save);
+    while (word) {
+        /* The mode belongs to the last level; the lookahead is how we know
+         * which one that is without walking twice. */
+        char *next = strtok_r(NULL, "/", &save);
 
-        path[i] = '\0';
-        if (mkdir(path, i == len ? (mode_t)mode : 0755) != 0) {
-            /* Already there is fine only if it is a directory: a file with
-             * the unit's name is a start that would fail later, less clearly. */
-            if (errno != EEXIST)
-                return -errno;
-            if (stat(path, &st) != 0) /* GCOVR_EXCL_BR_LINE: vanished */
-                return -errno; /* GCOVR_EXCL_LINE */
-            if (!S_ISDIR(st.st_mode))
-                return -ENOTDIR;
-        }
-        if (i < len)
-            path[i] = '/';
-        else
+        rc = step_level(&fd, word, next ? 0755 : (mode_t)mode);
+        if (rc != 0)
             break;
+        word = next;
     }
-    return 0;
-}
-
-/* Replace "KEY=..." in the service environment, or append it. Called once per
- * start, so a restart does not pile up copies. */
-static int put_env(struct hs_strvec *vec, const char *key, const char *value)
-{
-    size_t klen = strlen(key);
-    char *entry;
-    size_t i;
-
-    for (i = 0; i < vec->len; i++) {
-        if (strncmp(vec->items[i], key, klen) == 0 &&
-            vec->items[i][klen] == '=') {
-            free(vec->items[i]);
-            entry = malloc(klen + strlen(value) + 2);
-            if (!entry) /* GCOVR_EXCL_BR_LINE */
-                return -ENOMEM; /* GCOVR_EXCL_LINE */
-            (void)snprintf(entry, klen + strlen(value) + 2, "%s=%s", key,
-                           value);
-            vec->items[i] = entry;
-            return 0;
-        }
-    }
-    entry = malloc(klen + strlen(value) + 2);
-    if (!entry) /* GCOVR_EXCL_BR_LINE */
-        return -ENOMEM; /* GCOVR_EXCL_LINE */
-    (void)snprintf(entry, klen + strlen(value) + 2, "%s=%s", key, value);
-    return hs_strvec_push(vec, entry); /* GCOVR_EXCL_BR_LINE */
+    (void)close(fd);
+    return rc;
 }
 
 /* Absolute paths for one key, joined with ':' into $KEY as a side effect.
@@ -152,17 +220,26 @@ static int prepare_one(struct hs_strvec *names, const char *root,
                        unsigned mode, const char *env_key,
                        struct hs_strvec *env)
 {
-    size_t i;
     char *joined = NULL;
     size_t jlen = 0;
+    int rootfd;
+    size_t i;
 
+    rootfd = open_root(root);
+    if (rootfd < 0) {
+        hs_log_errno(HS_LOG_ERR, errno, "cannot open %s", root);
+        return -errno;
+    }
     for (i = 0; i < names->len; i++) {
         char **words;
         size_t nwords, w;
         int rc = dir_tokens(names->items[i], &words, &nwords);
 
-        if (rc != 0)
+        if (rc != 0) {
+            (void)close(rootfd);
+            free(joined);
             return rc;
+        }
         for (w = 0; w < nwords; w++) {
             char abs[HS_DIRS_PATH_MAX];
             int n;
@@ -173,21 +250,25 @@ static int prepare_one(struct hs_strvec *names, const char *root,
                 hs_log(HS_LOG_ERR,
                        "directory name '%s' is not relative and clean", words[w]);
                 dir_tokens_free(words, nwords);
+                (void)close(rootfd);
                 free(joined);
                 return -EINVAL;
+            }
+            rc = make_levels(rootfd, words[w], mode);
+            if (rc != 0) {
+                hs_log_errno(HS_LOG_ERR, -rc, "cannot create %s/%s", root,
+                             words[w]);
+                dir_tokens_free(words, nwords);
+                (void)close(rootfd);
+                free(joined);
+                return rc;
             }
             n = snprintf(abs, sizeof(abs), "%s/%s", root, words[w]);
             if (n < 0 || (size_t)n >= sizeof(abs)) {
                 dir_tokens_free(words, nwords);
+                (void)close(rootfd);
                 free(joined);
                 return -ENAMETOOLONG;
-            }
-            rc = mkdir_levels(abs, mode);
-            if (rc != 0) {
-                hs_log_errno(HS_LOG_ERR, -rc, "cannot create %s", abs);
-                dir_tokens_free(words, nwords);
-                free(joined);
-                return rc;
             }
             {
                 size_t alen = strlen(abs);
@@ -195,6 +276,7 @@ static int prepare_one(struct hs_strvec *names, const char *root,
 
                 if (!grown) {
                     dir_tokens_free(words, nwords);
+                    (void)close(rootfd);
                     free(joined);
                     return -ENOMEM;
                 }
@@ -207,6 +289,7 @@ static int prepare_one(struct hs_strvec *names, const char *root,
         }
         dir_tokens_free(words, nwords);
     }
+    (void)close(rootfd);
     if (!joined)
         return 0;
     {
@@ -254,45 +337,106 @@ int hs_dirs_prepare(struct hs_supervisor *sup, struct hs_service *svc)
                        &svc->cfg.environment);
 }
 
-/* Remove one tree. Nothing outside the root can be reached: the name was
- * checked before it was created, and this only ever walks down from it. */
-static int rm_tree(const char *path, unsigned depth)
+/* Remove one entry from an open directory. A directory is walked through its
+ * own descriptor, so an entry that turns into a symlink while we walk is a
+ * link we unlink, never a tree behind it that we empty. */
+static int remove_tree_at(int parent, const char *name, unsigned depth)
 {
     struct stat st;
 
-    if (depth > 32)
+    if (depth > HS_DIRS_DEPTH_MAX)
         return -ELOOP;
-    if (lstat(path, &st) != 0)
+    if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
         return errno == ENOENT ? 0 : -errno;
     if (!S_ISDIR(st.st_mode))
-        return unlink(path) == 0 || errno == ENOENT ? 0 : -errno;
+        return unlinkat(parent, name, 0) == 0 || errno == ENOENT ? 0 : -errno;
     {
-        DIR *dp = opendir(path);
-        struct dirent *e;
+        int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+                                         O_CLOEXEC);
+        DIR *dp;
+        struct dirent *entry;
         int rc = 0;
 
-        if (!dp) /* GCOVR_EXCL_BR_LINE: we own the tree */
-            return -errno; /* GCOVR_EXCL_LINE */
-        while ((e = readdir(dp)) != NULL) {
-            char child[HS_DIRS_PATH_MAX];
-            int n;
+        if (fd < 0) {
+            if (errno == ENOENT)
+                return 0;
+            /* Turned into a link (or a file) between the stat and the open:
+             * remove the link itself and leave its target alone. */
+            if (errno == ELOOP || errno == ENOTDIR)
+                return unlinkat(parent, name, 0) == 0 || errno == ENOENT
+                           ? 0
+                           : -errno;
+            return -errno;
+        }
+        dp = fdopendir(fd);
+        if (!dp) {
+            int err = errno;
 
-            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            (void)close(fd);
+            return -err;
+        }
+        while ((entry = readdir(dp)) != NULL) {
+            if (strcmp(entry->d_name, ".") == 0 ||
+                strcmp(entry->d_name, "..") == 0)
                 continue;
-            n = snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
-            if (n < 0 || (size_t)n >= sizeof(child)) { /* GCOVR_EXCL_BR_LINE */
-                rc = -ENAMETOOLONG; /* GCOVR_EXCL_LINE */
-                break; /* GCOVR_EXCL_LINE */
-            }
-            rc = rm_tree(child, depth + 1);
+            rc = remove_tree_at(dirfd(dp), entry->d_name, depth + 1);
             if (rc != 0)
                 break;
         }
-        (void)closedir(dp);
+        if (closedir(dp) != 0 && rc == 0)
+            rc = -errno;
         if (rc != 0)
             return rc;
     }
-    return rmdir(path) == 0 || errno == ENOENT ? 0 : -errno;
+    {
+        int r = unlinkat(parent, name, AT_REMOVEDIR);
+        return r == 0 || errno == ENOENT ? 0 : -errno;
+    }
+}
+
+/* Remove root/rel and everything under it, all by descriptor. Nothing outside
+ * the root can be reached: `rel` was checked to be relative and clean, and
+ * every step down refuses a link. */
+static int remove_path(const char *root, const char *rel)
+{
+    char path[HS_DIRS_PATH_MAX];
+    char *save = NULL;
+    char *word;
+    char *last = NULL;
+    int fd;
+    int rc = 0;
+
+    if (strlen(rel) >= sizeof(path))
+        return -ENAMETOOLONG;
+    (void)snprintf(path, sizeof(path), "%s", rel);
+    fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return errno == ENOENT ? 0 : -errno;
+    /* Walk to the parent of the last component, then remove that one entry
+     * with its own descriptor. */
+    word = strtok_r(path, "/", &save);
+    while (word) {
+        char *next = strtok_r(NULL, "/", &save);
+
+        if (!next) {
+            last = word;
+            break;
+        }
+        rc = step_open(&fd, word);
+        if (rc != 0) {
+            (void)close(fd);
+            /* A level that is gone means there is nothing left to remove. */
+            return rc == -ENOENT ? 0 : rc;
+        }
+        word = next;
+    }
+    if (!last) {
+        (void)close(fd);
+        return 0;
+    }
+    rc = remove_tree_at(fd, last, 0);
+    (void)close(fd);
+    return rc;
 }
 
 /* The runtime directories go when the unit is finally down: not on a restart
@@ -313,24 +457,13 @@ void hs_dirs_teardown(struct hs_service *svc)
         if (rc != 0) /* GCOVR_EXCL_BR_LINE */
             continue; /* GCOVR_EXCL_LINE */
         for (w = 0; w < nwords; w++) {
-            char abs[HS_DIRS_PATH_MAX];
-            int n;
-
             if (!hs_relpath_ok(words[w]))
                 continue;
-            n = snprintf(abs, sizeof(abs), "%s/%s", svc->sup->runtime_dir,
-                         words[w]);
-            if (n < 0 || (size_t)n >= sizeof(abs))
-                continue;
-            /* Third belt: no name can name the root itself, but the root is
-             * where everything else lives and this is the one operation that
-             * cannot be undone. */
-            if (strcmp(abs, svc->sup->runtime_dir) == 0) /* GCOVR_EXCL_BR_LINE */
-                continue; /* GCOVR_EXCL_LINE */
-            rc = rm_tree(abs, 0);
+            rc = remove_path(svc->sup->runtime_dir, words[w]);
             if (rc != 0 && rc != -ENOENT)
                 hs_log_errno(HS_LOG_WARN, -rc,
-                             "service %s: cannot remove %s", svc->name, abs);
+                             "service %s: cannot remove %s/%s", svc->name,
+                             svc->sup->runtime_dir, words[w]);
         }
         dir_tokens_free(words, nwords);
     }

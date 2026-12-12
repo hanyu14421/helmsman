@@ -78,6 +78,22 @@ RuntimeDirectory=late
 ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
 ExecStopPost=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >$wrk/late.seen'
 UNIT
+# The two link units are loaded when the manager starts, so they exist already.
+cat >"$units/evil.service" <<UNIT
+[Service]
+Type=simple
+AutoStart=no
+RuntimeDirectory=evil/sub
+ExecStart=/bin/true
+UNIT
+cat >"$units/link.service" <<UNIT
+[Service]
+Type=simple
+AutoStart=no
+RuntimeDirectory=link/sub
+ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+UNIT
+
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/ctl.sock" \
     --runtime-dir="$run" --state-dir="$state" \
     --cache-dir="$cache" --log-dir="$logs" >"$wrk/mgr.log" 2>&1 &
@@ -169,5 +185,29 @@ wait_state late.service started
 wait_state late.service stopped
 [ -f "$wrk/late.seen" ] || fail "6: ExecStopPost= did not see its directory"
 [ -e "$run/late" ] && fail "6: the runtime directory outlived ExecStopPost="
+
+# 7: a symlink planted in the middle of a name is not followed. Creating
+#    evil/sub would land outside the root, so the level below the link must not
+#    appear anywhere and the service must not start.
+outside=$wrk/outside
+mkdir -p "$outside"
+ln -s "$outside" "$run/evil"
+"$ctl" --socket="$wrk/ctl.sock" start evil.service >/dev/null 2>&1 || true
+[ -e "$outside/sub" ] && fail "7: a symlinked level was followed out of the root"
+[ -d "$run/evil/sub" ] && fail "7: the leaving link was turned into a directory"
+
+# 8: the teardown sees the same link the same way: it removes the link, not
+#    what the link points at.
+mkdir -p "$outside/keep"
+echo "valuable" >"$outside/keep/valuable"
+"$ctl" --socket="$wrk/ctl.sock" start link.service >/dev/null || fail "8: start"
+wait_state link.service started
+rmdir "$run/link/sub"
+ln -s "$outside/keep" "$run/link/sub"
+"$ctl" --socket="$wrk/ctl.sock" stop link.service >/dev/null || fail "8: stop"
+wait_state link.service stopped
+[ -e "$run/link/sub" ] && fail "8: the level under the link outlived the service"
+[ -f "$outside/keep/valuable" ] ||
+    fail "8: the teardown deleted what a symlink pointed at"
 
 echo "--- all passed" >&2
