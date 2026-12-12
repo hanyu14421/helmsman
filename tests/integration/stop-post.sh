@@ -28,16 +28,19 @@ fail() {
 
 units=$wrk/units
 mkdir -p "$units"
-mark=$wrk/mark
+fin=$wrk/fin
+cra=$wrk/cra
+sto=$wrk/sto
+nev=$wrk/nev
 
 # A oneshot that finishes: two commands, in order.
 cat >"$units/finisher.service" <<UNIT
 [Service]
 Type=oneshot
 AutoStart=no
-ExecStart=/bin/sh -c 'echo run >>$mark'
-ExecStopPost=/bin/sh -c 'echo first >>$mark'
-ExecStopPost=/bin/sh -c 'echo second >>$mark'
+ExecStart=/bin/sh -c 'echo run >>$fin'
+ExecStopPost=/bin/sh -c 'echo first >>$fin'
+ExecStopPost=/bin/sh -c 'echo second >>$fin'
 UNIT
 
 # A crash. Same tail.
@@ -46,7 +49,7 @@ cat >"$units/crasher.service" <<UNIT
 Type=oneshot
 AutoStart=no
 ExecStart=/bin/sh -c 'exit 5'
-ExecStopPost=/bin/sh -c 'echo crashed >>$mark'
+ExecStopPost=/bin/sh -c 'echo crashed >>$cra'
 UNIT
 
 # A requested stop, with the cleanup failing: the unit is stopped, and the
@@ -56,7 +59,7 @@ cat >"$units/stopper.service" <<UNIT
 Type=simple
 AutoStart=no
 ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStopPost=/bin/sh -c 'echo stopped >>$mark'
+ExecStopPost=/bin/sh -c 'echo stopped >>$sto'
 ExecStopPost=/bin/false
 TimeoutStopSec=5s
 UNIT
@@ -68,7 +71,7 @@ Type=simple
 AutoStart=no
 ExecStartPre=/bin/false
 ExecStart=/bin/true
-ExecStopPost=/bin/sh -c 'echo never-ran >>$mark'
+ExecStopPost=/bin/sh -c 'echo never-ran >>$nev'
 UNIT
 
 ctl_sock=$wrk/control
@@ -122,22 +125,31 @@ while :; do
     sleep 0.05
 done
 
-# The tail runs after the state has settled, so wait for the file rather than
-# for the state machine.
-i=0
-while [ ! -f "$mark" ] || [ "$(wc -l <"$mark")" -lt 6 ]; do
-    i=$((i + 1))
-    [ "$i" -gt 100 ] && fail "the tails never all ran: $(cat "$mark" 2>/dev/null)"
-    sleep 0.05
-done
+# Each service writes its own file: three of them run at once, and a shared
+# file would make "line 2 is first" a race, not a check.
+wait_line() {
+    file=$1
+    want=$2
+    i=0
+    while :; do
+        grep -qx "$want" "$file" 2>/dev/null && return 0
+        i=$((i + 1))
+        [ "$i" -gt 100 ] &&
+            fail "$want never appeared in $file: $(cat "$file" 2>/dev/null)"
+        sleep 0.05
+    done
+}
 
-grep -qx run "$mark" || fail "finisher's own run is missing"
-[ "$(sed -n '1p' "$mark")" = run ] || fail "order: $(cat "$mark")"
-[ "$(sed -n '2p' "$mark")" = first ] || fail "order: $(cat "$mark")"
-[ "$(sed -n '3p' "$mark")" = second ] || fail "order: $(cat "$mark")"
-grep -qx crashed "$mark" || fail "a crash did not run its tail"
-grep -qx stopped "$mark" || fail "a requested stop did not run its tail"
-grep -qx never-ran "$mark" || fail "a failed start did not run its tail"
+wait_line "$fin" second
+wait_line "$cra" crashed
+wait_line "$sto" stopped
+wait_line "$nev" never-ran
+
+# Order inside one service's own list: the run, then the two commands.
+[ "$(sed -n '1p' "$fin")" = run ] || fail "order: $(cat "$fin")"
+[ "$(sed -n '2p' "$fin")" = first ] || fail "order: $(cat "$fin")"
+[ "$(sed -n '3p' "$fin")" = second ] || fail "order: $(cat "$fin")"
+[ "$(sed -n '4p' "$fin")" = "" ] || fail "a step ran twice: $(cat "$fin")"
 
 # The failing cleanup changed nothing: the unit is stopped, not failed.
 grep -qE "(^|;)stopper.service=stopped(;|$)" "$wrk/list" ||
