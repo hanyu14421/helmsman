@@ -171,7 +171,9 @@ kept across a `Restart=`, because the unit never went down. The state ones are
 never removed by us: that is what state means. `RuntimeDirectoryMode=` and
 `StateDirectoryMode=` set the mode of the directory the unit named (default
 0755); the parents the manager had to invent are 0755 plumbing. Names must be
-relative and free of `..` -- the loader refuses the rest with a line number.
+relative, with no `.` or `..` component and no `:` -- the loader refuses the
+rest with a line number, and `.` is refused for a reason of its own: it names
+the runtime root itself, and the teardown walks down from there.
 There is no `User=` yet, so nothing is chowned: the directory belongs to
 whoever the manager is. `--runtime-dir=` and `--state-dir=` move the two roots
 for tests and containers.

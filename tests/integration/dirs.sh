@@ -119,7 +119,8 @@ wait_state app.service stopped
 
 # 4: a name that is absolute, or walks up, is refused by the checker with a
 #    line number instead of being built into a path.
-for bad in "/etc/passwd" "../escape"; do
+# "." alone is the root: a teardown built from it would walk down from there.
+for bad in "/etc/passwd" "../escape" "." "a/." "a:b"; do
     cat >"$wrk/bad.service" <<UNIT
 [Service]
 Type=simple

@@ -293,28 +293,6 @@ static bool valid_unit_name(const char *name)
     return strlen(name) < HS_GRAPH_NAME_MAX;
 }
 
-/* Directory names the manager will build a path from: relative, no "..".
- * Checked here so the error carries a line number; dirs.c checks again for
- * callers that never went through this loader. */
-static bool dir_entry_ok(const char *word)
-{
-    const char *p = word;
-
-    if (word[0] == '\0' || word[0] == '/')
-        return false;
-    while (*p) {
-        const char *slash = strchr(p, '/');
-        size_t len = slash ? (size_t)(slash - p) : strlen(p);
-
-        if (len == 0 || (len == 2 && p[0] == '.' && p[1] == '.'))
-            return false;
-        if (!slash)
-            break;
-        p = slash + 1;
-    }
-    return true;
-}
-
 static bool is_dir_field(const struct hs_field *field)
 {
     return strcmp(field->name, "RuntimeDirectory") == 0 ||
@@ -332,7 +310,9 @@ static int check_dir_entries(const struct hs_field *field, const char *value,
         return -ENOMEM;
     for (word = strtok_r(copy, " \t", &save); word;
          word = strtok_r(NULL, " \t", &save)) {
-        if (dir_entry_ok(word))
+        /* The same rule the runtime applies, so the error carries a line
+         * number instead of surfacing as a failed start. */
+        if (hs_relpath_ok(word))
             continue;
         hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                     "not a usable directory name", field->name);

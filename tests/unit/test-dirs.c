@@ -7,6 +7,8 @@
  * where a directory belongs, and the second teardown nobody asked for.
  */
 #include "helmsman/clock.h"
+#include "helmsman/install.h"
+#include "helmsman/unit.h"
 #include "helmsman/service.h"
 #include "helmsman/str.h"
 #include "helmsman/supervise.h"
@@ -92,6 +94,9 @@ static void test_bad_names(void)
 {
     static const char *const bad[] = {
         "../up", "/absolute", "a//b", "a/../b",
+        /* "." is the root itself: the teardown walks down from there, so it
+         * must never reach the tree. */
+        ".", "..", "a/.", "a:", "a:b",
     };
     size_t i;
 
@@ -104,6 +109,55 @@ static void test_bad_names(void)
         HS_EQ_I64(hs_dirs_prepare(&sup, &svc), -EINVAL);
         hs_service_config_free(&svc.cfg);
     }
+}
+
+/* And the loader itself: the same name is refused at load time, where the
+ * diagnostic carries a line number instead of surfacing as a failed start. */
+static void test_loader_refuses_the_root(void)
+{
+    static const char text[] = "[Service]\nType=simple\n"
+                               "ExecStart=/bin/true\nRuntimeDirectory=.\n";
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_diag_init(&diags);
+    hs_service_config_init(&cfg);
+    HS_EQ_ERR(hs_unit_load_kind(text, strlen(text), &cfg, HS_UNIT_SERVICE,
+                               &diags),
+              EINVAL);
+    HS_CHECK(diags.errors >= 1);
+    hs_service_config_free(&cfg);
+}
+
+/* The belt behind the loader: a caller that did not go through it can still
+ * hand us "." -- and the teardown must not treat the root as one of the
+ * unit's own trees. */
+static void test_teardown_defends_the_root(void)
+{
+    struct hs_supervisor sup;
+    struct hs_service svc;
+    char victim[512];
+    char keep[600];
+
+    base(&sup, &svc);
+    (void)snprintf(victim, sizeof(victim), "%s/victim", root);
+    HS_REQUIRE(mkdir(root, 0755) == 0 || errno == EEXIST);
+    (void)mkdir(victim, 0755);
+    (void)snprintf(keep, sizeof(keep), "%s/keep", victim);
+    {
+        FILE *f = fopen(keep, "w");
+
+        HS_REQUIRE(f != NULL);
+        (void)fputs("keep\n", f);
+        (void)fclose(f);
+    }
+    push(&svc.cfg.runtime_directory, ".");
+    hs_dirs_teardown(&svc);
+    HS_CHECK(access(keep, F_OK) == 0);
+    HS_CHECK(access(victim, F_OK) == 0);
+    hs_service_config_free(&svc.cfg);
+    (void)unlink(keep);
+    (void)rmdir(victim);
 }
 
 static void test_creates_and_names(void)
@@ -295,6 +349,8 @@ int main(int argc, char **argv)
         {"bad-arguments", test_bad_arguments},
         {"no-process", test_no_process_no_directories},
         {"bad-names", test_bad_names},
+    {"teardown-root", test_teardown_defends_the_root},
+    {"loader-refuses-dot", test_loader_refuses_the_root},
         {"creates-and-names", test_creates_and_names},
         {"file-in-the-way", test_file_in_the_way},
         {"teardown", test_teardown_removes_the_tree},

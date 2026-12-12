@@ -77,28 +77,6 @@ static void dir_tokens_free(char **v, size_t n)
     free(v);
 }
 
-/* A name the unit author may write: relative, no "..", no empty parts. The
- * loader checks this too, with a line number; this is the belt for callers
- * that did not go through the loader. */
-static bool dir_name_ok(const char *name)
-{
-    const char *p = name;
-
-    if (name[0] == '\0' || name[0] == '/')
-        return false;
-    while (*p) {
-        const char *slash = strchr(p, '/');
-        size_t len = slash ? (size_t)(slash - p) : strlen(p);
-
-        if (len == 0 || (len == 2 && p[0] == '.' && p[1] == '.'))
-            return false;
-        if (!slash)
-            break;
-        p = slash + 1;
-    }
-    return true;
-}
-
 /* mkdir every missing level of `abs`, applying `mode` to the last one only:
  * the parents are plumbing, not the thing the unit asked for. */
 static int mkdir_levels(const char *abs, unsigned mode)
@@ -189,7 +167,9 @@ static int prepare_one(struct hs_strvec *names, const char *root,
             char abs[HS_DIRS_PATH_MAX];
             int n;
 
-            if (!dir_name_ok(words[w])) {
+            /* The loader checks this too, with a line number; this is the
+             * belt for callers that did not go through it. */
+            if (!hs_relpath_ok(words[w])) {
                 hs_log(HS_LOG_ERR,
                        "directory name '%s' is not relative and clean", words[w]);
                 dir_tokens_free(words, nwords);
@@ -310,7 +290,7 @@ void hs_dirs_teardown(struct hs_service *svc)
 {
     size_t i;
 
-    if (!svc || svc->cfg.runtime_directory.len == 0)
+    if (!svc || !svc->sup || svc->cfg.runtime_directory.len == 0)
         return;
     for (i = 0; i < svc->cfg.runtime_directory.len; i++) {
         char **words;
@@ -324,12 +304,17 @@ void hs_dirs_teardown(struct hs_service *svc)
             char abs[HS_DIRS_PATH_MAX];
             int n;
 
-            if (!dir_name_ok(words[w]))
+            if (!hs_relpath_ok(words[w]))
                 continue;
             n = snprintf(abs, sizeof(abs), "%s/%s", svc->sup->runtime_dir,
                          words[w]);
             if (n < 0 || (size_t)n >= sizeof(abs))
                 continue;
+            /* Third belt: no name can name the root itself, but the root is
+             * where everything else lives and this is the one operation that
+             * cannot be undone. */
+            if (strcmp(abs, svc->sup->runtime_dir) == 0) /* GCOVR_EXCL_BR_LINE */
+                continue; /* GCOVR_EXCL_LINE */
             rc = rm_tree(abs, 0);
             if (rc != 0 && rc != -ENOENT)
                 hs_log_errno(HS_LOG_WARN, -rc,

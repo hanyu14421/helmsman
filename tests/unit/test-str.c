@@ -70,12 +70,31 @@ static void test_vec(void)
     hs_strvec_clear(NULL);
 }
 
+static void test_relpath(void)
+{
+    static const char *const good[] = {
+        "app", "app/cache", "app.1", ".hidden", "a-b_c", "x/y/z",
+    };
+    static const char *const bad[] = {
+        "", "/abs", ".", "..", "a/.", "a/..", "a//b", "a/", "./a",
+        "a:b", "a\nb", "a\tb",
+    };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(good); i++)
+        HS_CHECK_MSG(hs_relpath_ok(good[i]), "should accept '%s'", good[i]);
+    for (i = 0; i < HS_ARRAY_LEN(bad); i++)
+        HS_CHECK_MSG(!hs_relpath_ok(bad[i]), "should refuse '%s'", bad[i]);
+    HS_CHECK(!hs_relpath_ok(NULL));
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "duplicate", test_duplicate },
         { "trim", test_trim },
         { "vec", test_vec },
+        { "relpath", test_relpath },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

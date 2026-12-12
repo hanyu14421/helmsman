@@ -53,6 +53,38 @@ void hs_str_rtrim(char *s)
     s[len] = '\0';
 }
 
+bool hs_relpath_ok(const char *name)
+{
+    const char *p;
+
+    if (!name || name[0] == '\0' || name[0] == '/')
+        return false;
+    for (p = name; ; ) {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        size_t i;
+
+        if (len == 0)
+            return false; /* "a//b" or a trailing slash */
+        if (len == 1 && p[0] == '.')
+            return false; /* "." is the root itself */
+        if (len == 2 && p[0] == '.' && p[1] == '.')
+            return false;
+        for (i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)p[i];
+
+            /* ':' separates the directories in $RUNTIME_DIRECTORY, and a
+             * control character would split the environment entry it becomes. */
+            if (c == ':' || c < 0x20 || c == 0x7f)
+                return false;
+        }
+        if (!slash)
+            break;
+        p = slash + 1;
+    }
+    return true;
+}
+
 int hs_strvec_push_dup(struct hs_strvec *vec, const char *s)
 {
     char *copy = hs_strdup(s);
