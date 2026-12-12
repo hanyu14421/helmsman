@@ -44,21 +44,65 @@ static void fixture_close(struct fixture *f)
     hs_loop_destroy(f->loop);
 }
 
-static void quit_now(struct hs_loop *loop, void *user)
+/*
+ * Run the loop until `pred` holds, or until a generous bound. A fixed slice
+ * used to be enough on an idle machine and was not enough under `meson test`
+ * running eight of these at once: the child had not been reaped yet when the
+ * slice ran out, which read as "the failure did not propagate". Waiting for
+ * the condition is both faster when it is already true and independent of how
+ * busy the machine is.
+ */
+/* A service that has left STARTED: a oneshot that finished, or a process that
+ * died. Both are the same event to the scheduler. */
+static bool left_started(void *p)
 {
-    (void)user;
-    hs_loop_quit(loop);
+    struct hs_service *svc = p;
+
+    return svc->rt.state != HS_SVC_STARTED;
 }
 
-/* Run the loop for a bounded time: the services under test are internal and
- * stay started, so "idle" would never be reached. */
-static void run_briefly(struct fixture *f)
+static bool went_depfailed(void *p)
 {
-    if (hs_loop_timer_add(f->loop, hs_clock_monotonic_msec() + 150, quit_now,
-                          NULL, NULL) != 0)
+    struct hs_service *svc = p;
+
+    return svc->rt.state == HS_SVC_STOPPED && svc->rt.reason == HS_STOP_DEPFAILED;
+}
+
+struct wait_ctx {
+    bool (*pred)(void *);
+    void *arg;
+    uint64_t deadline;
+    struct hs_loop_timer *timer;
+};
+
+static void wait_tick(struct hs_loop *loop, void *user)
+{
+    struct wait_ctx *w = user;
+    uint64_t now = hs_clock_monotonic_msec();
+
+    if (w->pred(w->arg) || now >= w->deadline) {
+        hs_loop_quit(loop);
+        return;
+    }
+    if (hs_loop_timer_rearm(w->timer, now + 5) != 0)
+        hs_loop_quit(loop);
+}
+
+static void run_until(struct fixture *f, bool (*pred)(void *), void *arg)
+{
+    struct wait_ctx w = {
+        .pred = pred,
+        .arg = arg,
+        .deadline = hs_clock_monotonic_msec() + 2000,
+        .timer = NULL,
+    };
+
+    if (hs_loop_timer_add(f->loop, hs_clock_monotonic_msec() + 5, wait_tick, &w,
+                          &w.timer) != 0)
         return;
     (void)hs_loop_run(f->loop);
     hs_loop_clear_quit(f->loop);
+    hs_loop_timer_del(w.timer);
 }
 
 static struct hs_service *add(struct fixture *f, const char *name,
@@ -190,7 +234,7 @@ static void test_oneshot_requirement_runs_once(void)
     HS_CHECK(a->waiting_deps);
     HS_EQ_I64(a->rt.state, HS_SVC_STOPPED);
 
-    run_briefly(&f);
+    run_until(&f, left_started, done);
     /* Once it completed, the parked start went through. */
     HS_EQ_I64(done->rt.state, HS_SVC_STOPPED);
     HS_EQ_I64(done->rt.reason, HS_STOP_NORMAL);
@@ -209,7 +253,7 @@ static void test_failed_oneshot_dependency(void)
     needs(a, "fails", true);
     HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), EAGAIN);
-    run_briefly(&f);
+    run_until(&f, went_depfailed, a);
     HS_EQ_I64(a->rt.state, HS_SVC_STOPPED);
     HS_EQ_I64(a->rt.reason, HS_STOP_DEPFAILED);
     fixture_close(&f);
@@ -219,15 +263,17 @@ static void test_wants_failure_is_ignored(void)
 {
     struct fixture f;
     struct hs_service *a;
+    struct hs_service *want;
 
     HS_REQUIRE(fixture_open(&f));
     add_oneshot(&f, "fails.service", "/bin/false");
+    want = hs_supervisor_service_at(f.sup, 0);
     a = add(&f, "top.service", HS_SVC_TYPE_INTERNAL);
     needs(a, "fails", false);
     HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
-    run_briefly(&f);
+    run_until(&f, left_started, want);
     /* The want failed; the service that wanted it did not. */
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
     fixture_close(&f);
@@ -339,7 +385,7 @@ static void test_requires_failure_keeps_dependent(void)
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
     HS_EQ_I64(base->rt.state, HS_SVC_STARTED);
 
-    run_briefly(&f);
+    run_until(&f, left_started, base);
     /* The requirement died; Requires= never promised otherwise. This used to
      * stop the dependent, because the failure path walked the start edges. */
     HS_EQ_I64(base->rt.state, HS_SVC_STOPPED);
@@ -362,7 +408,7 @@ static void test_binds_to_failure_takes_dependent(void)
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
 
-    run_briefly(&f);
+    run_until(&f, left_started, base);
     HS_CHECK(hs_state_is_failed(&base->rt));
     HS_EQ_I64(a->rt.state, HS_SVC_STOPPED);
     fixture_close(&f);
@@ -384,7 +430,7 @@ static void test_part_of_failure_takes_dependent(void)
     HS_EQ_ERR(hs_supervisor_start(f.sup, base), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
 
-    run_briefly(&f);
+    run_until(&f, left_started, base);
     /* The whole went down without being asked to, and the part followed --
      * the same edge that follows an explicit stop. */
     HS_CHECK(hs_state_is_failed(&base->rt));
