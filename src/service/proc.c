@@ -292,9 +292,19 @@ static int spawn_cmd(const struct hs_service_config *cfg,
              * serves, so it arrives as stdin and stdout. stderr stays what
              * the unit's StandardError= says -- the conversation and the
              * complaints about it are different channels. */
+            /* gcc-13's analyzer calls dup2(conn_fd, 0/1) a leak: the
+             * result is the descriptor the child should keep. Same note as
+             * boot/sys.c. */
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
             if (dup2(conn_fd, STDIN_FILENO) < 0 ||
                 dup2(conn_fd, STDOUT_FILENO) < 0)
                 child_fail(err[1], errno);
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
             if (conn_fd > STDERR_FILENO)
                 (void)close(conn_fd);
         }
