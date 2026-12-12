@@ -31,15 +31,18 @@
 
 #include "supervisor-internal.h"
 
-static void arm_at(struct hs_service *svc, uint64_t deadline)
+/* The handle outlives a firing. A timer that fired has left the active queue
+ * but is still allocated and still on the loop's list of every timer; only
+ * hs_loop_timer_del() takes it off and frees it. Dropping the pointer here
+ * would leak one of those per expiry -- and a service that keeps wedging and
+ * restarting would leak one per restart. The handle is kept, rearmed when the
+ * window is not over, and released by hs_service_watchdog_clear(). */
+static int arm_at(struct hs_service *svc, uint64_t deadline)
 {
-    if (svc->watchdog) {
-        (void)hs_loop_timer_rearm(svc->watchdog, deadline);
-        return;
-    }
-    if (hs_loop_timer_add(svc->sup->loop, deadline, hs_service_watchdog_expire,
-                          svc, &svc->watchdog) != 0)
-        svc->watchdog = NULL;
+    if (svc->watchdog)
+        return hs_loop_timer_rearm(svc->watchdog, deadline);
+    return hs_loop_timer_add(svc->sup->loop, deadline,
+                             hs_service_watchdog_expire, svc, &svc->watchdog);
 }
 
 void hs_service_watchdog_expire(struct hs_loop *loop, void *user)
@@ -48,13 +51,15 @@ void hs_service_watchdog_expire(struct hs_loop *loop, void *user)
     uint64_t now = hs_clock_monotonic_msec();
 
     (void)loop;
-    svc->watchdog = NULL;
     if (svc->cfg.watchdog_ms == 0 || svc->rt.state != HS_SVC_STARTED)
         return;
     if (now < svc->watchdog_last_ms + svc->cfg.watchdog_ms) {
         /* A conservative clock or an early wakeup: nothing has been missed
          * yet, so wait out the rest of the interval instead of firing. */
-        arm_at(svc, svc->watchdog_last_ms + svc->cfg.watchdog_ms);
+        if (arm_at(svc, svc->watchdog_last_ms + svc->cfg.watchdog_ms) != 0)
+            hs_log(HS_LOG_ERR,
+                   "service %s: cannot rearm the watchdog; it is unwatched",
+                   svc->name);
         return;
     }
     hs_log(HS_LOG_ERR, "service %s: no WATCHDOG=1 for %llu ms, ending it",
@@ -75,16 +80,27 @@ void hs_service_watchdog_expire(struct hs_loop *loop, void *user)
     hs_supervisor_report_state(svc);
 }
 
-void hs_service_watchdog_arm(struct hs_service *svc)
+int hs_service_watchdog_arm(struct hs_service *svc)
 {
     if (!svc || svc->cfg.watchdog_ms == 0)
-        return;
+        return 0;
     /* The window starts at "up", not at the fork: time spent preparing is
      * covered by the start budget, which fails a service that never answers
      * READY. Charging both budgets for the same seconds would make the
      * watchdog fire on a service that only started slowly. */
     svc->watchdog_last_ms = hs_clock_monotonic_msec();
-    arm_at(svc, svc->watchdog_last_ms + svc->cfg.watchdog_ms);
+    if (arm_at(svc, svc->watchdog_last_ms + svc->cfg.watchdog_ms) != 0) {
+        /* Say it rather than let a configured watchdog quietly not exist: the
+         * service is up and nothing will ever notice it wedging. There is no
+         * timer to refuse the start with, so the honest answer is a log line
+         * that shares the truth with the operator. */
+        hs_log(HS_LOG_ERR,
+               "service %s: cannot arm the watchdog (WatchdogSec=%llu ms); "
+               "the service runs unwatched",
+               svc->name, (unsigned long long)svc->cfg.watchdog_ms);
+        return -1;
+    }
+    return 0;
 }
 
 void hs_service_watchdog_ping(struct hs_service *svc)
@@ -96,7 +112,9 @@ void hs_service_watchdog_ping(struct hs_service *svc)
      * window is armed when the unit is actually up. */
     if (svc->rt.state != HS_SVC_STARTED)
         return;
-    arm_at(svc, svc->watchdog_last_ms + svc->cfg.watchdog_ms);
+    /* A rearm that fails here has already been reported by the arm that
+     * created the window; repeating it every ping would only drown the log. */
+    (void)arm_at(svc, svc->watchdog_last_ms + svc->cfg.watchdog_ms);
 }
 
 void hs_service_watchdog_clear(struct hs_service *svc)

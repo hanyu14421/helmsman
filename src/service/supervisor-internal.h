@@ -34,7 +34,7 @@ uint64_t hs_service_stop_left_ms(const struct hs_service *svc);
 /* WatchdogSec=, in watchdog.c: arm the window when the unit is up, move it on
  * every WATCHDOG=1, drop it when the unit goes down. `expire` is the loop
  * callback itself; it is exposed only so the arm path can name it. */
-void hs_service_watchdog_arm(struct hs_service *svc);
+int hs_service_watchdog_arm(struct hs_service *svc);
 void hs_service_watchdog_ping(struct hs_service *svc);
 void hs_service_watchdog_clear(struct hs_service *svc);
 void hs_service_watchdog_expire(struct hs_loop *loop, void *user);

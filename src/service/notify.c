@@ -73,7 +73,7 @@ static void report_ready(struct hs_service *svc)
     /* Ready is the moment the start-up commands have something to talk to. */
     if (hs_start_post_begin(svc) < 0)
         hs_start_post_fail(svc, NULL);
-    hs_service_watchdog_arm(svc);
+    (void)hs_service_watchdog_arm(svc);
     hs_supervisor_report_state(svc);
     hs_deps_notify(svc->sup);
     hs_supervisor_maybe_quit(svc->sup);

@@ -96,7 +96,7 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
     if (svc->cfg.type == HS_SVC_TYPE_SIMPLE ||
         svc->cfg.type == HS_SVC_TYPE_EXEC) {
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
-        hs_service_watchdog_arm(svc);
+        (void)hs_service_watchdog_arm(svc);
         /* The start is over: the budget that covered ExecStartPre= and the
          * fork has nothing left to wait for. Leaving it armed would put a
          * start clock on a running service -- and its stop, arriving later,
