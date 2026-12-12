@@ -77,6 +77,17 @@ const struct hs_field hs_service_fields[] = {
       "One command per line; run in order after the unit has stopped, whether "
       "it exited cleanly, crashed, or never started. Failure is logged and "
       "does not change the unit's state."),
+    F("Service", "RuntimeDirectory", HS_FIELD_STRVEC, runtime_directory, NULL,
+      "Directories the manager creates under /run before ExecStartPre=, as "
+      "$RUNTIME_DIRECTORY, and removes when the unit stops. Names are "
+      "relative; \"a/b\" makes both levels."),
+    F("Service", "RuntimeDirectoryMode", HS_FIELD_MODE, runtime_directory_mode,
+      NULL, "Mode of the RuntimeDirectory= directories, octal. Default 0755."),
+    F("Service", "StateDirectory", HS_FIELD_STRVEC, state_directory, NULL,
+      "Directories the manager creates under /var/lib before ExecStartPre=, "
+      "as $STATE_DIRECTORY. They outlive the unit: state is meant to."),
+    F("Service", "StateDirectoryMode", HS_FIELD_MODE, state_directory_mode,
+      NULL, "Mode of the StateDirectory= directories, octal. Default 0755."),
     F("Service", "WorkingDirectory", HS_FIELD_STRING, working_directory, NULL,
       "Directory the program starts in. Empty means /."),
     F("Service", "Environment", HS_FIELD_STRVEC, environment, NULL,

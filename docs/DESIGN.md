@@ -610,6 +610,21 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **一次一个**。`reload_pid > 0` 时第二次请求得到 `-EALREADY`；两条命令并发改同一批配置是作者没要求过的竞态。它是我们自己的子进程，所以 `idle`/`settled`/`quiescent` 都数它；强制关机直接 `SIGKILL` 并置 `reload_abandoned`，让那条退出只清字段、不写一条会让人以为出事的 WARN。
 - **`reload` 无参数仍是重读单元目录**，这是同一个动词原来的含义；有参数才指向一个单元，与 `systemctl reload` 的直觉一致，也不破坏旧脚本。
 
+### 10.0.7 `RuntimeDirectory=` / `StateDirectory=`：目录归管理者负责
+
+服务需要 `/run/foo` 才能把 socket 放进去，于是每个 unit 文件里都长出一行 `ExecStartPre=/usr/bin/install -d -m 0755 /run/foo`。这一行的每一部分都由管理者本来就知道：名字、模式、什么时候该存在、什么时候该消失。所以把它变成一个键。
+
+- **创建在 `ExecStartPre=` 之前**。准备命令常常正是要往这个目录写东西的那一个；如果目录在它之后才出现，"准备"就名不副实。
+- **运行时目录在单元真正停下时删除，且排在 `ExecStopPost=` 之后**。清理脚本的常见工作就是删自己目录里的 socket 文件或 pid 文件——先删目录会让最后一条清理命令失败。
+- **重启不删**。`Restart=` 引起的重启没有让单元"停下"：状态一直是 active（在 our 四态里停在 STARTING→STARTED 之间的一瞬，但从未 STOPPED）。目录和内容都留给下一代，这正是重启与停止的区别。
+- **关机不删**。关机路径在 `after_stop()` 里提前返回（`shutting_down`），后面没有谁还会看这些目录；下一个开机由 `prepare` 重建，幂等。
+- **状态目录永不删除**。它的全部意义是"下次还在"。
+- **不做引用计数**。systemd 允许两个单元共用同一个 `RuntimeDirectory=` 并做引用计数；我们按"一个名字归一个单元"实现：任何一个停止都会删掉它。共用同一目录的两个服务在同一台机器上是配置错误，而不是我们该悄悄妥协的用法。
+- **没有 `User=`，所以不 chown**。目录属于管理者（PID 1，root）；等 `User=` 落地时，chown 与 `RuntimeDirectoryMode=` 一起生效，那时这里才需要第二个决策。
+- **`.socket` / `.timer` / `Type=internal` 上写了这两个键会得到警告**：它们没有进程，环境变量没有接收者。socket 文件的路径本来就在 `ListenStream=` 里。
+
+两个根可以移动（`--runtime-dir=`、`--state-dir=`），否则每个测试都要写 `/run`，而测试进程通常不是 root。名字在装载期检查（带行号），在 `dirs.c` 里再查一次：装载器是给人看的，`dirs.c` 是给路径用的。
+
 ### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）

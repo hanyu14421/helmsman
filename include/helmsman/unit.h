@@ -134,6 +134,17 @@ struct hs_service_config {
     struct hs_cmdline cmd_stop;
     char *working_directory;
     char *log_file;
+    /* RuntimeDirectory= / StateDirectory=: directories the manager makes
+     * before ExecStartPre= and, for the runtime ones, removes when the unit
+     * finally stops. Names are relative and resolved under the manager's
+     * runtime and state roots; the absolute paths also become $RUNTIME_DIRECTORY
+     * and $STATE_DIRECTORY in the service's environment. */
+    struct hs_strvec runtime_directory;
+    struct hs_strvec state_directory;
+    /* The modes of the directories above, octal, default 0755. The same mode
+     * applies to every directory of the list, as in systemd. */
+    unsigned runtime_directory_mode;
+    unsigned state_directory_mode;
     struct hs_strvec environment;
     enum hs_unit_kind kind;
     enum hs_restart_policy restart;

@@ -116,6 +116,25 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
     hs_supervisor_maybe_quit(sup);
 }
 
+int hs_supervisor_set_directory_roots(struct hs_supervisor *sup,
+                                      const char *runtime, const char *state)
+{
+    if (!sup)
+        return -EINVAL;
+    if (runtime && runtime[0] != '\0') {
+        if (strlen(runtime) >= sizeof(sup->runtime_dir))
+            return -EINVAL;
+        (void)snprintf(sup->runtime_dir, sizeof(sup->runtime_dir), "%s",
+                       runtime);
+    }
+    if (state && state[0] != '\0') {
+        if (strlen(state) >= sizeof(sup->state_dir))
+            return -EINVAL;
+        (void)snprintf(sup->state_dir, sizeof(sup->state_dir), "%s", state);
+    }
+    return 0;
+}
+
 int hs_supervisor_set_notify_dir(struct hs_supervisor *sup, const char *dir)
 {
     if (!sup || !dir || dir[0] == '\0')

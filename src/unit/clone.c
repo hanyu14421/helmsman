@@ -104,6 +104,8 @@ int hs_service_config_clone(struct hs_service_config *dst,
     Z(exec_start_pre);
     Z(exec_start_post);
     Z(exec_stop_post);
+    Z(runtime_directory);
+    Z(state_directory);
     Z(wanted_by);
     Z(listen_stream);
     Z(listen_datagram);
@@ -144,6 +146,9 @@ int hs_service_config_clone(struct hs_service_config *dst,
         (rc = clone_vec(&dst->exec_start_pre, &src->exec_start_pre)) != 0 ||
         (rc = clone_vec(&dst->exec_start_post, &src->exec_start_post)) != 0 ||
         (rc = clone_vec(&dst->exec_stop_post, &src->exec_stop_post)) != 0 ||
+        (rc = clone_vec(&dst->runtime_directory,
+                        &src->runtime_directory)) != 0 ||
+        (rc = clone_vec(&dst->state_directory, &src->state_directory)) != 0 ||
         (rc = clone_vec(&dst->wanted_by, &src->wanted_by)) != 0 ||
         (rc = clone_vec(&dst->listen_stream, &src->listen_stream)) != 0 ||
         (rc = clone_vec(&dst->listen_datagram, &src->listen_datagram)) != 0 ||

@@ -95,8 +95,11 @@ void hs_stop_post_exit(struct hs_service *svc, int status)
                      "service %s: cannot run ExecStopPost", svc->name);
         return;
     }
-    if (rc == 0)
+    if (rc == 0) {
+        /* The cleanup is spent: the runtime directories may go now. */
+        hs_dirs_maybe_teardown(svc);
         hs_supervisor_maybe_quit(svc->sup);
+    }
     else if (rc > 0)
         hs_service_deadline_stop_post(svc);
 }

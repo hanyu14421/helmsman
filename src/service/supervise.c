@@ -96,6 +96,8 @@ int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out)
     sup->boot_ms = hs_clock_monotonic_msec();
     (void)snprintf(sup->notify_dir, sizeof(sup->notify_dir), "%s",
                    HS_NOTIFY_DIR);
+    (void)snprintf(sup->runtime_dir, sizeof(sup->runtime_dir), "%s", "/run");
+    (void)snprintf(sup->state_dir, sizeof(sup->state_dir), "%s", "/var/lib");
     sup->signal_fd = -1;
 
     (void)sigemptyset(&mask);
@@ -476,6 +478,14 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     if (rc != 0) {
         hs_log(HS_LOG_ERR, "service %s: cannot start from %s", svc->name,
                hs_state_name(svc->rt.state));
+        return rc;
+    }
+    /* The directories come before the first command that might want them:
+     * RuntimeDirectory= and StateDirectory= exist for ExecStartPre= too. */
+    rc = hs_dirs_prepare(sup, svc);
+    if (rc != 0) {
+        (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+        hs_service_after_stop(svc);
         return rc;
     }
 

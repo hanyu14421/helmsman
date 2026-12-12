@@ -112,6 +112,11 @@ struct hs_supervisor {
     size_t ntemplates;
     size_t count;
     char notify_dir[HS_NOTIFY_DIR_MAX];
+    /* Prefixes for RuntimeDirectory= and StateDirectory=. Absolute paths in
+     * the unit file are built from these, so the same code works on a test
+     * tree and on a real machine. */
+    char runtime_dir[HS_DIRS_ROOT_MAX];
+    char state_dir[HS_DIRS_ROOT_MAX];
     int signal_fd;
     /* Monotonic milliseconds at construction: the reference for OnBootSec=. */
     uint64_t boot_ms;
@@ -131,6 +136,11 @@ struct hs_supervisor {
 
 /* Defined in supervise.c: tell subscribers a service changed state. */
 void hs_service_announce(const struct hs_service *svc, bool failed);
+
+/* Defined in dirs.c. */
+int hs_dirs_prepare(struct hs_supervisor *sup, struct hs_service *svc);
+void hs_dirs_teardown(struct hs_service *svc);
+void hs_dirs_maybe_teardown(struct hs_service *svc);
 
 /* Defined in supervise.c: drop a service's restart timer, and tell subscribers
  * it changed state. Both are used by the shutdown pass in stop-all.c. */

@@ -129,6 +129,13 @@ void hs_service_after_stop(struct hs_service *svc)
         (void)hs_supervisor_start_with_deps(sup, svc);
         return;
     }
+    /* The unit is not coming back, so its runtime directories are owed a
+     * removal -- but after ExecStopPost= has had its look at them, because a
+     * cleanup script that wants to remove its own socket file needs the
+     * directory to still be there. Without a cleanup this removes them now. */
+    svc->dirs_remove_pending = true;
+    hs_dirs_maybe_teardown(svc);
+
     /* This stop is final: it is not a restart, and nothing is waiting to bring
      * the service back. Whatever sits on the other end of a stop edge follows
      * it down now -- and a failure is a stop too, which is why Requires= being

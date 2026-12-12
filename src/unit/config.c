@@ -43,6 +43,11 @@ void hs_service_config_init(struct hs_service_config *cfg)
      * a public socket is a way to run out of memory one connection at a
      * time. 0 still means no limit, for whoever asks for it explicitly. */
     cfg->max_connections = 64;
+    /* Directories are 0755 unless the unit says otherwise: readable by
+     * everyone, writable by the owner, which is what a service that hands a
+     * socket to another user needs. */
+    cfg->runtime_directory_mode = 0755;
+    cfg->state_directory_mode = 0755;
 }
 
 void hs_service_config_free(struct hs_service_config *cfg)
@@ -79,6 +84,8 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->exec_start_pre);
     hs_strvec_clear(&cfg->exec_start_post);
     hs_strvec_clear(&cfg->exec_stop_post);
+    hs_strvec_clear(&cfg->runtime_directory);
+    hs_strvec_clear(&cfg->state_directory);
     hs_strvec_clear(&cfg->wanted_by);
     hs_strvec_clear(&cfg->listen_stream);
     hs_strvec_clear(&cfg->listen_datagram);

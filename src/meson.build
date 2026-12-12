@@ -32,6 +32,7 @@ core_sources = files(
   'service/start-post.c',
   'service/reap-aux.c',
   'service/reload.c',
+  'service/dirs.c',
   'service/spawn-main.c',
   'service/deadlines.c',
   'service/exec-pre.c',

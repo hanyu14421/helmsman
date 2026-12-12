@@ -293,6 +293,56 @@ static bool valid_unit_name(const char *name)
     return strlen(name) < HS_GRAPH_NAME_MAX;
 }
 
+/* Directory names the manager will build a path from: relative, no "..".
+ * Checked here so the error carries a line number; dirs.c checks again for
+ * callers that never went through this loader. */
+static bool dir_entry_ok(const char *word)
+{
+    const char *p = word;
+
+    if (word[0] == '\0' || word[0] == '/')
+        return false;
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+
+        if (len == 0 || (len == 2 && p[0] == '.' && p[1] == '.'))
+            return false;
+        if (!slash)
+            break;
+        p = slash + 1;
+    }
+    return true;
+}
+
+static bool is_dir_field(const struct hs_field *field)
+{
+    return strcmp(field->name, "RuntimeDirectory") == 0 ||
+           strcmp(field->name, "StateDirectory") == 0;
+}
+
+static int check_dir_entries(const struct hs_field *field, const char *value,
+                             unsigned lineno, struct hs_diag_list *diags)
+{
+    char *copy = hs_strdup(value);
+    char *word, *save = NULL;
+    int rc = 0;
+
+    if (!copy)
+        return -ENOMEM;
+    for (word = strtok_r(copy, " \t", &save); word;
+         word = strtok_r(NULL, " \t", &save)) {
+        if (dir_entry_ok(word))
+            continue;
+        hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                    "not a usable directory name", field->name);
+        rc = -EINVAL;
+        break;
+    }
+    free(copy);
+    return rc;
+}
+
 static int apply_strvec(struct hs_service_config *cfg,
                         const struct hs_field *field, const char *value,
                         unsigned lineno, struct hs_diag_list *diags)
@@ -310,6 +360,8 @@ static int apply_strvec(struct hs_service_config *cfg,
                     "a name is non-empty, has no '/', and does not start with '.' or '@'");
         return -EINVAL;
     }
+    if (is_dir_field(field) && check_dir_entries(field, value, lineno, diags) != 0)
+        return -EINVAL;
     if (strcmp(field->name, "Environment") == 0) {
         const char *why = NULL;
 

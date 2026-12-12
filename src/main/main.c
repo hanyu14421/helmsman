@@ -42,6 +42,10 @@ struct options {
     bool early_boot;
     const char *root; /* prefix for early-boot probes; "" or a test tree */
     const char *control_path;
+    /* Roots for RuntimeDirectory= and StateDirectory=. Empty means the real
+     * ones; a test tree passes something under mktemp. */
+    const char *runtime_dir;
+    const char *state_dir;
     const char *unit_paths[HS_UNIT_ARGS_MAX];
     size_t unit_count;
     const char *unit_dir_args[HS_UNIT_DIR_ARGS_MAX];
@@ -58,6 +62,9 @@ struct runtime {
      * paths: those are a development fixture, not a directory to rescan. */
     struct hs_unit_dirs reload;
     bool reload_set;
+    /* Copied from the options so every supervisor created below gets them. */
+    const char *runtime_dir;
+    const char *state_dir;
     /* What the machine should end up as. Set by `poweroff`/`reboot`/`halt`,
      * by the immediate signal verbs, and by ctrl-alt-del; NONE while the
      * manager is only running. */
@@ -79,6 +86,8 @@ static void usage(FILE *out)
         "  --early-boot                            run the S0..S4 stage machine, then continue\n"
         "  --root=PATH                             treat PATH as / for --early-boot (testing)\n"
         "  --control=PATH                          serve the control socket at PATH\n"
+        "  --runtime-dir=DIR                       root for RuntimeDirectory= (default /run)\n"
+        "  --state-dir=DIR                         root for StateDirectory= (default /var/lib)\n"
         "  --version                               print version and exit\n"
         "  --help                                  print this text and exit\n");
 }
@@ -145,6 +154,14 @@ static int parse_args(int argc, char **argv, struct options *opts)
         }
         if (strncmp(arg, "--control=", 10) == 0) {
             opts->control_path = arg + 10;
+            continue;
+        }
+        if (strncmp(arg, "--runtime-dir=", 14) == 0) {
+            opts->runtime_dir = arg + 14;
+            continue;
+        }
+        if (strncmp(arg, "--state-dir=", 12) == 0) {
+            opts->state_dir = arg + 12;
             continue;
         }
         if (strncmp(arg, "--unit-dir=", 11) == 0) {
@@ -333,6 +350,15 @@ static int install_signal_source(struct runtime *rt)
  * will scan unit directories instead of taking paths, but the load -> link ->
  * start path below is the same one it will use.
  */
+/* Every supervisor gets the roots the command line asked for. One call per
+ * creation site beats threading the options through the loader. */
+static void apply_directory_roots(struct runtime *rt)
+{
+    if (rt->sup && (rt->runtime_dir || rt->state_dir))
+        (void)hs_supervisor_set_directory_roots(rt->sup, rt->runtime_dir,
+                                               rt->state_dir);
+}
+
 static int load_unit(struct runtime *rt, const char *path)
 {
     struct hs_diag_list diags;
@@ -344,6 +370,7 @@ static int load_unit(struct runtime *rt, const char *path)
         hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
         return 1;
     }
+    apply_directory_roots(rt);
     hs_diag_init(&diags);
     rc = hs_supervisor_load_file(rt->sup, path, &diags, err, sizeof(err));
     for (i = 0; i < diags.count; i++) {
@@ -371,6 +398,7 @@ static void load_unit_dirs(struct runtime *rt, const struct options *opts)
         hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
         return;
     }
+    apply_directory_roots(rt);
     for (i = 0; i < opts->unit_dir_count; i++) {
         struct hs_unit_dirs dirs = { opts->unit_dir_args[i],
                                      opts->unit_dir_args[i] };
@@ -558,6 +586,8 @@ int main(int argc, char **argv)
         (void)run_units(&rt, opts.once, opts.control_path != NULL);
     }
 
+    rt.runtime_dir = opts.runtime_dir;
+    rt.state_dir = opts.state_dir;
     if (opts.unit_dir_count > 0) {
         load_unit_dirs(&rt, &opts);
         (void)run_units(&rt, opts.once, opts.control_path != NULL);
@@ -579,6 +609,7 @@ int main(int argc, char **argv)
          * exactly the one a client wants to `load` into. */
         if (!rt.sup && hs_supervisor_new(rt.loop, &rt.sup) != 0)
             hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
+        apply_directory_roots(&rt);
         rc = rt.sup ? hs_control_open(rt.loop, rt.sup, opts.control_path, &rt.ctl)
                     : -EINVAL;
         if (rc < 0)

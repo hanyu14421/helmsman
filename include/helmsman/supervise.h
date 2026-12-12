@@ -31,6 +31,8 @@
 /* /run/helmsman/notify/ plus a 64-byte name, inside sun_path's 108. */
 #define HS_NOTIFY_PATH_MAX 96
 #define HS_NOTIFY_DIR_MAX 128
+/* Longest --runtime-dir / --state-dir prefix we store. A path, not a tree. */
+#define HS_DIRS_ROOT_MAX 256
 #define HS_NOTIFY_DIR "/run/helmsman/notify"
 #define HS_DEPS_MAX 16
 /* HS_ENV_NAME_MAX / HS_ENV_VALUE_MAX / HS_ENV_MAX live in env.h */
@@ -82,6 +84,9 @@ struct hs_service {
      * of ours that decides nothing about the state. */
     pid_t reload_pid;
     bool reload_abandoned; /* a forced shutdown ended it; its exit says nothing */
+    /* RuntimeDirectory= is owed a removal, once ExecStopPost= is spent: the
+     * cleanup script gets to see its own directory. */
+    bool dirs_remove_pending;
     pid_t start_post_pid;
     size_t start_post_done;
     bool start_post_ran;
@@ -335,6 +340,10 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup);
  * there. Returns -EINVAL for an empty or over-long path.
  */
 int hs_supervisor_set_notify_dir(struct hs_supervisor *sup, const char *dir);
+/* Where RuntimeDirectory= and StateDirectory= are created. Default /run and
+ * /var/lib; a test or a container points them somewhere harmless. */
+int hs_supervisor_set_directory_roots(struct hs_supervisor *sup,
+                                      const char *runtime, const char *state);
 
 /* True when nothing is running and no restart is pending. */
 bool hs_supervisor_idle(const struct hs_supervisor *sup);

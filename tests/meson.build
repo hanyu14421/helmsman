@@ -164,6 +164,13 @@ test('units-dir',
   timeout: 60,
   suite: 'integration')
 
+test('dirs',
+  find_program('integration/dirs.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path(),
+         helmsman_check.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('reload',
   find_program('integration/reload.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path(),

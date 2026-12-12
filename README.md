@@ -136,8 +136,8 @@ Type=simple
 ExecStart=/usr/sbin/sshd -D -e "LogLevel VERBOSE"
 Environment=PATH=/usr/sbin:/bin
 Restart=on-failure
+RuntimeDirectory=sshd
 ExecStartPre=/bin/sh -c 'sshd -t || exit 1'
-ExecStartPre=/usr/bin/install -d -m 0755 /run/sshd
 ExecStartPost=/bin/sh -c 'echo started >> /run/sshd.state'
 ExecStop=/usr/sbin/sshd -T -t
 ExecStopPost=/bin/rm -f /run/sshd.pid
@@ -160,6 +160,21 @@ start budget, not the boot, and the budget ends the moment a `Type=simple`
 service is up, so the stop timeout that comes later gets its own clock.
 A unit with no process of its own (`Type=internal`, a `.socket`, a
 `.timer`) cannot run them: the loader warns instead of ignoring the lines.
+
+`RuntimeDirectory=` and `StateDirectory=` name directories the manager makes
+for the unit instead: `/run/<name>` before `ExecStartPre=` runs, `/var/lib/<name>`
+the same way, with the absolute paths in `$RUNTIME_DIRECTORY` and
+`$STATE_DIRECTORY` (`a:b` when there are several, and `a/b` in a name makes
+both levels). The runtime ones are removed when the unit finally stops --
+after `ExecStopPost=`, so a cleanup script still sees its own directory -- and
+kept across a `Restart=`, because the unit never went down. The state ones are
+never removed by us: that is what state means. `RuntimeDirectoryMode=` and
+`StateDirectoryMode=` set the mode of the directory the unit named (default
+0755); the parents the manager had to invent are 0755 plumbing. Names must be
+relative and free of `..` -- the loader refuses the rest with a line number.
+There is no `User=` yet, so nothing is chowned: the directory belongs to
+whoever the manager is. `--runtime-dir=` and `--state-dir=` move the two roots
+for tests and containers.
 
 `ExecStartPost=` runs once the main process is up: after the fork for
 `Type=simple`, after `READY=1` for `Type=notify`, and after a successful
