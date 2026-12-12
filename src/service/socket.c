@@ -164,8 +164,11 @@ static bool serves(const struct hs_service *sock, const char *name)
 }
 
 static int bind_unix(const char *path, int type,
-                     const struct hs_socket_opts *opts, int *out)
+                     const struct hs_socket_opts *opts, int *out,
+                     dev_t *odev, ino_t *oino)
 {
+    dev_t dev = 0;
+    ino_t ino = 0;
     struct sockaddr_un sa;
     bool abstract = path[0] == '@';
     size_t len = strlen(path);
@@ -191,14 +194,13 @@ static int bind_unix(const char *path, int type,
          * manager could have made is a leftover: a regular file, a symlink or
          * another user's socket is a collision, and deleting it to get our
          * way would be destroying someone else's file. */
-        struct stat st;
+        int rc = hs_socket_file_clear(path);
 
-        if (lstat(path, &st) == 0) {
-            if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
-                (void)close(fd);
-                return -EEXIST;
-            }
-            (void)unlink(path);
+        if (rc != 0) {
+            if (rc == -EEXIST)
+                hs_socket_file_warn_foreign(path);
+            (void)close(fd);
+            return rc;
         }
         memcpy(sa.sun_path, path, len + 1);
     }
@@ -209,6 +211,14 @@ static int bind_unix(const char *path, int type,
         return rc;
     }
     if (!abstract) {
+        /* From here on the name is this run's file, and only this file may be
+         * removed on the way out. */
+        int id_rc = hs_socket_file_identify(path, &dev, &ino);
+
+        if (id_rc != 0) {
+            (void)close(fd);
+            return id_rc;
+        }
         /* Ownership first, then the mode: chown clears the set-id bits, so
          * doing it the other way round would silently lose them. */
         if ((opts && opts->user) || (opts && opts->group)) {
@@ -233,7 +243,7 @@ static int bind_unix(const char *path, int type,
                              opts->user ? opts->user : "-",
                              opts->group ? opts->group : "-");
                 (void)close(fd);
-                (void)unlink(path);
+                hs_socket_file_remove(path, dev, ino);
                 return rc;
             }
         }
@@ -243,7 +253,7 @@ static int bind_unix(const char *path, int type,
             int rc = -errno;
 
             (void)close(fd);
-            (void)unlink(path);
+            hs_socket_file_remove(path, dev, ino);
             return rc;
         }
     }
@@ -256,18 +266,25 @@ static int bind_unix(const char *path, int type,
 
             (void)close(fd);
             if (!abstract)
-                (void)unlink(path);
+                hs_socket_file_remove(path, dev, ino);
             return rc;
         }
     }
     *out = fd;
+    /* The identity is optional: the parser tests bind without caring which
+     * inode the name ended up as. */
+    if (odev)
+        *odev = dev;
+    if (oino)
+        *oino = ino;
     return 0;
 }
 
 /* "[::1]:80", "1.2.3.4:80", ":80", "*:80". A bare "::1" is not split: an IPv6
  * address has colons of its own, so it has to be bracketed. */
 static int bind_inet(const char *spec, int type,
-                     const struct hs_socket_opts *opts, int *out)
+                     const struct hs_socket_opts *opts, int *out,
+                     dev_t *odev, ino_t *oino)
 {
     char host[64];
     const char *colon = strrchr(spec, ':');
@@ -344,6 +361,10 @@ static int bind_inet(const char *spec, int type,
         return rc;
     }
     *out = fd;
+    if (odev)
+        *odev = 0;
+    if (oino)
+        *oino = 0;
     return 0;
 }
 
@@ -351,7 +372,8 @@ static int bind_inet(const char *spec, int type,
  * descriptor comes back non-blocking and close-on-exec so it can be handed to
  * the loop and passed on deliberately. */
 int hs_socket_bind(const char *spec, bool stream,
-                   const struct hs_socket_opts *opts, int *out)
+                   const struct hs_socket_opts *opts, int *out, dev_t *dev,
+                   ino_t *ino)
 {
     int type = stream ? SOCK_STREAM : SOCK_DGRAM;
     int fd = -1;
@@ -359,10 +381,14 @@ int hs_socket_bind(const char *spec, bool stream,
 
     if (!spec || !spec[0])
         return -EINVAL;
+    if (dev)
+        *dev = 0;
+    if (ino)
+        *ino = 0;
     if (spec[0] == '/' || spec[0] == '@')
-        rc = bind_unix(spec, type, opts, &fd);
+        rc = bind_unix(spec, type, opts, &fd, dev, ino);
     else
-        rc = bind_inet(spec, type, opts, &fd);
+        rc = bind_inet(spec, type, opts, &fd, dev, ino);
     if (rc != 0)
         return rc;
     /* The two helpers only set *out on success; the check is for the
@@ -527,14 +553,9 @@ static void close_all(struct hs_service *svc)
             (void)close(svc->listen[i].fd);
             svc->listen[i].fd = -1;
         }
-        if (svc->listen[i].spec[0] == '/') {
-            struct stat st;
-
-            if (lstat(svc->listen[i].spec, &st) == 0 &&
-                st.st_dev == svc->listen[i].dev &&
-                st.st_ino == svc->listen[i].ino)
-                (void)unlink(svc->listen[i].spec);
-        }
+        if (svc->listen[i].spec[0] == '/')
+            hs_socket_file_remove(svc->listen[i].spec, svc->listen[i].dev,
+                                  svc->listen[i].ino);
     }
     svc->nlisten = 0;
 }
@@ -571,30 +592,14 @@ int hs_socket_open(struct hs_service *svc)
                 break;
             }
             l = &svc->listen[svc->nlisten];
-            rc = hs_socket_bind(vec->items[k], i == 0, &opts, &l->fd);
+            rc = hs_socket_bind(vec->items[k], i == 0, &opts, &l->fd, &l->dev,
+                                &l->ino);
             if (rc != 0) {
                 hs_log_errno(HS_LOG_ERR, -rc, "socket %s: cannot listen on %s",
                              svc->name, vec->items[k]);
                 break;
             }
             (void)snprintf(l->spec, sizeof(l->spec), "%s", vec->items[k]);
-            l->dev = 0;
-            l->ino = 0;
-            if (l->spec[0] == '/') {
-                struct stat st;
-
-                if (lstat(l->spec, &st) != 0) {
-                    rc = -errno;
-                    hs_log_errno(HS_LOG_ERR, -rc,
-                                 "socket %s: cannot identify %s", svc->name,
-                                 l->spec);
-                    (void)close(l->fd);
-                    l->fd = -1;
-                    break;
-                }
-                l->dev = st.st_dev;
-                l->ino = st.st_ino;
-            }
             svc->nlisten++;
         }
     }

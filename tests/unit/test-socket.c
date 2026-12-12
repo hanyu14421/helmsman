@@ -132,12 +132,12 @@ static void bind_errors(void)
     int fd = -1;
 
     /* No colon: not an address. */
-    HS_REQUIRE(hs_socket_bind("nonsense", true, NULL, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("", true, NULL, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("nonsense", true, NULL, &fd, NULL, NULL) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("", true, NULL, &fd, NULL, NULL) == -EINVAL);
     /* A port that is not a port. */
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:", true, NULL, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:http", true, NULL, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:70000", true, NULL, &fd) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:", true, NULL, &fd, NULL, NULL) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:http", true, NULL, &fd, NULL, NULL) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:70000", true, NULL, &fd, NULL, NULL) == -EINVAL);
     /* A path that cannot fit into sun_path. */
     {
         char long_path[160];
@@ -145,7 +145,7 @@ static void bind_errors(void)
         memset(long_path, 'a', sizeof(long_path) - 8);
         long_path[0] = '/';
         (void)strcpy(long_path + sizeof(long_path) - 8, ".sock");
-        HS_REQUIRE(hs_socket_bind(long_path, true, NULL, &fd) ==
+        HS_REQUIRE(hs_socket_bind(long_path, true, NULL, &fd, NULL, NULL) ==
                    -ENAMETOOLONG);
     }
 }
@@ -162,7 +162,7 @@ static void bind_works(void)
 
     /* A Unix stream socket nobody can reach is the default: the manager owns
      * what it created. */
-    HS_REQUIRE(hs_socket_bind(path, true, NULL, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind(path, true, NULL, &fd, NULL, NULL) == 0);
     HS_REQUIRE(fd >= 3);
     HS_REQUIRE(fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode));
     HS_REQUIRE(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
@@ -174,7 +174,7 @@ static void bind_works(void)
     {
         struct hs_socket_opts anyone = { .mode = 0666 };
 
-        HS_REQUIRE(hs_socket_bind(path, false, &anyone, &fd) == 0);
+        HS_REQUIRE(hs_socket_bind(path, false, &anyone, &fd, NULL, NULL) == 0);
     }
     HS_REQUIRE(stat(path, &st) == 0 && (st.st_mode & 0777) == 0666);
     (void)close(fd);
@@ -184,7 +184,7 @@ static void bind_works(void)
     {
         struct hs_socket_opts group = { .mode = 0660 };
 
-        HS_REQUIRE(hs_socket_bind(path, true, &group, &fd) == 0);
+        HS_REQUIRE(hs_socket_bind(path, true, &group, &fd, NULL, NULL) == 0);
     }
     HS_REQUIRE(stat(path, &st) == 0 && (st.st_mode & 0777) == 0660);
     (void)close(fd);
@@ -192,7 +192,7 @@ static void bind_works(void)
 
     /* A port on the loopback: 0 asks the kernel for a free one, which is the
      * only spelling a test can use twice. */
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, NULL, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, NULL, &fd, NULL, NULL) == 0);
     HS_REQUIRE(fcntl(fd, F_GETFL) >= 0 && (fcntl(fd, F_GETFL) & O_NONBLOCK));
     (void)close(fd);
     fd = -1;
@@ -208,7 +208,7 @@ static void bind_works(void)
         HS_REQUIRE(f != NULL);
         (void)fputs("not a socket\n", f);
         (void)fclose(f);
-        HS_EQ_I64(hs_socket_bind(path, true, NULL, &fd), -EEXIST);
+        HS_EQ_I64(hs_socket_bind(path, true, NULL, &fd, NULL, NULL), -EEXIST);
         HS_REQUIRE(stat(path, &st) == 0 && !S_ISSOCK(st.st_mode));
         (void)unlink(path);
     }
@@ -225,7 +225,7 @@ static void bind_works(void)
         sa.sun_family = AF_UNIX;
         (void)memcpy(sa.sun_path, path, len + 1);
         HS_REQUIRE(bind(old, (struct sockaddr *)&sa, sizeof(sa)) == 0);
-        HS_REQUIRE(hs_socket_bind(path, true, NULL, &fd) == 0);
+        HS_REQUIRE(hs_socket_bind(path, true, NULL, &fd, NULL, NULL) == 0);
         (void)close(fd);
         (void)close(old);
         fd = -1;
@@ -248,23 +248,23 @@ static void bind_more(void)
 
     /* The abstract namespace: no file, no mode, and the leading NUL is the
      * address itself. */
-    HS_REQUIRE(hs_socket_bind("@hs-test-abstract", true, NULL, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind("@hs-test-abstract", true, NULL, &fd, NULL, NULL) == 0);
     (void)close(fd);
     fd = -1;
 
     /* A bracket that does not close, and a host that is not an address. */
-    HS_REQUIRE(hs_socket_bind("[::1:0", true, NULL, &fd) == -EINVAL);
-    HS_REQUIRE(hs_socket_bind("not.an.address:80", true, NULL, &fd) ==
+    HS_REQUIRE(hs_socket_bind("[::1:0", true, NULL, &fd, NULL, NULL) == -EINVAL);
+    HS_REQUIRE(hs_socket_bind("not.an.address:80", true, NULL, &fd, NULL, NULL) ==
                -EINVAL);
 
     /* Two listeners on one port: the second bind is what proves the error
      * path keeps the first descriptor intact and closes nothing it does not
      * own. */
-    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, NULL, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, NULL, &fd, NULL, NULL) == 0);
     HS_REQUIRE(getsockname(fd, (struct sockaddr *)&sa, &slen) == 0);
     (void)snprintf(bound_port, sizeof(bound_port), "127.0.0.1:%u",
                    (unsigned)ntohs(sa.sin_port));
-    HS_REQUIRE(hs_socket_bind(bound_port, true, NULL, &second) ==
+    HS_REQUIRE(hs_socket_bind(bound_port, true, NULL, &second, NULL, NULL) ==
                -EADDRINUSE);
     HS_REQUIRE(second == -1);
     (void)close(fd);
@@ -330,7 +330,7 @@ static void modes_owners_options(void)
     opts.reuse_port = false;
     opts.free_bind = false;
     opts.pass_credentials = false;
-    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd, NULL, NULL) == 0);
     HS_REQUIRE(stat(path, &st) == 0);
     HS_REQUIRE(st.st_uid == getuid());
     HS_REQUIRE((st.st_mode & 0777) == 0600);
@@ -341,7 +341,7 @@ static void modes_owners_options(void)
     /* A user that does not exist is a bind failure, not a socket owned by
      * root because the chown was skipped. */
     opts.user = "no-such-user-helmsman";
-    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd) < 0);
+    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd, NULL, NULL) < 0);
     HS_REQUIRE(fd == -1);
     /* The file it created before failing must not be left behind. */
     HS_REQUIRE(stat(path, &st) != 0);
@@ -349,7 +349,7 @@ static void modes_owners_options(void)
 
     /* SO_PASSCRED: the service can then read who connected. */
     opts.pass_credentials = true;
-    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind(path, true, &opts, &fd, NULL, NULL) == 0);
     HS_REQUIRE(getsockopt(fd, SOL_SOCKET, SO_PASSCRED, &on, &olen) == 0);
     HS_REQUIRE(on == 1);
     (void)close(fd);
@@ -360,11 +360,11 @@ static void modes_owners_options(void)
     /* IP_FREEBIND: an address that is not on this machine. 192.0.2.0/24 is
      * reserved for documentation and will not come up by accident. */
     opts.free_bind = true;
-    HS_REQUIRE(hs_socket_bind("192.0.2.1:0", true, &opts, &fd) == 0);
+    HS_REQUIRE(hs_socket_bind("192.0.2.1:0", true, &opts, &fd, NULL, NULL) == 0);
     (void)close(fd);
     fd = -1;
     opts.free_bind = false;
-    HS_REQUIRE(hs_socket_bind("192.0.2.1:0", true, &opts, &fd) ==
+    HS_REQUIRE(hs_socket_bind("192.0.2.1:0", true, &opts, &fd, NULL, NULL) ==
                -EADDRNOTAVAIL);
     HS_REQUIRE(fd == -1);
 
@@ -377,11 +377,11 @@ static void modes_owners_options(void)
         int b = -1;
 
         opts.reuse_port = true;
-        HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, &opts, &a) == 0);
+        HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, &opts, &a, NULL, NULL) == 0);
         HS_REQUIRE(getsockname(a, (struct sockaddr *)&sa, &slen) == 0);
         (void)snprintf(port, sizeof(port), "127.0.0.1:%u",
                        (unsigned)ntohs(sa.sin_port));
-        HS_REQUIRE(hs_socket_bind(port, true, &opts, &b) == 0);
+        HS_REQUIRE(hs_socket_bind(port, true, &opts, &b, NULL, NULL) == 0);
         (void)close(a);
         (void)close(b);
     }
@@ -473,15 +473,18 @@ static void socket_keys(void)
     hs_service_config_free(&cfg);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    names();
-    kind_rules();
-    bind_errors();
-    bind_works();
-    bind_more();
-    socket_keys();
-    modes_owners_options();
-    nothing_to_do();
-    return 0;
+    const struct hs_test_case cases[] = {
+        { "names", names },
+        { "kind-rules", kind_rules },
+        { "bind-errors", bind_errors },
+        { "bind-works", bind_works },
+        { "bind-more", bind_more },
+        { "socket-keys", socket_keys },
+        { "modes-owners-options", modes_owners_options },
+        { "nothing-to-do", nothing_to_do },
+    };
+
+    return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
 }

@@ -214,8 +214,15 @@ struct hs_socket_opts {
     bool pass_credentials;
 };
 
+/* socket-file.c: the file an AF_UNIX address names, by identity. */
+int hs_socket_file_clear(const char *path);
+int hs_socket_file_identify(const char *path, dev_t *dev, ino_t *ino);
+void hs_socket_file_remove(const char *path, dev_t dev, ino_t ino);
+void hs_socket_file_warn_foreign(const char *path);
+
 int hs_socket_bind(const char *spec, bool stream,
-                   const struct hs_socket_opts *opts, int *out);
+                   const struct hs_socket_opts *opts, int *out, dev_t *dev,
+                   ino_t *ino);
 int hs_socket_open(struct hs_service *svc);
 void hs_socket_close(struct hs_service *svc);
 void hs_socket_disarm(struct hs_service *svc);

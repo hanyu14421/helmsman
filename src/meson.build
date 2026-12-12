@@ -41,6 +41,7 @@ core_sources = files(
   'service/notify.c',
   'service/watchdog.c',
   'service/socket.c',
+  'service/socket-file.c',
   'service/timer.c',
   'service/after-stop.c',
   'service/supervise.c',
