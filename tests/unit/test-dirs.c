@@ -26,6 +26,8 @@
 
 static char root[] = "/tmp/hs-dirs-test-XXXXXX";
 static char state_root[] = "/tmp/hs-dirs-state-XXXXXX";
+static char cache_root[] = "/tmp/hs-dirs-cache-XXXXXX";
+static char logs_root[] = "/tmp/hs-dirs-logs-XXXXXX";
 
 static void base(struct hs_supervisor *sup, struct hs_service *svc)
 {
@@ -37,6 +39,8 @@ static void base(struct hs_supervisor *sup, struct hs_service *svc)
     svc->cfg.type = HS_SVC_TYPE_SIMPLE;
     (void)snprintf(sup->runtime_dir, sizeof(sup->runtime_dir), "%s", root);
     (void)snprintf(sup->state_dir, sizeof(sup->state_dir), "%s", state_root);
+    (void)snprintf(sup->cache_dir, sizeof(sup->cache_dir), "%s", cache_root);
+    (void)snprintf(sup->logs_dir, sizeof(sup->logs_dir), "%s", logs_root);
 }
 
 static void push(struct hs_strvec *vec, const char *s)
@@ -54,6 +58,45 @@ static const char *env_value(const struct hs_strvec *env, const char *key)
             env->items[i][klen] == '=')
             return env->items[i] + klen + 1;
     return NULL;
+}
+
+/* Cache and logs are made like state and, like state, outlive the stop: the
+ * only thing they share with runtime is the way they are named. */
+static void test_cache_and_logs(void)
+{
+    struct hs_supervisor sup;
+    struct hs_service svc;
+    char path[512];
+
+    base(&sup, &svc);
+    push(&svc.cfg.cache_directory, "app/sub");
+    push(&svc.cfg.logs_directory, "app");
+    svc.cfg.cache_directory_mode = 0700;
+    HS_EQ_I64(hs_dirs_prepare(&sup, &svc), 0);
+    (void)snprintf(path, sizeof(path), "%s/app/sub", cache_root);
+    {
+        struct stat st;
+
+        HS_REQUIRE(stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+        HS_EQ_U64(st.st_mode & 0777, 0700);
+    }
+    (void)snprintf(path, sizeof(path), "%s/app", logs_root);
+    {
+        struct stat st;
+
+        HS_REQUIRE(stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+    }
+    (void)snprintf(path, sizeof(path), "%s/app/sub", cache_root);
+    HS_EQ_STR(env_value(&svc.cfg.environment, "CACHE_DIRECTORY"), path);
+    (void)snprintf(path, sizeof(path), "%s/app", logs_root);
+    HS_EQ_STR(env_value(&svc.cfg.environment, "LOGS_DIRECTORY"), path);
+
+    /* Teardown owes nothing to either of them: it only walks runtime. */
+    hs_dirs_teardown(&svc);
+    HS_REQUIRE(access(path, F_OK) == 0);
+    (void)snprintf(path, sizeof(path), "%s/app/sub", cache_root);
+    HS_REQUIRE(access(path, F_OK) == 0);
+    hs_service_config_free(&svc.cfg);
 }
 
 static void test_bad_arguments(void)
@@ -346,6 +389,7 @@ static void test_deep_tree(void)
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
+        {"cache-and-logs", test_cache_and_logs},
         {"bad-arguments", test_bad_arguments},
         {"no-process", test_no_process_no_directories},
         {"bad-names", test_bad_names},
@@ -360,11 +404,14 @@ int main(int argc, char **argv)
         {"deep-tree", test_deep_tree},
     };
 
-    if (!mkdtemp(root) || !mkdtemp(state_root))
+    if (!mkdtemp(root) || !mkdtemp(state_root) || !mkdtemp(cache_root) ||
+        !mkdtemp(logs_root))
         return 1;
     {
         int rc = hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
 
+        (void)rmdir(cache_root);
+        (void)rmdir(logs_root);
         (void)rmdir(root);
         (void)rmdir(state_root);
         return rc;

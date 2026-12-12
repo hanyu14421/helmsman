@@ -43,16 +43,20 @@ wait_state() {
 
 run=$wrk/run
 state=$wrk/state
+cache=$wrk/cache
+logs=$wrk/logs
 units=$wrk/units
-mkdir -p "$units" "$run" "$state"
+mkdir -p "$units" "$run" "$state" "$cache" "$logs"
 cat >"$units/app.service" <<UNIT
 [Service]
 Type=simple
 RuntimeDirectory=app app/sub
 RuntimeDirectoryMode=0750
 StateDirectory=app
+CacheDirectory=cache/app
+LogsDirectory=log/app
 ExecStartPre=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >"\$d/pre"'
-ExecStart=/bin/sh -c 'printf "%s\\n" "\$RUNTIME_DIRECTORY" >$wrk/runtime.env; printf "%s\\n" "\$STATE_DIRECTORY" >$wrk/state.env; trap "exit 0" TERM; while :; do sleep 1; done'
+ExecStart=/bin/sh -c 'printf "%s\\n" "\$RUNTIME_DIRECTORY" >$wrk/runtime.env; printf "%s\\n" "\$STATE_DIRECTORY" >$wrk/state.env; printf "%s\\n" "\$CACHE_DIRECTORY" >$wrk/cache.env; printf "%s\\n" "\$LOGS_DIRECTORY" >$wrk/logs.env; trap "exit 0" TERM; while :; do sleep 1; done'
 UNIT
 
 # A restart is not a stop: the unit never went down, so its runtime
@@ -75,7 +79,8 @@ ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
 ExecStopPost=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >$wrk/late.seen'
 UNIT
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/ctl.sock" \
-    --runtime-dir="$run" --state-dir="$state" >"$wrk/mgr.log" 2>&1 &
+    --runtime-dir="$run" --state-dir="$state" \
+    --cache-dir="$cache" --log-dir="$logs" >"$wrk/mgr.log" 2>&1 &
 mgr=$!
 i=0
 while [ ! -S "$wrk/ctl.sock" ]; do
@@ -102,6 +107,12 @@ mode=$(stat -c %a "$run/app" 2>/dev/null || stat -f %Lp "$run/app")
     fail "2: \$RUNTIME_DIRECTORY was '$(cat "$wrk/runtime.env")'"
 [ "$(cat "$wrk/state.env")" = "$state/app" ] ||
     fail "2: \$STATE_DIRECTORY was '$(cat "$wrk/state.env")'"
+[ -d "$cache/cache/app" ] || fail "2: $cache/cache/app was not created"
+[ -d "$logs/log/app" ] || fail "2: $logs/log/app was not created"
+[ "$(cat "$wrk/cache.env")" = "$cache/cache/app" ] ||
+    fail "2: \$CACHE_DIRECTORY was '$(cat "$wrk/cache.env")'"
+[ "$(cat "$wrk/logs.env")" = "$logs/log/app" ] ||
+    fail "2: \$LOGS_DIRECTORY was '$(cat "$wrk/logs.env")'"
 
 # 3: the service wrote something into its runtime directory; stopping removes
 #    the whole tree, but state stays.
@@ -110,6 +121,8 @@ mode=$(stat -c %a "$run/app" 2>/dev/null || stat -f %Lp "$run/app")
 wait_state app.service stopped
 [ -e "$run/app" ] && fail "3: the runtime directory outlived the service"
 [ -d "$state/app" ] || fail "3: the state directory was removed with the unit"
+[ -d "$cache/cache/app" ] || fail "3: the cache directory was removed with the unit"
+[ -d "$logs/log/app" ] || fail "3: the logs directory was removed with the unit"
 echo "left" >"$state/app/keep"
 "$ctl" --socket="$wrk/ctl.sock" start app.service >/dev/null || fail "3: restart"
 wait_state app.service started

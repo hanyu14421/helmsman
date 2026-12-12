@@ -639,6 +639,16 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 - **`.` 和 `..` 一样必须拒绝，而且更危险**。`RuntimeDirectory=.` 解析出来就是运行时根本身（`/run/.`），teardown 从它往下递归，一次 `stop` 就把 `/run` 清空——包括 `/run/helmsman` 里的启动状态和别的服务的 socket。`..` 是爬出根，`.` 是根自己；前者越界，后者等于把"删掉这个单元的目录"执行成"删掉所有目录"。同理拒绝 `:`（`$RUNTIME_DIRECTORY` 的分隔符）与控制字符（会把环境条目切断）。teardown 里还有第三道：目标绝对路径等于根本身时跳过。
 
+### 10.0.8 `CacheDirectory=` / `LogsDirectory=`：同一套骨架，另一个根的语义
+
+四个键共用一条实现路径（`dirs.c` 的 `prepare_one()`：切词、校验名字、建目录、拼 `$KEY`），差别只有根和生命周期：
+
+- **根**：`/run`、`/var/lib`、`/var/cache`、`/var/log`，分别可用 `--runtime-dir=` / `--state-dir=` / `--cache-dir=` / `--log-dir=` 覆盖（测试树、容器）。
+- **生命周期**：只有 runtime 在单元最终停止时删除；其余三个与 state 一样永不由管理者删除——缓存可以重建不等于可以替你丢，日志是发生过什么的记录。
+- **名字规则与 Mode**：与 §10.0.7 同源（`hs_relpath_ok()`、默认 0755、只对命名的最后一层生效）。
+
+不做的部分：不做引用计数（同一目录被两个单元命名时各建各的，谁也不删——与 state 一致），不做 `chown`（没有 `User=`）。
+
 ### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）

@@ -42,10 +42,12 @@ struct options {
     bool early_boot;
     const char *root; /* prefix for early-boot probes; "" or a test tree */
     const char *control_path;
-    /* Roots for RuntimeDirectory= and StateDirectory=. Empty means the real
-     * ones; a test tree passes something under mktemp. */
+    /* Roots for the four directory keys. Empty means the real ones; a test
+     * tree passes something under mktemp. */
     const char *runtime_dir;
     const char *state_dir;
+    const char *cache_dir;
+    const char *logs_dir;
     const char *unit_paths[HS_UNIT_ARGS_MAX];
     size_t unit_count;
     const char *unit_dir_args[HS_UNIT_DIR_ARGS_MAX];
@@ -65,32 +67,14 @@ struct runtime {
     /* Copied from the options so every supervisor created below gets them. */
     const char *runtime_dir;
     const char *state_dir;
+    const char *cache_dir;
+    const char *logs_dir;
     /* What the machine should end up as. Set by `poweroff`/`reboot`/`halt`,
      * by the immediate signal verbs, and by ctrl-alt-del; NONE while the
      * manager is only running. */
     struct hs_final_request final;
 };
 
-static void usage(FILE *out)
-{
-    (void)fprintf(out,
-        "usage: helmsman [options]\n"
-        "\n"
-        "options:\n"
-        "  --log-level=err|warn|notice|info|debug  console verbosity (default: info)\n"
-        "  --allow-non-pid1                        run outside PID 1 (development only)\n"
-        "  --unit=FILE                             load a unit; may repeat (development only)\n"
-        "  --unit-dir=DIR                          load every unit in DIR, honouring mask and\n"
-        "                                          enable links; may repeat\n"
-        "  --once                                  exit once startup has settled\n"
-        "  --early-boot                            run the S0..S4 stage machine, then continue\n"
-        "  --root=PATH                             treat PATH as / for --early-boot (testing)\n"
-        "  --control=PATH                          serve the control socket at PATH\n"
-        "  --runtime-dir=DIR                       root for RuntimeDirectory= (default /run)\n"
-        "  --state-dir=DIR                         root for StateDirectory= (default /var/lib)\n"
-        "  --version                               print version and exit\n"
-        "  --help                                  print this text and exit\n");
-}
 
 static bool parse_log_level(const char *text, enum hs_log_level *out)
 {
@@ -129,7 +113,7 @@ static int parse_args(int argc, char **argv, struct options *opts)
         const char *arg = argv[i];
 
         if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
-            usage(stdout);
+            hs_main_usage(stdout);
             return 0;
         }
         if (strcmp(arg, "--version") == 0) {
@@ -164,6 +148,14 @@ static int parse_args(int argc, char **argv, struct options *opts)
             opts->state_dir = arg + 12;
             continue;
         }
+        if (strncmp(arg, "--cache-dir=", 12) == 0) {
+            opts->cache_dir = arg + 12;
+            continue;
+        }
+        if (strncmp(arg, "--log-dir=", 10) == 0) {
+            opts->logs_dir = arg + 10;
+            continue;
+        }
         if (strncmp(arg, "--unit-dir=", 11) == 0) {
             if (opts->unit_dir_count >= HS_UNIT_DIR_ARGS_MAX) {
                 (void)fprintf(stderr, "helmsman: too many --unit-dir options\n");
@@ -188,7 +180,7 @@ static int parse_args(int argc, char **argv, struct options *opts)
             continue;
         }
         (void)fprintf(stderr, "helmsman: unknown option: %s\n", arg);
-        usage(stderr);
+        hs_main_usage(stderr);
         return 2;
     }
     return HS_PARSE_CONTINUE;
@@ -354,9 +346,11 @@ static int install_signal_source(struct runtime *rt)
  * creation site beats threading the options through the loader. */
 static void apply_directory_roots(struct runtime *rt)
 {
-    if (rt->sup && (rt->runtime_dir || rt->state_dir))
+    if (rt->sup && (rt->runtime_dir || rt->state_dir || rt->cache_dir ||
+                    rt->logs_dir))
         (void)hs_supervisor_set_directory_roots(rt->sup, rt->runtime_dir,
-                                               rt->state_dir);
+                                               rt->state_dir, rt->cache_dir,
+                                               rt->logs_dir);
 }
 
 static int load_unit(struct runtime *rt, const char *path)
@@ -588,6 +582,8 @@ int main(int argc, char **argv)
 
     rt.runtime_dir = opts.runtime_dir;
     rt.state_dir = opts.state_dir;
+    rt.cache_dir = opts.cache_dir;
+    rt.logs_dir = opts.logs_dir;
     if (opts.unit_dir_count > 0) {
         load_unit_dirs(&rt, &opts);
         (void)run_units(&rt, opts.once, opts.control_path != NULL);

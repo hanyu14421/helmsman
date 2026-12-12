@@ -227,7 +227,9 @@ int hs_dirs_prepare(struct hs_supervisor *sup, struct hs_service *svc)
     if (!sup || !svc)
         return -EINVAL;
     if (svc->cfg.runtime_directory.len == 0 &&
-        svc->cfg.state_directory.len == 0)
+        svc->cfg.state_directory.len == 0 &&
+        svc->cfg.cache_directory.len == 0 &&
+        svc->cfg.logs_directory.len == 0)
         return 0;
     /* A unit with no process has nobody to hand a directory to. */
     if (svc->cfg.kind != HS_UNIT_SERVICE || svc->cfg.type == HS_SVC_TYPE_INTERNAL)
@@ -237,8 +239,18 @@ int hs_dirs_prepare(struct hs_supervisor *sup, struct hs_service *svc)
                      &svc->cfg.environment);
     if (rc != 0)
         return rc;
-    return prepare_one(&svc->cfg.state_directory, sup->state_dir,
-                       svc->cfg.state_directory_mode, "STATE_DIRECTORY",
+    rc = prepare_one(&svc->cfg.state_directory, sup->state_dir,
+                     svc->cfg.state_directory_mode, "STATE_DIRECTORY",
+                     &svc->cfg.environment);
+    if (rc != 0)
+        return rc;
+    rc = prepare_one(&svc->cfg.cache_directory, sup->cache_dir,
+                     svc->cfg.cache_directory_mode, "CACHE_DIRECTORY",
+                     &svc->cfg.environment);
+    if (rc != 0)
+        return rc;
+    return prepare_one(&svc->cfg.logs_directory, sup->logs_dir,
+                       svc->cfg.logs_directory_mode, "LOGS_DIRECTORY",
                        &svc->cfg.environment);
 }
 

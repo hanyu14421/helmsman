@@ -116,23 +116,32 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
     hs_supervisor_maybe_quit(sup);
 }
 
-int hs_supervisor_set_directory_roots(struct hs_supervisor *sup,
-                                      const char *runtime, const char *state)
+static int set_root(char *dst, size_t cap, const char *src)
 {
+    if (!src || src[0] == '\0')
+        return 0;
+    if (strlen(src) >= cap)
+        return -EINVAL;
+    (void)snprintf(dst, cap, "%s", src);
+    return 0;
+}
+
+int hs_supervisor_set_directory_roots(struct hs_supervisor *sup,
+                                      const char *runtime, const char *state,
+                                      const char *cache, const char *logs)
+{
+    int rc;
+
     if (!sup)
         return -EINVAL;
-    if (runtime && runtime[0] != '\0') {
-        if (strlen(runtime) >= sizeof(sup->runtime_dir))
-            return -EINVAL;
-        (void)snprintf(sup->runtime_dir, sizeof(sup->runtime_dir), "%s",
-                       runtime);
-    }
-    if (state && state[0] != '\0') {
-        if (strlen(state) >= sizeof(sup->state_dir))
-            return -EINVAL;
-        (void)snprintf(sup->state_dir, sizeof(sup->state_dir), "%s", state);
-    }
-    return 0;
+    rc = set_root(sup->runtime_dir, sizeof(sup->runtime_dir), runtime);
+    if (rc == 0)
+        rc = set_root(sup->state_dir, sizeof(sup->state_dir), state);
+    if (rc == 0)
+        rc = set_root(sup->cache_dir, sizeof(sup->cache_dir), cache);
+    if (rc == 0)
+        rc = set_root(sup->logs_dir, sizeof(sup->logs_dir), logs);
+    return rc;
 }
 
 int hs_supervisor_set_notify_dir(struct hs_supervisor *sup, const char *dir)

@@ -346,10 +346,12 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup);
  * there. Returns -EINVAL for an empty or over-long path.
  */
 int hs_supervisor_set_notify_dir(struct hs_supervisor *sup, const char *dir);
-/* Where RuntimeDirectory= and StateDirectory= are created. Default /run and
- * /var/lib; a test or a container points them somewhere harmless. */
+/* Where the four directory keys are created. Defaults are /run, /var/lib,
+ * /var/cache and /var/log; a test or a container points them somewhere
+ * harmless. NULL leaves a root at its default. */
 int hs_supervisor_set_directory_roots(struct hs_supervisor *sup,
-                                      const char *runtime, const char *state);
+                                      const char *runtime, const char *state,
+                                      const char *cache, const char *logs);
 
 /* True when nothing is running and no restart is pending. */
 bool hs_supervisor_idle(const struct hs_supervisor *sup);

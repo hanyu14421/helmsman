@@ -88,6 +88,17 @@ const struct hs_field hs_service_fields[] = {
       "as $STATE_DIRECTORY. They outlive the unit: state is meant to."),
     F("Service", "StateDirectoryMode", HS_FIELD_MODE, state_directory_mode,
       NULL, "Mode of the StateDirectory= directories, octal. Default 0755."),
+    F("Service", "CacheDirectory", HS_FIELD_STRVEC, cache_directory, NULL,
+      "Directories the manager creates under /var/cache before ExecStartPre=, "
+      "as $CACHE_DIRECTORY. Never removed: a cache is worth keeping across "
+      "restarts even though it can be rebuilt."),
+    F("Service", "CacheDirectoryMode", HS_FIELD_MODE, cache_directory_mode,
+      NULL, "Mode of the CacheDirectory= directories, octal. Default 0755."),
+    F("Service", "LogsDirectory", HS_FIELD_STRVEC, logs_directory, NULL,
+      "Directories the manager creates under /var/log before ExecStartPre=, "
+      "as $LOGS_DIRECTORY. Never removed: logs are the record of what happened."),
+    F("Service", "LogsDirectoryMode", HS_FIELD_MODE, logs_directory_mode,
+      NULL, "Mode of the LogsDirectory= directories, octal. Default 0755."),
     F("Service", "WorkingDirectory", HS_FIELD_STRING, working_directory, NULL,
       "Directory the program starts in. Empty means /."),
     F("Service", "Environment", HS_FIELD_STRVEC, environment, NULL,

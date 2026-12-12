@@ -141,10 +141,14 @@ struct hs_service_config {
      * and $STATE_DIRECTORY in the service's environment. */
     struct hs_strvec runtime_directory;
     struct hs_strvec state_directory;
+    struct hs_strvec cache_directory;
+    struct hs_strvec logs_directory;
     /* The modes of the directories above, octal, default 0755. The same mode
      * applies to every directory of the list, as in systemd. */
     unsigned runtime_directory_mode;
     unsigned state_directory_mode;
+    unsigned cache_directory_mode;
+    unsigned logs_directory_mode;
     struct hs_strvec environment;
     enum hs_unit_kind kind;
     enum hs_restart_policy restart;

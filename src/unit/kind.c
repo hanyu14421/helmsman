@@ -199,12 +199,14 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
      * child through its environment and the child is the whole point. A
      * socket unit that wants its socket file in /run keeps saying so with
      * ListenStream=, which is where the path already lives. */
-    if ((cfg->runtime_directory.len > 0 || cfg->state_directory.len > 0) &&
+    if ((cfg->runtime_directory.len > 0 || cfg->state_directory.len > 0 ||
+         cfg->cache_directory.len > 0 || cfg->logs_directory.len > 0) &&
         (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER ||
          cfg->type == HS_SVC_TYPE_INTERNAL))
         hs_diag_add(diags, 0, HS_DIAG_WARN,
-                    "RuntimeDirectory= / StateDirectory= have no effect: this "
-                    "unit starts no process",
+                    "RuntimeDirectory= / StateDirectory= / CacheDirectory= / "
+                    "LogsDirectory= have no effect: this unit starts no "
+                    "process",
                     NULL);
     if (cfg->remain_after_exit && cfg->type != HS_SVC_TYPE_ONESHOT)
         hs_diag_add(diags, 0, HS_DIAG_WARN,

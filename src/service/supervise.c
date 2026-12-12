@@ -97,6 +97,8 @@ int hs_supervisor_new(struct hs_loop *loop, struct hs_supervisor **out)
     (void)snprintf(sup->notify_dir, sizeof(sup->notify_dir), "%s",
                    HS_NOTIFY_DIR);
     (void)snprintf(sup->runtime_dir, sizeof(sup->runtime_dir), "%s", "/run");
+    (void)snprintf(sup->cache_dir, sizeof(sup->cache_dir), "%s", "/var/cache");
+    (void)snprintf(sup->logs_dir, sizeof(sup->logs_dir), "%s", "/var/log");
     (void)snprintf(sup->state_dir, sizeof(sup->state_dir), "%s", "/var/lib");
     sup->signal_fd = -1;
 

@@ -116,6 +116,8 @@ struct hs_supervisor {
      * the unit file are built from these, so the same code works on a test
      * tree and on a real machine. */
     char runtime_dir[HS_DIRS_ROOT_MAX];
+    char cache_dir[HS_DIRS_ROOT_MAX];
+    char logs_dir[HS_DIRS_ROOT_MAX];
     char state_dir[HS_DIRS_ROOT_MAX];
     int signal_fd;
     /* Monotonic milliseconds at construction: the reference for OnBootSec=. */

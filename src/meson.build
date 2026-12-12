@@ -65,7 +65,7 @@ core_sources = files(
   'util/strerror.c',
 )
 
-all_sources = core_sources + files('main/main.c', '../tools/check.c', '../tools/ctl.c')
+all_sources = core_sources + files('main/main.c', 'main/usage.c', '../tools/check.c', '../tools/ctl.c')
 
 # Hard limit from docs/DESIGN.md 3.4. It runs as part of the build, not as a
 # separate CI-only step, so a local `ninja` catches it too.
@@ -82,6 +82,7 @@ libhelmsman_core = static_library('helmsman_core',
 helmsman = executable('helmsman',
   'main/main.c',
   'main/late.c',
+  'main/usage.c',
   line_limit,
   include_directories: inc,
   link_with: libhelmsman_core,

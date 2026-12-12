@@ -296,7 +296,9 @@ static bool valid_unit_name(const char *name)
 static bool is_dir_field(const struct hs_field *field)
 {
     return strcmp(field->name, "RuntimeDirectory") == 0 ||
-           strcmp(field->name, "StateDirectory") == 0;
+           strcmp(field->name, "StateDirectory") == 0 ||
+           strcmp(field->name, "CacheDirectory") == 0 ||
+           strcmp(field->name, "LogsDirectory") == 0;
 }
 
 static int check_dir_entries(const struct hs_field *field, const char *value,

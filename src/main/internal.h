@@ -6,6 +6,11 @@
 #ifndef HELMSMAN_MAIN_INTERNAL_H
 #define HELMSMAN_MAIN_INTERNAL_H
 
+#include <stdio.h>
+
 void hs_main_late_shutdown(void);
+
+/* The --help text. */
+void hs_main_usage(FILE *out);
 
 #endif /* HELMSMAN_MAIN_INTERNAL_H */

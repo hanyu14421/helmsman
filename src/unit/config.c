@@ -48,6 +48,8 @@ void hs_service_config_init(struct hs_service_config *cfg)
      * socket to another user needs. */
     cfg->runtime_directory_mode = 0755;
     cfg->state_directory_mode = 0755;
+    cfg->cache_directory_mode = 0755;
+    cfg->logs_directory_mode = 0755;
 }
 
 void hs_service_config_free(struct hs_service_config *cfg)
@@ -86,6 +88,8 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->exec_stop_post);
     hs_strvec_clear(&cfg->runtime_directory);
     hs_strvec_clear(&cfg->state_directory);
+    hs_strvec_clear(&cfg->cache_directory);
+    hs_strvec_clear(&cfg->logs_directory);
     hs_strvec_clear(&cfg->wanted_by);
     hs_strvec_clear(&cfg->listen_stream);
     hs_strvec_clear(&cfg->listen_datagram);
