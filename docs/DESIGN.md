@@ -493,6 +493,8 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **退出不改状态**：单元已经 stopped，清理脚本失败是一条消息，不是判决。非零只记 `ExecStopPost exited (status N)`，然后照样跑下一条。
 - **不等它，但也不假装它不存在**：重启可以已经在路上；`hs_supervisor_idle()` / `hs_supervisor_settled()` 把 `stop_post_pid` 算进"我这里还有东西在跑"，所以管理器不会在自己的清理命令还活着的时候退出。与 systemd 的差别是可见状态：systemd 在 `deactivating` 里等，我们状态已经 `stopped`——四态里没有第五个"还在收拾"，用 idle/settled 兜住同一件事。
 - **`start` 重置 `stop_post_ran`**：下一代的结束是下一代的尾巴。
+- **清理也受 `TimeoutStopSec=` 约束**：没有人等它，正是它必须有自己的撤回手段的理由。一条 `ExecStopPost=` 挂住会让 `settled` 永远为假——机器因为一个没人在等的脚本而无法下电。所以 `hs_stop_post_begin()` 在第一条命令出去时就把这只单元停止预算装上（`on_stop_post_deadline`），到点 `SIGKILL` 并置 `stop_post_abandoned`；正常跑完或放弃时由 `hs_stop_post_exit()` 清掉。systemd 用同一个 `TimeoutStopSec=` 覆盖 `deactivating`，我们用它覆盖"停止之后"。
+- **`hs_supervisor_stop()` 对 `stop_pid > 0` 幂等**：已经在跑 `ExecStop=` 时再收到一次停止（`STOPPING` 状态下事件返回 0、随后 `pid > 0` 继续往下走）会 spawn 第二个关闭脚本并覆盖 `svc->stop_pid`——第一个 pid 从此不属于任何单元，被 reap 成 `reaped unknown child`，两个脚本同时改同一批文件。关闭脚本是"关一次"的脚本，不是"关几次都行"的脚本。
 
 ### 10.0.0.1 `ExecStartPost=`（在服务起来之后）
 
@@ -547,6 +549,24 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 `TimeoutStartSec=`（默认 90 秒，`0` 表示不设上限）只对 `oneshot` 有实际作用：`simple` 在 fork 之后立刻 `started`，`internal` 根本不起进程，两者都没有"还在启动"的窗口。`oneshot` 停在 `starting` 直到自己退出，所以它也是唯一会被启动预算抓住的形态。
 
 到点的动作是**先记账再动手**：`STARTING → STOPPED/timed-out`，然后 `SIGKILL`。顺序不能反——状态机必须对即将到来的那个退出预先有答案，否则 reap 只能按信号推原因，超时这件事就被抹掉了。选择 `SIGKILL` 而不是先 `SIGTERM` 再等：刚刚用完的就是这个服务自己的预算，再给一段宽限等于凭空发明第二个超时。reap 到这条退出时用 `start_timeout_reap` 跳过状态事件（状态已经有了答案），只把退出状态补进记录（日志因此能显示 `signal 9`），再走一次 `after_stop()` 让 `Restart=` 照常裁决。
+
+### 10.0.3 五个子进程，五个所有者
+
+一个服务在生命周期里最多能同时拥有五个子进程，它们的区别不是实现细节，而是"这个单元现在是什么"的一部分。每一个都必须有：建立点、reap 分派、停止时的处置、预算、以及强制关机时的处置。
+
+| 进程 | 建立 | reuse/reap | 停止时 | 预算 | 强制关机 |
+| --- | --- | --- | --- | --- | --- |
+| 服务本体 `pid` | `spawn_main()` | `on_reap()` 主分支 | `SIGTERM` → 升级 `SIGKILL` | `TimeoutStopSec=` | `SIGKILL` |
+| `ExecStop=` `stop_pid` | `begin_stop()` | `hs_reap_aux()` | 已在进行，只记一次 | `on_stop_deadline`（杀后**重新给满一轮**才升级） | `SIGKILL` |
+| `ExecStartPre=` `pre_pid` | `hs_exec_pre_step()` | `hs_reap_aux()` | `SIGKILL` + `pre_abandoned` | 启动预算 | `SIGKILL` + 标记 |
+| `ExecStartPost=` `start_post_pid` | `hs_start_post_begin()` | `hs_reap_aux()` | `SIGKILL` + `start_post_abandoned` | 启动预算（oneshot 用剩余部分） | `SIGKILL` + 标记 |
+| `ExecStopPost=` `stop_post_pid` | `hs_stop_post_begin()` | `hs_reap_aux()` | 不打断（属上一代，清理应做完） | `TimeoutStopSec=` | `SIGKILL` + 标记 |
+
+三条由这张表直接读出来的规则：
+
+- **`idle` / `settled` / `quiescent` 数全部五个**。少一个，管理器就会在自己的子进程还活着时退出（`settled`）、或把换掉的配置交给按旧列表启动的子进程去回收（`quiescent`）。这三处都曾经各漏过一次。
+- **强制关机必须杀全部五个**，且顺序是"先标记跑完、再 `SIGKILL`"：标记让随后的 reap 只清字段，不推进状态、不再拉起下一条——关机路径上不存在"下一个"。
+- **"杀"和"等"是两件事**。`ExecStop=` 被杀之后重新计一轮预算才升级，是为了让 `TimeoutStopSec=` 仍然表示"给你多久收尾"；代价是最坏情况下的总停止时间是它的两倍，而 systemd 的 `deactivating` 是硬上限。这是一个**已知的取舍**，不是遗漏。
 
 ### 10.1 实现要点（M1 落地）
 

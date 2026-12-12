@@ -31,6 +31,7 @@
 
 static void on_stop_deadline(struct hs_loop *loop, void *user);
 static void on_start_deadline(struct hs_loop *loop, void *user);
+static void on_stop_post_deadline(struct hs_loop *loop, void *user);
 
 /* A fresh timer every time: the handler is part of what is being armed, and
  * re-arming would keep the old one. The allocation is the price of not having
@@ -57,6 +58,13 @@ void hs_service_deadline_clear(struct hs_service *svc)
 void hs_service_deadline_stop(struct hs_service *svc)
 {
     arm(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+}
+
+void hs_service_deadline_stop_post(struct hs_service *svc)
+{
+    if (svc->cfg.stop_timeout_ms == 0)
+        return;
+    arm(svc, svc->cfg.stop_timeout_ms, on_stop_post_deadline);
 }
 
 void hs_service_deadline_kill_wait(struct hs_service *svc)
@@ -134,6 +142,30 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
                          "service %s: SIGKILL of ExecStartPost failed",
                          svc->name);
     }
+}
+
+/* The cleanup after a stop has its own budget: it is the same number
+ * (TimeoutStopSec=) because that is the one the author wrote for "how long may
+ * this unit take to go away", and a cleanup command that hangs is that unit not
+ * going away. Without it a single stuck ExecStopPost= keeps the manager from
+ * ever reaching "settled" -- the machine would not power off because a script
+ * nobody is waiting for never returned. */
+static void on_stop_post_deadline(struct hs_loop *loop, void *user)
+{
+    struct hs_service *svc = user;
+
+    (void)loop;
+    hs_service_deadline_clear(svc);
+    if (svc->stop_post_pid <= 0)
+        return;
+    hs_log(HS_LOG_WARN,
+           "service %s: ExecStopPost still running after %llu ms, killing it",
+           svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
+    svc->stop_post_abandoned = true;
+    svc->stop_post_done = svc->cfg.exec_stop_post.len;
+    if (kill(svc->stop_post_pid, SIGKILL) != 0 && errno != ESRCH)
+        hs_log_errno(HS_LOG_WARN, errno,
+                     "service %s: cannot end its ExecStopPost", svc->name);
 }
 
 static void on_stop_deadline(struct hs_loop *loop, void *user)

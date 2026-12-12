@@ -65,6 +65,7 @@ struct hs_service {
     pid_t stop_post_pid;
     size_t stop_post_done;
     bool stop_post_ran;
+    bool stop_post_abandoned; /* a forced shutdown stopped the cleanup */
     /* ExecStartPost=: the head of a start, one child at a time. For oneshot
      * the unit waits here before it is reported started, so the exit it is
      * holding is kept until the list is spent. For simple and notify the

@@ -605,6 +605,12 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 {
     if (!sup || !svc)
         return -EINVAL;
+    /* An ExecStop= is already the stop. A second request -- a client, then a
+     * shutdown pass -- must join it, not spawn a second command and forget the
+     * first one's pid: that pid would be reaped as somebody else's child, and
+     * the service would get two shutdown scripts racing on the same files. */
+    if (svc->stop_pid > 0)
+        return 0;
     /* Hard dependents go down first: they must not outlive what they need. */
     hs_supervisor_stop_dependents(sup, svc);
     svc->start_pending = false;

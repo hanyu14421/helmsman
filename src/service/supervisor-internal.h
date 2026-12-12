@@ -28,6 +28,7 @@ void hs_service_deadline_stop(struct hs_service *svc);
 void hs_service_deadline_kill_wait(struct hs_service *svc);
 void hs_service_deadline_clear(struct hs_service *svc);
 void hs_service_deadline_start_left(struct hs_service *svc, uint64_t left_ms);
+void hs_service_deadline_stop_post(struct hs_service *svc);
 
 /* The second half of a start, in supervise.c: everything from the readiness
  * channel to the fork. hs_supervisor_start() runs ExecStartPre= first and

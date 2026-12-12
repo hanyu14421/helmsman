@@ -181,7 +181,9 @@ process existed. One command per line, in order, with the service's
 environment and `WorkingDirectory=`; a failing one is logged and changes
 neither the state nor whether the next one runs. Nothing waits on it -- a
 restart may already be on its way -- but the manager does not call itself
-idle while one is still running.
+idle while one is still running. Because nobody waits for it, it is also
+bounded by the unit's `TimeoutStopSec=`: a cleanup that hangs is killed, or a
+machine would refuse to power off because of a script nobody was waiting for.
 
 `Requires=` is a start gate: if the dependency stops, this service keeps
 running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.

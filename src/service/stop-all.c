@@ -71,6 +71,25 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
          * command too, and let its own reap path notice. */
         if (svc->stop_pid > 0)
             (void)kill(svc->stop_pid, SIGKILL);
+        /* The same for every other command a unit can own. Each is marked
+         * spent before the signal, so its exit cannot restart a chain -- a
+         * second ExecStartPre=, the main process, the next cleanup -- on a
+         * unit that is already on its way down. "Stop now" means now. */
+        if (svc->pre_pid > 0) {
+            svc->pre_abandoned = true;
+            svc->pre_done = svc->cfg.exec_start_pre.len;
+            (void)kill(svc->pre_pid, SIGKILL);
+        }
+        if (svc->start_post_pid > 0) {
+            svc->start_post_abandoned = true;
+            svc->start_post_done = svc->cfg.exec_start_post.len;
+            (void)kill(svc->start_post_pid, SIGKILL);
+        }
+        if (svc->stop_post_pid > 0) {
+            svc->stop_post_abandoned = true;
+            svc->stop_post_done = svc->cfg.exec_stop_post.len;
+            (void)kill(svc->stop_post_pid, SIGKILL);
+        }
         /* The SIGKILL about to go out is ours: the record it produces is a
          * stop, not a crash. Without this the reap sees a SIGKILL nobody
          * admits to sending and files the unit as failed on the way down. */

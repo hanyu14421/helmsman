@@ -97,6 +97,13 @@ test('power',
   timeout: 60,
   suite: 'integration')
 
+test('aux-pids',
+  find_program('integration/aux-pids.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path(),
+         rt_signal_helper.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
 test('supervise',
   find_program('integration/supervise.sh'),
   args: [helmsman.full_path(), ignore_term_helper.full_path()],

@@ -54,9 +54,16 @@ void hs_stop_post_begin(struct hs_service *svc)
     svc->stop_post_ran = true;
     svc->stop_post_done = 0;
     rc = hs_stop_post_step(svc);
-    if (rc < 0)
+    if (rc < 0) {
         hs_log_errno(HS_LOG_WARN, -rc,
                      "service %s: cannot run ExecStopPost", svc->name);
+        return;
+    }
+    /* The cleanup runs under the same clock the stop had: it is the unit
+     * still not gone, and nothing waits for this -- which is exactly why a
+     * hung one has to be ended by the manager rather than by hope. */
+    if (rc > 0)
+        hs_service_deadline_stop_post(svc);
 }
 
 /* A command exited. Its status is recorded in the log and nowhere else. */
@@ -65,6 +72,14 @@ void hs_stop_post_exit(struct hs_service *svc, int status)
     int rc;
 
     svc->stop_post_pid = -1;
+    hs_service_deadline_clear(svc);
+    if (svc->stop_post_abandoned) {
+        /* A forced shutdown took it down: the rest of the list is not going
+         * to run on a machine that is already leaving. */
+        svc->stop_post_abandoned = false;
+        hs_supervisor_maybe_quit(svc->sup);
+        return;
+    }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         int code = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
         int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
@@ -81,4 +96,6 @@ void hs_stop_post_exit(struct hs_service *svc, int status)
     }
     if (rc == 0)
         hs_supervisor_maybe_quit(svc->sup);
+    else if (rc > 0)
+        hs_service_deadline_stop_post(svc);
 }
