@@ -10,6 +10,8 @@ unit_tests = {
   'loop-stress': {'src': files('test-loop-stress.c')},
   'ini': {'src': files('test-ini.c')},
   'load': {'src': files('test-load.c')},
+  'clone': {'src': files('test-clone.c')},
+  'accept': {'src': files('test-accept.c')},
   'calendar': {'src': files('test-calendar.c')},
   # The bind helpers are internal to the supervisor, like the notify ones:
   # testing them means seeing src/service.

@@ -124,6 +124,18 @@ void hs_socket_target_name(const struct hs_service *svc, char *buf, size_t cap)
         return;
     }
     hs_socket_service_name(svc->name, buf, cap);
+    if (svc->cfg.accept_connections) {
+        /* `foo.socket` with Accept=yes starts `foo@.service`: every connection
+         * is its own generation, so the unit it starts is the template, not a
+         * single instance of it. */
+        size_t n = strlen(buf);
+        size_t suffix = strlen(HS_UNIT_SUFFIX);
+
+        if (n > suffix && strcmp(buf + n - suffix, HS_UNIT_SUFFIX) == 0) {
+            (void)snprintf(buf + n - suffix, cap - (n - suffix), "@%s",
+                           HS_UNIT_SUFFIX);
+        }
+    }
 }
 
 /* Does this socket unit start that service? Unit names stop being enough when
@@ -136,6 +148,19 @@ static bool starts(const struct hs_service *sock, const char *name)
         return false;
     hs_socket_target_name(sock, target, sizeof(target));
     return strcmp(target, name) == 0;
+}
+
+/* Does this socket serve that unit -- including an instance of the template
+ * it names? `foo@3.service` is served by the socket that names `foo@.service`. */
+static bool serves(const struct hs_service *sock, const char *name)
+{
+    char tmpl[HS_SERVICE_NAME_MAX];
+
+    if (starts(sock, name))
+        return true;
+    if (!hs_unit_template_of_instance(name, tmpl, sizeof(tmpl)))
+        return false;
+    return starts(sock, tmpl);
 }
 
 static int bind_unix(const char *path, int type,
@@ -350,6 +375,8 @@ int hs_socket_bind(const char *spec, bool stream,
 
 static void on_listenable(struct hs_loop *loop, int fd, uint32_t events,
                           void *user);
+static void on_acceptable(struct hs_loop *loop, int fd, uint32_t events,
+                          void *user);
 
 static void arm_one(struct hs_service *svc, struct hs_listen *l)
 {
@@ -360,8 +387,10 @@ static void arm_one(struct hs_service *svc, struct hs_listen *l)
         (void)hs_loop_set_fd_events(l->src, HS_EV_IN);
         return;
     }
-    if (hs_loop_add_fd(svc->sup->loop, l->fd, HS_EV_IN, on_listenable, svc,
-                       &l->src) != 0)
+    if (hs_loop_add_fd(svc->sup->loop, l->fd, HS_EV_IN,
+                       svc->cfg.accept_connections ? on_acceptable
+                                                   : on_listenable,
+                       svc, &l->src) != 0)
         l->src = NULL;
 }
 
@@ -394,6 +423,59 @@ static void on_listenable(struct hs_loop *loop, int fd, uint32_t events,
         hs_log(HS_LOG_WARN, "socket %s: %s did not start", svc->name, name);
 }
 
+/*
+ * Accept=yes: the connection becomes a unit of its own, on the spot.
+ *
+ * At MaxConnections= the listener is disarmed rather than the connection
+ * refused: a connection still in the kernel's queue costs nothing and is
+ * served when a slot frees, while one accepted and then closed would tell the
+ * client "started" and then hang up. The next instance that ends rearms the
+ * socket (hs_socket_rearm()).
+ */
+static void on_acceptable(struct hs_loop *loop, int fd, uint32_t events,
+                          void *user)
+{
+    struct hs_service *sock = user;
+    struct hs_supervisor *sup = sock->sup;
+    char tmpl[HS_SERVICE_NAME_MAX];
+    long max = sock->cfg.max_connections;
+
+    (void)loop;
+    (void)events;
+    hs_socket_target_name(sock, tmpl, sizeof(tmpl));
+    for (;;) {
+        int cfd;
+
+        if (max > 0 &&
+            hs_supervisor_active_instances(sup, tmpl) >= (size_t)max) {
+            hs_socket_disarm(sock);
+            return;
+        }
+        cfd = accept(fd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+                return;
+            if (errno == EMFILE || errno == ENFILE) {
+                hs_log(HS_LOG_WARN,
+                       "socket %s: out of descriptors, not accepting",
+                       sock->name);
+                hs_socket_disarm(sock);
+            } else {
+                hs_log_errno(HS_LOG_WARN, errno, "socket %s: accept failed",
+                             sock->name);
+            }
+            return;
+        }
+        if (!hs_supervisor_instantiate(sup, tmpl, cfd)) {
+            (void)close(cfd);
+            /* No template or no room: accepting more would only drop more
+             * connections in a tight loop. */
+            hs_socket_disarm(sock);
+            return;
+        }
+    }
+}
+
 void hs_socket_disarm(struct hs_service *svc)
 {
     size_t i;
@@ -414,7 +496,7 @@ void hs_socket_rearm(struct hs_service *svc)
         struct hs_service *sock = sup->services[n];
         size_t i;
 
-        if (!starts(sock, svc->name) || sock->nlisten == 0)
+        if (!serves(sock, svc->name) || sock->nlisten == 0)
             continue;
         for (i = 0; i < sock->nlisten; i++)
             arm_one(sock, &sock->listen[i]);

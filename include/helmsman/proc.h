@@ -49,6 +49,15 @@ int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
                      pid_t *pid_out, int *capture_fd);
 
 /*
+ * The Accept=yes instance: the same spawn, but the accepted connection is the
+ * child's stdin and stdout. The program is a filter on one conversation; it
+ * does not get a listener, a readiness channel or a loop of its own.
+ */
+int hs_proc_spawn_conn(const struct hs_service_config *cfg, const char *name,
+                       const struct hs_strvec *manager_env, const char *extra_env,
+                       int conn_fd, pid_t *pid_out, int *capture_fd);
+
+/*
  * Same contract for the unit's ExecStop= command. The environment, working
  * directory and StandardOutput= are the service's: a shutdown command runs in
  * the same world the service ran in. -EINVAL when the unit has no ExecStop=.

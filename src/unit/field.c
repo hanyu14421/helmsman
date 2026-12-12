@@ -127,6 +127,13 @@ const struct hs_field hs_service_fields[] = {
     F("Socket", "Service", HS_FIELD_STRING, service, NULL,
       "The service to start on a connection. Default: the service of the same "
       "name."),
+    F("Socket", "Accept", HS_FIELD_BOOL, accept_connections, NULL,
+      "One instance of the service per connection, the connection handed over "
+      "on stdin and stdout. Default no: the listener itself is passed and the "
+      "service accepts in its own loop."),
+    F("Socket", "MaxConnections", HS_FIELD_INT, max_connections, NULL,
+      "How many connections may be served at once with Accept=yes. Default "
+      "64; 0 means no limit. Ignored without Accept=yes."),
     F("Socket", "ReusePort", HS_FIELD_BOOL, reuse_port, NULL,
       "Set SO_REUSEPORT, so several processes can bind the same port and the "
       "kernel spreads connections between them. Inert on Unix sockets."),

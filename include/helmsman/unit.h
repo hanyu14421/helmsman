@@ -165,6 +165,14 @@ struct hs_service_config {
     bool reuse_port;
     bool free_bind;
     bool pass_credentials;
+    /* [Socket] Accept=: one instance of the service per connection, each
+     * handed the connection on stdin and stdout, instead of one listener
+     * inherited by the service. Two execution models, not one flag: a
+     * connection is not "a reason to start the service", it is a unit. */
+    bool accept_connections;
+    /* [Socket] MaxConnections=: how many instances may run at once. 0 means
+     * no limit. Ignored without Accept=yes. */
+    long max_connections;
     /* Set when the file had a [Socket] section: what a unit of another kind
      * must not have, whatever keys it used. */
     bool socket_seen;
@@ -207,6 +215,10 @@ int hs_cmdline_split(const char *command, struct hs_cmdline *out,
 
 void hs_service_config_init(struct hs_service_config *cfg);
 void hs_service_config_free(struct hs_service_config *cfg);
+/* Deep copy: every string, vector and split command line is duplicated. On
+ * failure `dst` is left freed-and-empty, never half aliasing `src`. */
+int hs_service_config_clone(struct hs_service_config *dst,
+                            const struct hs_service_config *src);
 
 /* ---- field table ------------------------------------------------------ */
 
@@ -286,6 +298,20 @@ void hs_unit_name_from_path(const char *path, char *buf, size_t cap);
 /* The suffix decides the kind: ".socket" is a socket unit, everything else
  * this loader accepts is a service. */
 enum hs_unit_kind hs_unit_kind_of_name(const char *name);
+
+/* "foo@.service" -- a template: a file with no generation of its own, from
+ * which `foo@<something>.service` instances are made. An instance name
+ * ("foo@1.service") is not a template. */
+bool hs_unit_name_is_template(const char *name);
+
+/* "foo@3.service" -> "foo@.service". False when the name is not an instance
+ * (or the buffer is too small for the template's name). */
+bool hs_unit_template_of_instance(const char *name, char *buf, size_t cap);
+
+/* "foo@.service" + 3 -> "foo@3.service". False when `tmpl` is not a template
+ * or the result would not fit. */
+bool hs_unit_instance_name(const char *tmpl, unsigned long id, char *buf,
+                           size_t cap);
 
 /* Load a unit file whose kind is already known (the suffix decided it), and
  * check that the keys and the kind agree. */

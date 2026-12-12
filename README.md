@@ -239,6 +239,39 @@ helmsmanctl list-sockets
 One line per address, showing what is configured to listen, which unit owns it,
 which service a connection starts, and the mode and owner of the socket file.
 
+### One process per connection
+
+`Accept=yes` turns a socket into a factory: the listener stays in the manager
+and every connection is handed to a process of its own, an instance of a
+template unit. The template is spelled `foo@.service`; the instances are
+`foo@1`, `foo@2`, ... in arrival order.
+
+```ini
+# echo.socket -- every connection gets its own process
+[Socket]
+ListenStream=/run/echo.sock
+Accept=yes
+MaxConnections=8
+```
+
+```ini
+# echo@.service -- the template; nothing starts it at boot
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'cat; echo bye'
+```
+
+The instance's stdin and stdout are the connection itself, and nothing else is
+inherited -- in particular not the listener, which belongs to the manager. A
+template is not a service: it is never started at boot, does not appear in
+`list` until an instance exists, and has no restart policy of its own; an
+instance ends when its process does, because the connection it was made for is
+gone. `MaxConnections=` (default 64, `0` means no limit) caps the number of
+instances running at once: at the cap the manager stops accepting and leaves
+further peers in the backlog until one instance exits. `Accept=yes` requires a
+`ListenStream=` (a datagram socket has no connections to accept) and a
+template in `Service=`.
+
 ```ini
 # backup.timer -- a calendar trigger
 [Timer]

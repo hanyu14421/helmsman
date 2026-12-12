@@ -134,6 +134,12 @@ test('start-post',
   timeout: 60,
   suite: 'integration')
 
+test('accept-yes',
+  find_program('integration/accept-yes.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
 test('exec-pre',
   find_program('integration/exec-pre.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

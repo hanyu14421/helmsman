@@ -153,6 +153,8 @@ void hs_supervisor_free(struct hs_supervisor *sup)
         return;
     for (i = 0; i < sup->count; i++)
         hs_service_destroy(sup->services[i]);
+    for (i = 0; i < sup->ntemplates; i++)
+        hs_service_config_free(&sup->templates[i].cfg);
     if (sup->signal_fd >= 0)
         (void)close(sup->signal_fd);
     hs_strvec_clear(&sup->env);
@@ -196,6 +198,7 @@ struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name
     hs_svc_runtime_init(&svc->rt);
     svc->pid = -1;
     svc->stop_pid = -1;
+    svc->conn_fd = -1;
     svc->out_fd = -1;
     svc->notify_fd = -1;
     svc->sup = sup;
@@ -429,86 +432,6 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
         hs_service_after_stop(svc);
     }
 }
-
-/*
- * Spawn the service's own process. Split out of hs_supervisor_start() because
- * ExecStartPre= has to run first and then arrive here: "start" becomes two
- * steps, and the second one is this.
- */
-int hs_supervisor_spawn_main(struct hs_service *svc)
-{
-    struct hs_supervisor *sup = svc->sup;
-    int rc;
-
-    /* The readiness channel has to exist before the fork: its path is part of
-     * the child's environment, and a service that starts without one would be
-     * STARTING forever with nothing to be ready on. */
-    hs_timer_notify(svc);
-    if (svc->cfg.type == HS_SVC_TYPE_NOTIFY) {
-        rc = hs_notify_open(svc);
-        if (rc != 0) {
-            hs_log_errno(HS_LOG_ERR, -rc, "service %s: no readiness socket",
-                         svc->name);
-            (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
-            hs_service_after_stop(svc);
-            return rc;
-        }
-    }
-    {
-        char notify_env[HS_NOTIFY_PATH_MAX + 32];
-        const char *extra = NULL;
-        int listen[HS_LISTEN_MAX];
-        size_t nlisten;
-        pid_t pid = -1;
-        int capture = -1;
-
-        nlisten = hs_socket_inherit(sup, svc->name, listen, HS_LISTEN_MAX);
-        if (svc->notify_fd >= 0) {
-            (void)snprintf(notify_env, sizeof(notify_env), "NOTIFY_SOCKET=%s",
-                           svc->notify_path);
-            extra = notify_env;
-        }
-        rc = hs_proc_spawn_fd(&svc->cfg, svc->name, &sup->env, extra, listen,
-                              nlisten, &pid, &capture);
-        if (rc != 0) {
-            hs_notify_close(svc);
-            (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
-            hs_service_after_stop(svc);
-            return rc;
-        }
-        svc->pid = pid;
-        svc->started_ms = hs_clock_monotonic_msec();
-        if (capture >= 0 && hs_capture_attach(svc, capture) != 0)
-            hs_log(HS_LOG_WARN, "service %s: output is not captured", svc->name);
-        if (svc->notify_fd >= 0 && hs_notify_watch(svc) != 0)
-            hs_log(HS_LOG_WARN, "service %s: readiness channel not watched",
-                   svc->name);
-    }
-    if (svc->cfg.type == HS_SVC_TYPE_SIMPLE) {
-        (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
-        /* The start is over: the budget that covered ExecStartPre= and the
-         * fork has nothing left to wait for. Leaving it armed would put a
-         * start clock on a running service -- and its stop, arriving later,
-         * would have to displace it. */
-        hs_service_deadline_clear(svc);
-        /* A simple service is up the moment it is forked, so this is where
-         * its start-up commands go. Their failure stops it (start-post.c). */
-        if (hs_start_post_begin(svc) < 0)
-            hs_start_post_fail(svc, NULL);
-    }
-    /* oneshot stays STARTING until it exits by itself -- and that is the only
-     * state a start deadline can catch. */
-    /* Already armed while ExecStartPre= ran: the budget covers the whole
-     * start, and restarting it here would silently extend it. */
-    if (svc->rt.state == HS_SVC_STARTING && svc->cfg.start_timeout_ms > 0 &&
-        !svc->deadline)
-        hs_service_deadline_start(svc);
-    hs_supervisor_report_state(svc);
-    hs_deps_notify(sup);
-    hs_supervisor_maybe_quit(sup);
-    return 0;
-}
-
 
 int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
 {

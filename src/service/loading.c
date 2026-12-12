@@ -59,6 +59,60 @@ static void first_error(const struct hs_diag_list *diags, char *err, size_t cap)
     (void)snprintf(err, cap, "rejected");
 }
 
+/*
+ * "foo@.service" is not a unit: it is the shape every `foo@<id>.service` is
+ * made from. Loading it into the service table would create something that can
+ * be started, reported and counted as a unit while having no program of its
+ * own; keeping it here means the only way to run one is for a socket to accept
+ * a connection, which is the only thing a template is for.
+ */
+static int add_template(struct hs_supervisor *sup, const char *name,
+                        struct hs_service_config *cfg, char *err, size_t cap)
+{
+    struct hs_template *slot = NULL;
+    size_t i;
+
+    if (cfg->kind != HS_UNIT_SERVICE) {
+        if (err)
+            (void)snprintf(err, cap, "a template must be a .service unit");
+        hs_service_config_free(cfg);
+        return -EINVAL;
+    }
+    for (i = 0; i < sup->ntemplates; i++) {
+        if (strcmp(sup->templates[i].name, name) == 0) {
+            /* A reload of the same file replaces the stamp; instances already
+             * running keep the config they were cloned from. */
+            hs_service_config_free(&sup->templates[i].cfg);
+            sup->templates[i].cfg = *cfg;
+            return 0;
+        }
+    }
+    if (sup->ntemplates >= HS_SUPERVISOR_MAX_TEMPLATES) {
+        if (err)
+            (void)snprintf(err, cap, "too many templates");
+        hs_service_config_free(cfg);
+        return -ENOSPC;
+    }
+    slot = &sup->templates[sup->ntemplates++];
+    (void)snprintf(slot->name, sizeof(slot->name), "%s", name);
+    slot->cfg = *cfg;
+    hs_log(HS_LOG_NOTICE, "template %s: loaded", name);
+    return 0;
+}
+
+struct hs_template *hs_supervisor_find_template(struct hs_supervisor *sup,
+                                                const char *name)
+{
+    size_t i;
+
+    if (!sup || !name)
+        return NULL;
+    for (i = 0; i < sup->ntemplates; i++)
+        if (strcmp(sup->templates[i].name, name) == 0)
+            return &sup->templates[i];
+    return NULL;
+}
+
 int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
                             const char *text, size_t len,
                             struct hs_diag_list *diags, char *err, size_t cap)
@@ -84,6 +138,9 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
         hs_service_config_free(&cfg);
         return rc < 0 ? rc : -EINVAL;
     }
+
+    if (hs_unit_name_is_template(name))
+        return add_template(sup, name, &cfg, err, cap);
 
     svc = hs_service_create(sup, name);
     if (!svc) {

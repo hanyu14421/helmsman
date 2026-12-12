@@ -569,6 +569,22 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **停止预算是总量，不是每一步的宽限**。`stop_started_ms` 在进入停止时记一次，`hs_service_deadline_stop()` 装的永远是**剩余**（`stop_left_ms()`，至少 1ms）。所以 `ExecStop=` 用掉 3 秒、`TimeoutStopSec=3s` 的单元不会在主进程上再拿 3 秒——它拿到的剩余是 0，也就是 `SIGKILL`。systemd 用 `deactivating` 起算的窗口做同一件事；早先按步骤各给一轮的实现，最坏情况是配置值的两倍，而作者写下的数字是他愿意等这个单元的总时长。窗口的**最后一步是 `ExecStopPost=`**：`hs_stop_post_begin()` 把剩余部分存进 `stop_post_budget_ms`，几条清理命令共用它（每条都按同一个上限装，不在命令之间续期）。自然退出（没有停止请求在前）时 `after_stop()` 把起点定在当下——一次崩溃也要有一个"多久之内必须收干净"的数字，而它不来自任何人的 `stop`。
 - **`TimeoutStopSec=0` 是"不设上限"，不是"立刻"**。与 `TimeoutStartSec=0` 同一个读法；缺这一条检查时，0 会被当成 0 毫秒装进定时器，关闭脚本还没跑就被杀、主进程也没收到过 `SIGTERM` 就被记成升级。
 
+### 10.0.4 模板与实例：`Accept=yes`
+
+`Accept=yes` 的 socket 不把连接交给"一个服务"，而是每来一个连接造一个服务。这需要两种新的东西：一个**模板单元**（`foo@.service`）和**实例**（`foo@1.service`）。
+
+**模板不是服务。** 加载期看到 `@` 与后缀之间没有字符（`hs_unit_name_is_template()`），就把它存进 supervisor 的模板表（上限 8 个），不建 `hs_service`：它不参与 `AutoStart=`、不在 `list` 里、没有 `pid`、没有依赖边。理由很简单——模板的 `ExecStart=` 里通常什么都没有（`cat`、`sshd -i`），启动它没有意义；它的存在只是给实例提供一份配置。
+
+**实例是克隆出来的。** `hs_supervisor_instantiate()` 取模板的 `hs_service_config`、深拷贝（`hs_service_config_clone()`）、把名字改成 `foo@N.service`（`next_instance_id` 单调递增，不复用刚结束的号）、挂上连接 fd、`auto_start=false`、`is_instance=true`，然后走 `hs_supervisor_start()`。克隆必须深：模板活到每个实例之后，且可能在实例运行期间被 reload，共享字符串就是共享生命周期。
+
+**这里踩过一个 C 的坑**：`hs_cmdline_split()` 把 argv 放在一块 buf 里、参数之间只有 `\0`，`argv[i]` 都指向 buf 内部。`strdup(src->buf)` 到第一个 `\0` 就停——`argv[0]` 之外全部丢失，`argv[1]` 指向空串。现象是 `sh -c '...'` 报 `exit 2`（`-c` 之后没有脚本）。正确的长度是"到最后一个 argv 的末尾"，见 `clone_cmd()`。
+
+**连接 fd 的所有权**走三步：子进程在 `child_redirect()` 之后把 fd `dup2` 到 0 和 1，关掉 >2 的副本；父进程在 spawn 返回后立刻 `close()` 并置 `-1`。父进程若留一份，实例退出后连接仍被管理器攥着，客户端永远等不到 EOF。实例不继承 listener（`nlisten = 0`）——它已经有一个对象了，再给一个只会让它去 accept 没人请它接的连接。
+
+**`MaxConnections=` 是背压，不是拒绝。** 达到上限时 `on_acceptable()` 把 listener 从事件循环里摘掉（`disarm`），连接留在内核 backlog 里；实例退出时 `hs_socket_rearm()` 重新 `arm`，backlog 里的下一个被 accept。默认 64，`0` 表示不限。这样"太忙"表现为延迟，而不是 `ECONNREFUSED`。
+
+**实例不重启、不带依赖门控**（当前实现）：连接断了就是断了，重启一个没有客户端的实例只是在空转；依赖（`Requires=`/`After=`）是"这一个单元要启动"的语义，而实例的启动理由是"有一个连接已经到了"，两者冲突时后者更硬。这两条都可以再讨论，但代码里必须只有一种行为。
+
 ### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）

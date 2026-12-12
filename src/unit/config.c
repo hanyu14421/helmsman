@@ -37,6 +37,10 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->on_unit_inactive_ms = UINT64_MAX;
     /* A listener is root-only until the unit says otherwise. */
     cfg->socket_mode = 0600;
+    /* systemd's default for MaxConnections=: a number, because "no limit" on
+     * a public socket is a way to run out of memory one connection at a
+     * time. 0 still means no limit, for whoever asks for it explicitly. */
+    cfg->max_connections = 64;
 }
 
 void hs_service_config_free(struct hs_service_config *cfg)

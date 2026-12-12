@@ -65,9 +65,32 @@ void hs_stop_post_begin(struct hs_service *svc);
 int hs_stop_post_step(struct hs_service *svc);
 void hs_stop_post_exit(struct hs_service *svc, int status);
 
+/* Instances, in instance.c: one unit per accepted connection. The slot is
+ * recycled only when the instance is quiescent. */
+struct hs_service *hs_supervisor_instantiate(struct hs_supervisor *sup,
+                                             const char *tmpl_name,
+                                             int conn_fd);
+size_t hs_supervisor_active_instances(const struct hs_supervisor *sup,
+                                      const char *tmpl_name);
+
+/* Templates, in loading.c: a file named foo@.service, loaded once and cloned
+ * for every connection the matching socket accepts. */
+struct hs_template *hs_supervisor_find_template(struct hs_supervisor *sup,
+                                                const char *name);
+
 /* ExecStartPre=, in exec-pre.c: one child at a time, in order. */
 int hs_exec_pre_step(struct hs_service *svc);
 void hs_exec_pre_exit(struct hs_service *svc, int status);
+
+/* A unit file with no generation of its own: the shape every instance is
+ * cloned from. Kept out of the service table because a template is not a
+ * thing that can be started, stopped or reported -- it is a stamp. */
+#define HS_SUPERVISOR_MAX_TEMPLATES 8
+
+struct hs_template {
+    char name[HS_SERVICE_NAME_MAX];
+    struct hs_service_config cfg;
+};
 
 struct hs_supervisor {
     struct hs_loop *loop;
@@ -75,6 +98,8 @@ struct hs_supervisor {
     /* NAME=VALUE entries set through the control socket: the outer layer of
      * the environment every child inherits (DESIGN 9.4). */
     struct hs_strvec env;
+    struct hs_template templates[HS_SUPERVISOR_MAX_TEMPLATES];
+    size_t ntemplates;
     size_t count;
     char notify_dir[HS_NOTIFY_DIR_MAX];
     int signal_fd;

@@ -205,7 +205,8 @@ static int spawn_cmd(const struct hs_service_config *cfg,
                      const struct hs_cmdline *declared, const char *line,
                      const char *name, const struct hs_strvec *manager_env,
                      const char *extra_env, const int *listen,
-                     size_t nlisten, pid_t *pid_out, int *capture_fd)
+                     size_t nlisten, pid_t *pid_out, int *capture_fd,
+                     int conn_fd)
 {
     struct hs_cmdline local;
     const struct hs_cmdline *cmd;
@@ -286,6 +287,17 @@ static int spawn_cmd(const struct hs_service_config *cfg,
             if (out[1] > STDERR_FILENO)
                 (void)close(out[1]);
         }
+        if (conn_fd >= 0) {
+            /* Accept=yes: one connection is the whole world this process
+             * serves, so it arrives as stdin and stdout. stderr stays what
+             * the unit's StandardError= says -- the conversation and the
+             * complaints about it are different channels. */
+            if (dup2(conn_fd, STDIN_FILENO) < 0 ||
+                dup2(conn_fd, STDOUT_FILENO) < 0)
+                child_fail(err[1], errno);
+            if (conn_fd > STDERR_FILENO)
+                (void)close(conn_fd);
+        }
         if (cfg->working_directory && cfg->working_directory[0] != '\0' &&
             chdir(cfg->working_directory) != 0)
             child_fail(err[1], errno);
@@ -349,7 +361,7 @@ int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
         return -EINVAL;
     *capture_fd = -1;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
-                     extra_env, listen, nlisten, pid_out, capture_fd);
+                     extra_env, listen, nlisten, pid_out, capture_fd, -1);
 }
 
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
@@ -358,7 +370,7 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
     if (!cfg)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env, NULL,
-                     NULL, 0, pid_out, NULL);
+                     NULL, 0, pid_out, NULL, -1);
 }
 
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
@@ -367,7 +379,7 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
     if (!cfg || !cfg->exec_stop)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd_stop, cfg->exec_stop, name, manager_env,
-                     NULL, NULL, 0, pid_out, NULL);
+                     NULL, NULL, 0, pid_out, NULL, -1);
 }
 
 /*
@@ -377,6 +389,18 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
  * preparation step that could not see the world the service sees would be a
  * different world.
  */
+int hs_proc_spawn_conn(const struct hs_service_config *cfg, const char *name,
+                       const struct hs_strvec *manager_env,
+                       const char *extra_env, int conn_fd, pid_t *pid_out,
+                       int *capture_fd)
+{
+    if (!cfg || !capture_fd || conn_fd < 0)
+        return -EINVAL;
+    *capture_fd = -1;
+    return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
+                     extra_env, NULL, 0, pid_out, capture_fd, conn_fd);
+}
+
 int hs_proc_spawn_line(const struct hs_service_config *cfg, const char *line,
                        const char *name, const struct hs_strvec *manager_env,
                        pid_t *pid_out)
@@ -384,7 +408,7 @@ int hs_proc_spawn_line(const struct hs_service_config *cfg, const char *line,
     if (!cfg || !line)
         return -EINVAL;
     return spawn_cmd(cfg, NULL, line, name, manager_env, NULL, NULL, 0,
-                     pid_out, NULL);
+                     pid_out, NULL, -1);
 }
 
 int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,

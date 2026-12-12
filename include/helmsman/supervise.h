@@ -54,6 +54,14 @@ struct hs_service {
     struct hs_service_config cfg;
     struct hs_svc_runtime rt;
     pid_t pid;      /* -1 when nothing is running */
+    /* Accept=yes: the connection this instance answers on. Given to the child
+     * as stdin and stdout, then closed here -- the instance is its process,
+     * not the descriptor. -1 for everything else. */
+    int conn_fd;
+    /* Made from a foo@.service template by a socket, not loaded from a file:
+     * only these are recycled when the table is full, and only these have a
+     * template to go back to when they stop. */
+    bool is_instance;
     pid_t stop_pid; /* -1, or the ExecStop= child we are waiting for */
     /* ExecStartPre= runs one child at a time before the main process: pre_pid
      * is the one alive now (or -1), pre_done how many of the list are spent. */

@@ -9,6 +9,7 @@
 #include "helmsman/unit.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /* A name where a unit name is wanted: not a path, not blank, not longer than
@@ -34,6 +35,61 @@ static bool ends_with_kind(const char *name, const char *suffix)
     size_t s = strlen(suffix);
 
     return n > s && strcmp(name + n - s, suffix) == 0;
+}
+
+bool hs_unit_name_is_template(const char *name)
+{
+    const char *at;
+    const char *dot;
+
+    if (!name || strchr(name, '/') || strchr(name, ' '))
+        return false;
+    at = strchr(name, '@');
+    if (!at || at == name)
+        return false;
+    dot = strrchr(name, '.');
+    if (!dot || dot != at + 1)
+        return false;
+    return strcmp(dot, ".service") == 0;
+}
+
+bool hs_unit_template_of_instance(const char *name, char *buf, size_t cap)
+{
+    const char *at;
+    const char *dot;
+    size_t stem;
+
+    if (!name || !buf || cap == 0)
+        return false;
+    at = strchr(name, '@');
+    if (!at || at == name)
+        return false;
+    dot = strrchr(name, '.');
+    /* At least one character after '@' or this is the template itself. */
+    if (!dot || dot <= at + 1 || strcmp(dot, ".service") != 0)
+        return false;
+    stem = (size_t)(at - name);
+    if (stem + sizeof("@.service") > cap)
+        return false;
+    (void)snprintf(buf, cap, "%.*s@.service", (int)stem, name);
+    return true;
+}
+
+bool hs_unit_instance_name(const char *tmpl, unsigned long id, char *buf,
+                           size_t cap)
+{
+    const char *at;
+    size_t stem;
+    int n;
+
+    if (!hs_unit_name_is_template(tmpl) || !buf || cap == 0)
+        return false;
+    at = strchr(tmpl, '@');
+    stem = (size_t)(at - tmpl);
+    if (stem + sizeof("@.service") >= cap)
+        return false;
+    n = snprintf(buf, cap, "%.*s@%lu.service", (int)stem, tmpl, id);
+    return n > 0 && (size_t)n < cap;
 }
 
 void hs_unit_check_kind(const struct hs_service_config *cfg,
@@ -104,6 +160,25 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                         "Service= must name a service: a socket starts a "
                         "program, not another trigger",
                         NULL);
+        /* Accept=yes is a different execution model: one unit per connection.
+         * That needs a template to instantiate, and a stream to accept. */
+        if (cfg->accept_connections) {
+            if (cfg->listen_datagram.len > 0)
+                hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                            "Accept=yes serves streams: a datagram has no "
+                            "connection to hand to an instance",
+                            NULL);
+            if (cfg->service && cfg->service[0] &&
+                !hs_unit_name_is_template(cfg->service))
+                hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                            "Accept=yes needs a template: Service= must name "
+                            "foo@.service, because every connection becomes "
+                            "its own unit",
+                            NULL);
+        }
+        if (cfg->max_connections < 0)
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "MaxConnections= cannot be negative", NULL);
     } else if (cfg->socket_seen) {
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
                     "[Socket] keys belong in a .socket unit, not a .service",
