@@ -103,10 +103,13 @@ static void test_pids(void)
     pid_t *pids = NULL;
     size_t n = 0;
     char text[128];
-    /* The literal must not be this process: on a machine where the test
-     * happens to run as pid 4242, the line meant to survive is the line that
-     * gets dropped, and a correct parser looks broken. Arch did that. */
-    long other = getpid() == 4242 ? 4244 : 4242;
+    /* Nothing here may be a pid this process actually is: on a machine where
+     * the test runs as that pid, the line meant to survive is the line that
+     * gets dropped, and a correct parser looks broken. Arch and its container
+     * made that mistake twice (4242, then 1000): derive from getpid() instead
+     * of picking a literal that only looks unlikely. */
+    long self = (long)getpid();
+    long other = self + 7;
 
     /* init and this process are not leftovers; a line that is not a number is
      * not a pid. Everything else is taken at face value. */
@@ -124,10 +127,12 @@ static void test_pids(void)
         char many[900] = "";
         size_t i;
 
+        long base = self + 1000;
+
         for (i = 0; i < 100; i++) {
             char line[16];
 
-            (void)snprintf(line, sizeof(line), "%ld\n", 1000L + (long)i);
+            (void)snprintf(line, sizeof(line), "%ld\n", base + (long)i);
             (void)strncat(many, line, sizeof(many) - strlen(many) - 1);
         }
         drop_scope(dir);
@@ -137,7 +142,7 @@ static void test_pids(void)
         n = 0;
         HS_EQ_I64(hs_scope_pids(&sc, &pids, &n), 0);
         HS_EQ_U64(n, 100);
-        HS_CHECK(pids && pids[0] == 1000 && pids[99] == 1099);
+        HS_CHECK(pids && pids[0] == base && pids[99] == base + 99);
         free(pids);
     }
     drop_scope(dir);
