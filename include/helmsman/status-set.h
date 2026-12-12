@@ -27,7 +27,8 @@ struct hs_status_set {
  * Parse a whitespace-separated list into `set`, replacing what it held. A
  * number is an exit status; a signal is named with or without the SIG prefix
  * (`SIGSEGV`, `SEGV`, `RTMIN+3`). An empty value empties the set. Returns 0,
- * or -EINVAL with a message in `err`.
+ * or -EINVAL with a message in `err` (which may be NULL when the caller only
+ * needs the verdict).
  */
 int hs_status_set_parse(struct hs_status_set *set, const char *value,
                         char *err, size_t cap);

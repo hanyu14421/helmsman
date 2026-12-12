@@ -50,6 +50,14 @@ static void parse_sets(void)
     HS_CHECK(hs_status_set_has_code(&set, 16));
     HS_CHECK(!hs_status_set_has_code(&set, 3));
 
+    /* Leading zeroes are decimal, not octal: `010` is ten and `08` is eight.
+     * Reading them as octal made `08` a parse error and `010` a different
+     * status than the log line it was compared against. */
+    HS_EQ_I64(hs_status_set_parse(&set, "010 08", err, sizeof(err)), 0);
+    HS_CHECK(hs_status_set_has_code(&set, 10));
+    HS_CHECK(hs_status_set_has_code(&set, 8));
+    HS_CHECK(!hs_status_set_has_code(&set, 1));
+
     /* An empty value is an empty set, not a parse error. */
     HS_EQ_I64(hs_status_set_parse(&set, " ", err, sizeof(err)), 0);
     HS_CHECK(!hs_status_set_has_code(&set, 16));
@@ -73,6 +81,9 @@ static void parse_rejects(void)
     err[0] = '\0';
     HS_EQ_I64(hs_status_set_parse(&set, "RTMIN+99", err, sizeof(err)),
               -EINVAL);
+
+    /* A caller that only wants the verdict may pass no buffer. */
+    HS_EQ_I64(hs_status_set_parse(&set, "nope", NULL, 0), -EINVAL);
 
     /* A rejected value leaves the set as it was: half a list is worse than
      * the old one. */

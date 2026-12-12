@@ -76,15 +76,23 @@ static void set_code(struct hs_status_set *set, int code)
     set->code[code / 8] |= (unsigned char)(1u << (code % 8));
 }
 
+/* Decimal, because that is how a status is written in every other place a
+ * status appears (a log line, `$?`, systemd's own parser): `08` and `010` are
+ * eight and ten, not a failed octal read. `0x` is still taken as hex -- a
+ * unit that wrote it meant a number, and refusing it would only produce a
+ * diagnostic about a spelling nobody needed to learn. */
 static bool parse_code(const char *word, int *out)
 {
     char *end = NULL;
     long v;
+    int base = 10;
 
-    if (!(word[0] >= '0' && word[0] <= '9'))
+    if (word[0] == '0' && (word[1] == 'x' || word[1] == 'X'))
+        base = 16;
+    else if (!(word[0] >= '0' && word[0] <= '9'))
         return false;
     errno = 0;
-    v = strtol(word, &end, 0);
+    v = strtol(word, &end, base);
     if (errno != 0 || end == word || *end != '\0' || v > 255)
         return false;
     *out = (int)v;
@@ -116,8 +124,10 @@ int hs_status_set_parse(struct hs_status_set *set, const char *value,
             p++;
         len = (size_t)(p - start);
         if (len >= sizeof(word)) {
-            (void)snprintf(err, cap, "\"%.*s\" is too long to be a status",
-                           (int)len, start);
+            if (err && cap > 0)
+                (void)snprintf(err, cap,
+                               "\"%.*s\" is too long to be a status",
+                               (int)len, start);
             return -EINVAL;
         }
         memcpy(word, start, len);
@@ -131,10 +141,11 @@ int hs_status_set_parse(struct hs_status_set *set, const char *value,
             out.signal |= UINT64_C(1) << (unsigned)(sig - 1);
             continue;
         }
-        (void)snprintf(err, cap,
-                       "expected an exit status (0..255) or a signal name "
-                       "such as SIGSEGV, not \"%s\"",
-                       word);
+        if (err && cap > 0)
+            (void)snprintf(err, cap,
+                           "expected an exit status (0..255) or a signal "
+                           "name such as SIGSEGV, not \"%s\"",
+                           word);
         return -EINVAL;
     }
     *set = out;
