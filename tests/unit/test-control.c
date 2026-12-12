@@ -221,6 +221,12 @@ static void test_reload_and_catlog(void)
     HS_EQ_STR(req.rest, "");
     HS_EQ_STR(hs_ctl_verb_name(HS_CTL_RELOAD), "reload");
 
+    /* With a unit the same verb asks that unit to reload itself. */
+    HS_EQ_ERR(parse("7 reload sshd.service", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_RELOAD);
+    HS_EQ_STR(req.arg, "sshd.service");
+    HS_EQ_ERR(parse("8 reload a b", &req), EINVAL);
+
     HS_EQ_ERR(parse("4 catlog sshd.service", &req), 0);
     HS_EQ_I64(req.verb, HS_CTL_CATLOG);
     HS_EQ_STR(req.arg, "sshd.service");

@@ -186,6 +186,11 @@ fact; and an `ExecStop=` that outlives its budget is closed by the manager,
 because there is no process left whose exit could close it. The key is
 meaningful only for `oneshot`, and the loader warns on any other type.
 
+`ExecReload=` is what `helmsmanctl reload <unit>` runs: the service keeps
+running, the command is a child of ours whose exit is a message and not a
+verdict. A failed reload leaves the service as up as it was -- that is the
+difference between reloading and restarting, and the reason the key exists.
+
 `ExecStopPost=` runs after the unit has stopped, however it stopped: a clean
 exit, a crash, a requested stop, or a start that failed before the main
 process existed. One command per line, in order, with the service's
@@ -360,7 +365,9 @@ service said is kept on purpose.
 `helmsmanctl reload` re-reads the unit directories without restarting anything:
 new files are added, deleted ones are unloaded, a quiet service picks up its
 edited definition, and a running one is only counted (`N active`) — restart it
-to apply the change.
+to apply the change. With a unit name the verb does something else:
+`helmsmanctl reload sshd` runs that unit's `ExecReload=`, which is the way a
+running service re-reads its own configuration without being restarted.
 
 ## Checking unit files
 

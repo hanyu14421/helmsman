@@ -91,6 +91,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     *dst = *src;
     memset(&dst->cmd, 0, sizeof(dst->cmd));
     memset(&dst->cmd_stop, 0, sizeof(dst->cmd_stop));
+    memset(&dst->cmd_reload, 0, sizeof(dst->cmd_reload));
 #define Z(v) memset(&dst->v, 0, sizeof(dst->v))
     Z(after);
     Z(before);
@@ -111,6 +112,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     dst->description = NULL;
     dst->exec_start = NULL;
     dst->exec_stop = NULL;
+    dst->exec_reload = NULL;
     dst->working_directory = NULL;
     dst->log_file = NULL;
     dst->unit = NULL;
@@ -121,6 +123,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     if ((rc = clone_str(&dst->description, src->description)) != 0 ||
         (rc = clone_str(&dst->exec_start, src->exec_start)) != 0 ||
         (rc = clone_str(&dst->exec_stop, src->exec_stop)) != 0 ||
+        (rc = clone_str(&dst->exec_reload, src->exec_reload)) != 0 ||
         (rc = clone_str(&dst->working_directory, src->working_directory)) != 0 ||
         (rc = clone_str(&dst->log_file, src->log_file)) != 0 ||
         (rc = clone_str(&dst->unit, src->unit)) != 0 ||
@@ -129,6 +132,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
         (rc = clone_str(&dst->service, src->service)) != 0 ||
         (rc = clone_cmd(&dst->cmd, &src->cmd)) != 0 ||
         (rc = clone_cmd(&dst->cmd_stop, &src->cmd_stop)) != 0 ||
+        (rc = clone_cmd(&dst->cmd_reload, &src->cmd_reload)) != 0 ||
         (rc = clone_vec(&dst->after, &src->after)) != 0 ||
         (rc = clone_vec(&dst->before, &src->before)) != 0 ||
         (rc = clone_vec(&dst->requires, &src->requires)) != 0 ||

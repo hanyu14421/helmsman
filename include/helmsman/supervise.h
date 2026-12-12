@@ -78,6 +78,10 @@ struct hs_service {
      * the unit waits here before it is reported started, so the exit it is
      * holding is kept until the list is spent. For simple and notify the
      * service is already up; a failure asks it to stop. */
+    /* ExecReload= while it runs: the service stays up, the command is a child
+     * of ours that decides nothing about the state. */
+    pid_t reload_pid;
+    bool reload_abandoned; /* a forced shutdown ended it; its exit says nothing */
     pid_t start_post_pid;
     size_t start_post_done;
     bool start_post_ran;
@@ -186,6 +190,14 @@ void hs_service_destroy(struct hs_service *svc);
 /* Start or stop; returns 0, -EBUSY when the request was queued, or -errno. */
 int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc);
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc);
+
+/*
+ * Ask a running service to reload itself (ExecReload=): -EOPNOTSUPP when the
+ * unit has no such command, -EBUSY when it is not started, -EALREADY while a
+ * previous reload is still running. Its exit changes nothing about the unit.
+ */
+int hs_supervisor_reload_unit(struct hs_supervisor *sup,
+                              struct hs_service *svc);
 
 /*
  * The last `cap` bytes the service wrote to a StandardOutput=pipe output, in

@@ -166,7 +166,8 @@ test('units-dir',
 
 test('reload',
   find_program('integration/reload.sh'),
-  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  args: [helmsman.full_path(), helmsman_ctl.full_path(),
+         rt_signal_helper.full_path()],
   timeout: 60,
   suite: 'integration')
 

@@ -129,6 +129,8 @@ struct hs_service_config {
      * the manager's own decision that it has nothing left running. */
     struct hs_strvec exec_stop_post;
     char *exec_stop;       /* optional; run before the process is signalled */
+    char *exec_reload;     /* optional; run instead of restarting the process */
+    struct hs_cmdline cmd_reload;
     struct hs_cmdline cmd_stop;
     char *working_directory;
     char *log_file;

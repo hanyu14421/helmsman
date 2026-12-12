@@ -61,6 +61,20 @@ struct hs_service *service_by_stop_post_pid(struct hs_supervisor *sup,
     return NULL;
 }
 
+/* The ExecReload= child: short-lived, and owned by nothing else. */
+struct hs_service *service_by_reload_pid(struct hs_supervisor *sup, pid_t pid)
+{
+    size_t i;
+
+    if (pid <= 0)
+        return NULL;
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->reload_pid == pid)
+            return sup->services[i];
+    }
+    return NULL;
+}
+
 /* The ExecStartPost= child: the same shape as the others, a different list. */
 struct hs_service *service_by_start_post_pid(struct hs_supervisor *sup,
                                              pid_t pid)

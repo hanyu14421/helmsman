@@ -68,6 +68,11 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "ExecStop", HS_FIELD_STRING, exec_stop, NULL,
       "Command run when the service is asked to stop, before any signal is "
       "sent. Same quoting rules as ExecStart=."),
+    F("Service", "ExecReload", HS_FIELD_STRING, exec_reload, NULL,
+      "Command run when the running service is asked to reload its "
+      "configuration, instead of restarting it. Same quoting rules as "
+      "ExecStart=. Its exit does not change the unit's state: a service that "
+      "is still up after a failed reload is still up."),
     F("Service", "ExecStopPost", HS_FIELD_STRVEC, exec_stop_post, NULL,
       "One command per line; run in order after the unit has stopped, whether "
       "it exited cleanly, crashed, or never started. Failure is logged and "

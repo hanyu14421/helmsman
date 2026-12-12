@@ -58,6 +58,11 @@ void hs_start_post_exit(struct hs_service *svc, int status);
  * to stay, "stopped"/"failed" otherwise. Both the direct reap path and the
  * ExecStartPost= tail end here, so there is one answer, not two. */
 int hs_oneshot_done(struct hs_service *svc, const struct hs_svc_status *st);
+
+/* ExecReload= (reload.c): the exit that decides nothing. */
+void hs_reload_exit(struct hs_service *svc, int status);
+struct hs_service *service_by_reload_pid(struct hs_supervisor *sup,
+                                         pid_t pid);
 void hs_start_post_fail(struct hs_service *svc, const struct hs_svc_status *st);
 
 /* The non-service children a reap can see, in reap-aux.c: an ExecStop=, an

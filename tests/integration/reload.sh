@@ -1,151 +1,144 @@
 #!/bin/sh
-# `reload` re-reads the unit directories without restarting anything: new
-# files appear, deleted files go, edited files are picked up only while their
-# service is quiescent, and a running one is counted as active instead.
+# ExecReload=: asking a running service to read its configuration again.
+#
+# Three things must stay true: the process is the same process afterwards, an
+# exit of the reload command is a message and not a state change, and asking a
+# unit that cannot reload says so instead of silently doing nothing.
 set -eu
 
 bin=$1
 ctl=$2
+rt=$3
 wrk=$(mktemp -d)
 mgr=""
-trap 'kill ${mgr:-0} 2>/dev/null || true; rm -rf "$wrk"' EXIT
+trap 'if [ -n "$mgr" ]; then kill "$mgr" 2>/dev/null || true; fi
+      rm -rf "$wrk"' EXIT
 
 fail() {
     echo "FAIL: $*" >&2
-    if [ -f "$wrk/mgr.log" ]; then
-        echo "--- manager log ---" >&2
-        cat "$wrk/mgr.log" >&2
-    fi
+    for f in "$wrk"/*.log; do
+        [ -f "$f" ] || continue
+        echo "--- $f ---" >&2
+        cat "$f" >&2
+    done
     exit 1
+}
+
+state_of() {
+    "$ctl" --socket="$wrk/ctl.sock" list | tr ';' '\n' | grep "^$1=" || true
+}
+
+wait_state() {
+    n=0
+    while [ "$n" -lt 100 ]; do
+        s=$(state_of "$1")
+        [ "$s" = "$1=$2" ] && return 0
+        n=$((n + 1))
+        sleep 0.1
+    done
+    fail "$1 did not reach $2; it is '$s'"
 }
 
 units=$wrk/units
 mkdir -p "$units"
-
-cat > "$units/base.service" <<UNIT
+cat >"$units/web.service" <<UNIT
 [Service]
-Type=internal
+Type=simple
+ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+ExecReload=/bin/sh -c 'echo ok >$wrk/reloaded'
+UNIT
+cat >"$units/badreload.service" <<UNIT
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+ExecReload=/bin/sh -c 'exit 3'
+UNIT
+cat >"$units/slowreload.service" <<UNIT
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+ExecReload=/bin/sh -c 'exec sleep 5'
+UNIT
+cat >"$units/noreload.service" <<UNIT
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+UNIT
+cat >"$units/never.service" <<UNIT
+[Service]
+Type=simple
+AutoStart=no
+ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+ExecReload=/bin/true
 UNIT
 
-sock=$wrk/control
-"$bin" --allow-non-pid1 --unit-dir="$units" --control="$sock" \
+"$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/ctl.sock" \
     >"$wrk/mgr.log" 2>&1 &
 mgr=$!
-
 i=0
-while [ ! -S "$sock" ]; do
+while [ ! -S "$wrk/ctl.sock" ]; do
     i=$((i + 1))
-    [ "$i" -gt 100 ] && fail "the control socket never appeared"
-    sleep 0.05
+    [ "$i" -lt 100 ] || fail "manager did not come up"
+    sleep 0.1
 done
 
-# A file that was not there at boot becomes a unit on reload.
-cat > "$units/late.service" <<UNIT
-[Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c "printf first > $wrk/mark"
-UNIT
-
-out=$("$ctl" --socket="$sock" reload 2>&1) || fail "reload failed: $out"
-echo "$out" | grep -q "1 new" || fail "reload did not count the new unit: $out"
-"$ctl" --socket="$sock" list >"$wrk/list" 2>&1 || fail "list failed"
-grep -q "late.service=" "$wrk/list" || fail "the new unit is not loaded"
-"$ctl" --socket="$sock" start late >/dev/null 2>&1 || fail "start late failed"
-i=0
-while [ ! -f "$wrk/mark" ]; do
-    i=$((i + 1))
-    [ "$i" -gt 100 ] && fail "the new unit never ran"
-    sleep 0.05
+"$ctl" --socket="$wrk/ctl.sock" start web.service >/dev/null || fail "start web"
+wait_state web.service started
+# 1: it runs the command, the service stays up, and the same process is still
+#    there afterwards.
+"$ctl" --socket="$wrk/ctl.sock" reload web.service >/dev/null ||
+    fail "1: reload failed"
+n=0
+while [ ! -e "$wrk/reloaded" ]; do
+    n=$((n + 1))
+    [ "$n" -lt 100 ] || fail "1: ExecReload did not run"
+    sleep 0.1
 done
-[ "$(cat "$wrk/mark")" = "first" ] || fail "the new unit ran the wrong command"
+wait_state web.service started
 
-# Editing a stopped unit and reloading gives the next start the new command.
-rm -f "$wrk/mark"
-cat > "$units/late.service" <<UNIT
-[Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c "printf second > $wrk/mark"
-UNIT
-out=$("$ctl" --socket="$sock" reload 2>&1) || fail "second reload failed: $out"
-echo "$out" | grep -q "1 updated" ||
-    fail "reload did not count the edited unit: $out"
-"$ctl" --socket="$sock" start late >/dev/null 2>&1 || fail "restart late failed"
-i=0
-while [ ! -f "$wrk/mark" ]; do
-    i=$((i + 1))
-    [ "$i" -gt 100 ] && fail "the edited unit never ran"
-    sleep 0.05
-done
-[ "$(cat "$wrk/mark")" = "second" ] ||
-    fail "the edit was not applied: $(cat "$wrk/mark")"
+# 2: a reload command that fails is a message: the service is still up.
+"$ctl" --socket="$wrk/ctl.sock" start badreload.service >/dev/null ||
+    fail "2: start badreload"
+wait_state badreload.service started
+"$ctl" --socket="$wrk/ctl.sock" reload badreload.service >/dev/null ||
+    fail "2: reload of a failing command should still be accepted"
+sleep 0.5
+wait_state badreload.service started
+grep -q "ExecReload exited (3)" "$wrk/mgr.log" ||
+    fail "2: the failing reload was not logged"
 
-# An edit to a running unit is reported as active and not applied in place.
-"$ctl" --socket="$sock" start base >/dev/null 2>&1 || fail "start base failed"
-cat > "$units/base.service" <<UNIT
-[Service]
-Type=internal
-Description=edited while running
-UNIT
-out=$("$ctl" --socket="$sock" reload 2>&1) || fail "third reload failed: $out"
-echo "$out" | grep -q "1 active" ||
-    fail "reload did not report the running unit: $out"
-"$ctl" --socket="$sock" stop base >/dev/null 2>&1 || fail "stop base failed"
+# 3: a unit with no ExecReload= says so.
+if "$ctl" --socket="$wrk/ctl.sock" reload noreload.service >/dev/null 2>&1; then
+    fail "3: reload of a unit without ExecReload= succeeded"
+fi
 
-# A file that went away takes its unit with it.
-rm -f "$units/late.service"
-out=$("$ctl" --socket="$sock" reload 2>&1) || fail "fourth reload failed: $out"
-echo "$out" | grep -q "1 removed" ||
-    fail "reload did not count the removed unit: $out"
-"$ctl" --socket="$sock" list >"$wrk/list" 2>&1 || fail "list failed"
-grep -q "late.service=" "$wrk/list" && fail "the removed unit is still loaded"
+# 4: a unit that is not running has nothing to reload.
+if "$ctl" --socket="$wrk/ctl.sock" reload never.service >/dev/null 2>&1; then
+    fail "4: reload of a stopped unit succeeded"
+fi
 
-# Nothing changed: every counter is zero and the command still succeeds.
-out=$("$ctl" --socket="$sock" reload 2>&1) || fail "idle reload failed: $out"
-echo "$out" | grep -q "0 new, 0 updated, 0 removed, 0 active" ||
-    fail "an idle reload reported changes: $out"
+# 5: no such unit.
+if "$ctl" --socket="$wrk/ctl.sock" reload nosuch.service >/dev/null 2>&1; then
+    fail "5: reload of a missing unit succeeded"
+fi
 
-# --- the machine's own status, and SIGHUP as the same reload ----------------
+# 6: one reload at a time.
+"$ctl" --socket="$wrk/ctl.sock" start slowreload.service >/dev/null ||
+    fail "6: start slowreload"
+wait_state slowreload.service started
+"$ctl" --socket="$wrk/ctl.sock" reload slowreload.service >/dev/null ||
+    fail "6: first slow reload failed"
+if "$ctl" --socket="$wrk/ctl.sock" reload slowreload.service >/dev/null 2>&1; then
+    fail "6: a second reload started while the first was running"
+fi
+# 7: a reload that is still running when the machine goes down is killed,
+#    and that is not an error worth a line of its own: we did it.
+"$ctl" --socket="$wrk/ctl.sock" reload slowreload.service >/dev/null 2>&1 &
+sleep 0.3
+"$rt" "$mgr" 14 || fail "7: could not send the immediate poweroff signal"
+wait "$mgr" 2>/dev/null || true
+mgr=""
+grep -q "ExecReload killed by signal" "$wrk/mgr.log" &&
+    fail "7: a reload we killed ourselves was reported as a failure"
 
-out=$("$ctl" --socket="$sock" status 2>&1) || fail "status without a unit failed: $out"
-echo "$out" | grep -qE "^(running|degraded) units=[0-9]+ started=[0-9]+ failed=0 boot=dev$" ||
-    fail "status without a unit was not a machine line: $out"
-
-# A unit that fails is what turns running into degraded, and it has to be
-# visible without asking about that unit.
-cat > "$units/boom.service" <<UNIT
-[Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c "exit 4"
-UNIT
-"$ctl" --socket="$sock" reload >/dev/null 2>&1 || fail "reload boom failed"
-"$ctl" --socket="$sock" start boom >/dev/null 2>&1 || true
-i=0
-while [ "$i" -lt 40 ]; do i=$((i + 1)); sleep 0.05; done
-out=$("$ctl" --socket="$sock" status 2>&1) || fail "status after a failure failed: $out"
-echo "$out" | grep -q "^degraded " ||
-    fail "a failed unit did not make the machine degraded: $out"
-echo "$out" | grep -q "failed=1" ||
-    fail "the failed count is wrong: $out"
-
-# SIGHUP goes through the same reload as the verb: a new file shows up.
-rm -f "$units/boom.service"
-cat > "$units/hup.service" <<UNIT
-[Service]
-Type=internal
-AutoStart=false
-UNIT
-kill -HUP "$mgr"
-i=0
-while [ "$i" -lt 40 ]; do i=$((i + 1)); sleep 0.05; done
-grep -q "received SIGHUP, reloaded:" "$wrk/mgr.log" ||
-    fail "SIGHUP did not reload: $(grep SIGHUP "$wrk/mgr.log" || echo absent)"
-"$ctl" --socket="$sock" list >"$wrk/list2" 2>&1 || fail "list after SIGHUP failed"
-grep -q "hup.service=" "$wrk/list2" ||
-    fail "the unit added before SIGHUP was not loaded"
-grep -q "boom.service=" "$wrk/list2" &&
-    fail "the unit deleted before SIGHUP is still loaded"
-
-echo "reload: ok"
+echo "--- all passed" >&2

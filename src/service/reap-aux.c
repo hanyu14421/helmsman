@@ -102,5 +102,13 @@ bool hs_reap_aux(struct hs_supervisor *sup, pid_t pid, int status)
         hs_start_post_exit(svc, status);
         return true;
     }
+    svc = service_by_reload_pid(sup, pid);
+    if (svc) {
+        /* A reload command left. Nothing depends on its answer, so the only
+         * thing to do is say what it was. */
+        hs_reload_exit(svc, status);
+        hs_supervisor_maybe_quit(sup);
+        return true;
+    }
     return false;
 }

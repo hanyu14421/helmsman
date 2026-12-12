@@ -442,6 +442,7 @@ static void check_required(struct hs_service_config *cfg,
     check_command("ExecStart", needs_exec ? cfg->exec_start : NULL, &cfg->cmd,
                   diags);
     check_command("ExecStop", cfg->exec_stop, &cfg->cmd_stop, diags);
+    check_command("ExecReload", cfg->exec_reload, &cfg->cmd_reload, diags);
     if ((cfg->log_type == HS_LOG_FILE || cfg->log_type == HS_LOG_FILE_TRUNC) &&
         !cfg->log_file) {
         /* Cannot happen through the loader (the path is parsed with the

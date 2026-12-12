@@ -392,6 +392,15 @@ int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
                      NULL, NULL, 0, pid_out, NULL, -1);
 }
 
+int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
+                         const struct hs_strvec *manager_env, pid_t *pid_out)
+{
+    if (!cfg || !cfg->exec_reload)
+        return -EINVAL;
+    return spawn_cmd(cfg, &cfg->cmd_reload, cfg->exec_reload, name, manager_env,
+                     NULL, NULL, 0, pid_out, NULL, -1);
+}
+
 /*
  * One ExecStartPre= line, split here because the list is a plain string
  * vector and a command that never runs has no reason to hold an argv. Same

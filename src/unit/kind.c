@@ -188,6 +188,13 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
      * work that ends. A simple service that exits is over; a notify service
      * is active while its process is. Accepting the key there would promise a
      * state the unit can never hold. */
+    if (cfg->exec_reload &&
+        (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER ||
+         cfg->type == HS_SVC_TYPE_INTERNAL))
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "ExecReload will never run: this unit has no process to "
+                    "reload",
+                    NULL);
     if (cfg->remain_after_exit && cfg->type != HS_SVC_TYPE_ONESHOT)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "RemainAfterExit= only applies to Type=oneshot", NULL);

@@ -426,6 +426,30 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
     case HS_CTL_RELOAD: {
         char summary[192] = "";
 
+        if (req.arg[0] != '\0') {
+            struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+            char whybuf[160];
+            int rrc;
+
+            if (!svc) {
+                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                        "no such unit");
+                break;
+            }
+            rrc = hs_supervisor_reload_unit(ctl->sup, svc);
+            if (rrc != 0) {
+                const char *why =
+                    rrc == -EOPNOTSUPP ? "no ExecReload="
+                    : rrc == -EBUSY    ? "not running"
+                    : rrc == -EALREADY ? "already reloading"
+                                       : hs_strerror(-rrc, whybuf,
+                                                     sizeof(whybuf));
+                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, why);
+                break;
+            }
+            n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
+            break;
+        }
         (void)hs_supervisor_reload_dirs(ctl->sup, &ctl->dirs, summary,
                                         sizeof(summary));
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, summary);

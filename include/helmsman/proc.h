@@ -64,6 +64,13 @@ int hs_proc_spawn_conn(const struct hs_service_config *cfg, const char *name,
  */
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
                        const struct hs_strvec *manager_env, pid_t *pid_out);
+
+/*
+ * The unit's ExecReload= command: the same world as ExecStop=, run while the
+ * service keeps running. -EINVAL when the unit has no ExecReload=.
+ */
+int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
+                         const struct hs_strvec *manager_env, pid_t *pid_out);
 /*
  * One ExecStartPre= line. No inherited descriptors and no readiness channel:
  * a preparation command is not the service, and whatever it opens is for the

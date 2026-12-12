@@ -601,6 +601,15 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 **同一个坑的第二次机会**：`RemainAfterExit=` 与 `Type=simple` 一起写是常见的笔误（systemd 允许，语义是"进程退出后单元还 active"，但那几乎总是错）。这里加载期给一条警告而不是错误：单元仍然可用，只是它永远到不了那个状态。
 
+### 10.0.6 `ExecReload=`：让服务重新读配置，而不是把重启换个说法
+
+`helmsmanctl reload <unit>` 跑的是单元自己的 `ExecReload=`，进程不动、状态不动。三条边界值得写下来：
+
+- **它的退出不决定状态**。`hs_reload_exit()` 只记一条消息：成功是 `reloaded`，非零是 `ExecReload exited (N)`，被信号是 `killed by signal N`。一个 reload 失败的服务仍然是 `started`——它本来就在跑，失败的是"重新读配置"这件事，不是"还在不在"。把它记成失败等于强迫所有 reload 都写成 `|| true`。
+- **只有 `STARTED` 可以 reload**。`-EBUSY`（"not running"）比"命令跑在一个没有进程的单元上"诚实；没有 `ExecReload=` 时 `-EOPNOTSUPP`（"no ExecReload="），而不是悄悄 `SIGHUP`——信号是作者的选择，不是我们的默认。
+- **一次一个**。`reload_pid > 0` 时第二次请求得到 `-EALREADY`；两条命令并发改同一批配置是作者没要求过的竞态。它是我们自己的子进程，所以 `idle`/`settled`/`quiescent` 都数它；强制关机直接 `SIGKILL` 并置 `reload_abandoned`，让那条退出只清字段、不写一条会让人以为出事的 WARN。
+- **`reload` 无参数仍是重读单元目录**，这是同一个动词原来的含义；有参数才指向一个单元，与 `systemctl reload` 的直觉一致，也不破坏旧脚本。
+
 ### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）

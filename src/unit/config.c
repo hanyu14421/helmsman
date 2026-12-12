@@ -17,6 +17,8 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->description = NULL;
     cfg->exec_start = NULL;
     cfg->exec_stop = NULL;
+    cfg->exec_reload = NULL;
+    memset(&cfg->cmd_reload, 0, sizeof(cfg->cmd_reload));
     cfg->working_directory = NULL;
     cfg->log_file = NULL;
     cfg->type = HS_SVC_TYPE_SIMPLE;
@@ -53,6 +55,10 @@ void hs_service_config_free(struct hs_service_config *cfg)
     cfg->cmd.buf = NULL;
     cfg->cmd.argc = 0;
     free(cfg->exec_stop);
+    free(cfg->exec_reload);
+    cfg->exec_reload = NULL;
+    free(cfg->cmd_reload.buf);
+    memset(&cfg->cmd_reload, 0, sizeof(cfg->cmd_reload));
     free(cfg->cmd_stop.buf);
     cfg->cmd_stop.buf = NULL;
     cfg->cmd_stop.argc = 0;

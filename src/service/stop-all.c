@@ -85,6 +85,12 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
             svc->start_post_done = svc->cfg.exec_start_post.len;
             (void)kill(svc->start_post_pid, SIGKILL);
         }
+        if (svc->reload_pid > 0) {
+            /* A reload command is a child of ours and nothing about the unit
+             * depends on it: end it, and let its exit be silent. */
+            svc->reload_abandoned = true;
+            (void)kill(svc->reload_pid, SIGKILL);
+        }
         if (svc->stop_post_pid > 0) {
             svc->stop_post_abandoned = true;
             svc->stop_post_done = svc->cfg.exec_stop_post.len;

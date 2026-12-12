@@ -198,6 +198,7 @@ struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name
     hs_svc_runtime_init(&svc->rt);
     svc->pid = -1;
     svc->stop_pid = -1;
+    svc->reload_pid = -1;
     svc->conn_fd = -1;
     svc->out_fd = -1;
     svc->notify_fd = -1;
@@ -230,7 +231,8 @@ bool hs_supervisor_settled(const struct hs_supervisor *sup)
          * the manager exit with its own process still running. */
         if (svc->waiting_deps || svc->restart_timer != NULL ||
             svc->stop_pid > 0 || svc->pre_pid > 0 ||
-            svc->stop_post_pid > 0 || svc->start_post_pid > 0)
+            svc->stop_post_pid > 0 || svc->start_post_pid > 0 ||
+            svc->reload_pid > 0)
             return false;
         if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STOPPING)
             return false;
@@ -265,7 +267,7 @@ bool hs_supervisor_idle(const struct hs_supervisor *sup)
 
         if (svc->pid >= 0 || svc->stop_pid > 0 || svc->pre_pid > 0 ||
             svc->stop_post_pid > 0 || svc->start_post_pid > 0 ||
-            svc->restart_timer != NULL ||
+            svc->reload_pid > 0 || svc->restart_timer != NULL ||
             svc->rt.state != HS_SVC_STOPPED)
             return false;
     }

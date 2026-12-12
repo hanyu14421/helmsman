@@ -55,7 +55,9 @@ static const struct {
     { "disable", HS_CTL_DISABLE, true, false, false, false },
     { "mask", HS_CTL_MASK, true, false, false, false },
     { "unmask", HS_CTL_UNMASK, true, false, false, false },
-    { "reload", HS_CTL_RELOAD, false, false, false, false },
+    /* With a unit it reloads that unit (ExecReload=); without one it re-reads
+     * the unit directories, which is the older meaning of the verb. */
+    { "reload", HS_CTL_RELOAD, true, false, false, true },
     { "catlog", HS_CTL_CATLOG, true, true, true, false },
     { "subscribe", HS_CTL_SUBSCRIBE, false, false, false, false },
     { "unsubscribe", HS_CTL_UNSUBSCRIBE, false, false, false, false },
