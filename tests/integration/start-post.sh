@@ -28,14 +28,15 @@ fail() {
 units=$wrk/units
 mkdir -p "$units"
 
-# A oneshot whose start-up command takes a moment: while it runs, the unit is
-# not started yet.
+# A oneshot whose start-up command waits: while it runs, the unit is not
+# started yet. A gate file, not a sleep -- "the command is still running" is a
+# fact the test should hold open, not a window it has to win a race against.
 cat >"$units/staged.service" <<UNIT
 [Service]
 Type=oneshot
 AutoStart=no
 ExecStart=/bin/sh -c 'echo ran >>$wrk/staged'
-ExecStartPost=/bin/sh -c 'echo one >>$wrk/staged; sleep 0.3'
+ExecStartPost=/bin/sh -c 'echo one >>$wrk/staged; while [ ! -e $wrk/gate ]; do sleep 0.05; done'
 ExecStartPost=/bin/sh -c 'echo two >>$wrk/staged'
 UNIT
 
@@ -102,8 +103,8 @@ while [ ! -S "$ctl_sock" ]; do
 done
 
 start() {
-    "$ctl" --socket="$ctl_sock" start "$1" >/dev/null 2>&1 ||
-        fail "starting $1 failed"
+    out=$("$ctl" --socket="$ctl_sock" start "$1" 2>&1) ||
+        fail "starting $1 failed: $out"
 }
 
 state_of() {
@@ -131,6 +132,7 @@ case $(state_of staged.service) in
 starting | started) ;;
 *) fail "the unit left starting while its start-up commands ran: $(cat "$wrk/list")" ;;
 esac
+: >"$wrk/gate"
 wait_line "$wrk/staged" two
 i=0
 while :; do

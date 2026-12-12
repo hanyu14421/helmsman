@@ -473,7 +473,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 2. 状态机 `STOPPED → STOPPING`（非法转移仍然报警，不静默折叠）
 3. **有 `ExecStop=` 就先跑它**，记在 `svc->stop_pid`；这段不占用主进程的 pid 格
 4. `ExecStop=` 退出（被 reap 到 `stop_pid` 匹配）→ 才给主进程 `SIGTERM`
-5. `TimeoutStopSec=` 到点：`ExecStop=` 还活着就 `SIGKILL` 它，并照样给主进程 `SIGTERM`；主进程还活着就 `SIGKILL`
+5. `TimeoutStopSec=` 到点：`ExecStop=` 还活着就 `SIGKILL` 它，并照样给主进程 `SIGTERM`；主进程还活着就 `SIGKILL`。预算是**从停止开始算的总量**，命令吃掉多少，主进程就只剩多少（`0` 表示不设上限，不是立刻）
 6. 主进程被 reap → `STOPPING → STOPPED`，然后才做重启判定
 
 三条"不做会怎样"：
@@ -557,16 +557,17 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 | 进程 | 建立 | reuse/reap | 停止时 | 预算 | 强制关机 |
 | --- | --- | --- | --- | --- | --- |
 | 服务本体 `pid` | `spawn_main()` | `on_reap()` 主分支 | `SIGTERM` → 升级 `SIGKILL` | `TimeoutStopSec=` | `SIGKILL` |
-| `ExecStop=` `stop_pid` | `begin_stop()` | `hs_reap_aux()` | 已在进行，只记一次 | `on_stop_deadline`（杀后**重新给满一轮**才升级） | `SIGKILL` |
+| `ExecStop=` `stop_pid` | `begin_stop()` | `hs_reap_aux()` | 已在进行，只记一次 | `on_stop_deadline`（与 SIGTERM 等待共用同一个总量） | `SIGKILL` |
 | `ExecStartPre=` `pre_pid` | `hs_exec_pre_step()` | `hs_reap_aux()` | `SIGKILL` + `pre_abandoned` | 启动预算 | `SIGKILL` + 标记 |
 | `ExecStartPost=` `start_post_pid` | `hs_start_post_begin()` | `hs_reap_aux()` | `SIGKILL` + `start_post_abandoned` | 启动预算（oneshot 用剩余部分） | `SIGKILL` + 标记 |
-| `ExecStopPost=` `stop_post_pid` | `hs_stop_post_begin()` | `hs_reap_aux()` | 不打断（属上一代，清理应做完） | `TimeoutStopSec=` | `SIGKILL` + 标记 |
+| `ExecStopPost=` `stop_post_pid` | `hs_stop_post_begin()` | `hs_reap_aux()` | 不打断（属上一代，清理应做完） | 同一窗口的剩余（`stop_post_budget_ms`） | `SIGKILL` + 标记 |
 
 三条由这张表直接读出来的规则：
 
 - **`idle` / `settled` / `quiescent` 数全部五个**。少一个，管理器就会在自己的子进程还活着时退出（`settled`）、或把换掉的配置交给按旧列表启动的子进程去回收（`quiescent`）。这三处都曾经各漏过一次。
 - **强制关机必须杀全部五个**，且顺序是"先标记跑完、再 `SIGKILL`"：标记让随后的 reap 只清字段，不推进状态、不再拉起下一条——关机路径上不存在"下一个"。
-- **"杀"和"等"是两件事**。`ExecStop=` 被杀之后重新计一轮预算才升级，是为了让 `TimeoutStopSec=` 仍然表示"给你多久收尾"；代价是最坏情况下的总停止时间是它的两倍，而 systemd 的 `deactivating` 是硬上限。这是一个**已知的取舍**，不是遗漏。
+- **停止预算是总量，不是每一步的宽限**。`stop_started_ms` 在进入停止时记一次，`hs_service_deadline_stop()` 装的永远是**剩余**（`stop_left_ms()`，至少 1ms）。所以 `ExecStop=` 用掉 3 秒、`TimeoutStopSec=3s` 的单元不会在主进程上再拿 3 秒——它拿到的剩余是 0，也就是 `SIGKILL`。systemd 用 `deactivating` 起算的窗口做同一件事；早先按步骤各给一轮的实现，最坏情况是配置值的两倍，而作者写下的数字是他愿意等这个单元的总时长。窗口的**最后一步是 `ExecStopPost=`**：`hs_stop_post_begin()` 把剩余部分存进 `stop_post_budget_ms`，几条清理命令共用它（每条都按同一个上限装，不在命令之间续期）。自然退出（没有停止请求在前）时 `after_stop()` 把起点定在当下——一次崩溃也要有一个"多久之内必须收干净"的数字，而它不来自任何人的 `stop`。
+- **`TimeoutStopSec=0` 是"不设上限"，不是"立刻"**。与 `TimeoutStartSec=0` 同一个读法；缺这一条检查时，0 会被当成 0 毫秒装进定时器，关闭脚本还没跑就被杀、主进程也没收到过 `SIGTERM` 就被记成升级。
 
 ### 10.1 实现要点（M1 落地）
 

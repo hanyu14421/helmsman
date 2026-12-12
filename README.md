@@ -182,14 +182,18 @@ environment and `WorkingDirectory=`; a failing one is logged and changes
 neither the state nor whether the next one runs. Nothing waits on it -- a
 restart may already be on its way -- but the manager does not call itself
 idle while one is still running. Because nobody waits for it, it is also
-bounded by the unit's `TimeoutStopSec=`: a cleanup that hangs is killed, or a
+bounded by what is left of the unit's `TimeoutStopSec=` -- the cleanup is the
+last step of the stop, not a fresh window: a cleanup that hangs is killed, or a
 machine would refuse to power off because of a script nobody was waiting for.
 
 `Requires=` is a start gate: if the dependency stops, this service keeps
 running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.
 `ExecStop=` runs first when the service is asked to stop, and the process is
 signalled only after it exits; it takes the same quoting as `ExecStart=` (the
-two keys are split by the same code, so they cannot drift apart). `ExecStart`
+two keys are split by the same code, so they cannot drift apart).
+`TimeoutStopSec=` is the budget for the whole stop, not for each step in it: a
+shutdown script that uses all of it leaves the process nothing and the
+process is killed at once. `0` means no deadline at all. `ExecStart`
 quotes group arguments the way systemd's do (`"..."`, `'...'`,
 `\` before a quote, a backslash or a space); an unclosed quote is a load-time
 error.

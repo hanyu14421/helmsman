@@ -61,6 +61,16 @@ static bool left_started(void *p)
     return svc->rt.state != HS_SVC_STARTED;
 }
 
+/* The parked start finally ran. Waiting on the dependent rather than on the
+ * oneshot: a oneshot's state is STOPPED both before it runs and after it is
+ * done, so "left STARTED" is already true when it has not started yet -- and
+ * then the wait returns immediately and the assertions below read a scene that
+ * has not been set. */
+static bool dep_started(void *p)
+{
+    return ((struct hs_service *)p)->rt.state == HS_SVC_STARTED;
+}
+
 static bool went_depfailed(void *p)
 {
     struct hs_service *svc = p;
@@ -93,7 +103,10 @@ static void run_until(struct fixture *f, bool (*pred)(void *), void *arg)
     struct wait_ctx w = {
         .pred = pred,
         .arg = arg,
-        .deadline = hs_clock_monotonic_msec() + 2000,
+        /* Long enough that eight parallel tests forking real processes cannot
+         * make a correct manager look stuck; the predicate still returns the
+         * moment it is true, so a passing run does not pay for it. */
+        .deadline = hs_clock_monotonic_msec() + 5000,
         .timer = NULL,
     };
 
@@ -234,7 +247,7 @@ static void test_oneshot_requirement_runs_once(void)
     HS_CHECK(a->waiting_deps);
     HS_EQ_I64(a->rt.state, HS_SVC_STOPPED);
 
-    run_until(&f, left_started, done);
+    run_until(&f, dep_started, a);
     /* Once it completed, the parked start went through. */
     HS_EQ_I64(done->rt.state, HS_SVC_STOPPED);
     HS_EQ_I64(done->rt.reason, HS_STOP_NORMAL);

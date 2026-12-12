@@ -53,6 +53,7 @@ void hs_stop_post_begin(struct hs_service *svc)
         return;
     svc->stop_post_ran = true;
     svc->stop_post_done = 0;
+    svc->stop_post_budget_ms = hs_service_stop_left_ms(svc);
     rc = hs_stop_post_step(svc);
     if (rc < 0) {
         hs_log_errno(HS_LOG_WARN, -rc,

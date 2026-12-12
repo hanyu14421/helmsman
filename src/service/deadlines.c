@@ -55,16 +55,43 @@ void hs_service_deadline_clear(struct hs_service *svc)
     svc->deadline = NULL;
 }
 
+/* What is left of the stop budget. The clock starts when the stop does and the
+ * steps inside it -- ExecStop=, then the SIGTERM wait -- draw on the same
+ * number; a step that finishes early leaves the rest to the next one, and a
+ * step that spends it all leaves nothing. 0 means "no deadline", and returning
+ * 0 for an exhausted budget is the same instruction: kill now. */
+uint64_t hs_service_stop_left_ms(const struct hs_service *svc)
+{
+    uint64_t total = svc->cfg.stop_timeout_ms;
+    uint64_t now = hs_clock_monotonic_msec();
+    uint64_t spent;
+
+    if (total == 0)
+        return 0;
+    spent = svc->stop_started_ms && now > svc->stop_started_ms
+                ? now - svc->stop_started_ms
+                : 0;
+    return spent >= total ? 1 : total - spent;
+}
+
 void hs_service_deadline_stop(struct hs_service *svc)
 {
-    arm(svc, svc->cfg.stop_timeout_ms, on_stop_deadline);
+    if (svc->cfg.stop_timeout_ms == 0)
+        return; /* 0 is "no deadline", not "immediately" */
+    arm(svc, hs_service_stop_left_ms(svc), on_stop_deadline);
 }
 
 void hs_service_deadline_stop_post(struct hs_service *svc)
 {
+    uint64_t ms = svc->stop_post_budget_ms;
+
     if (svc->cfg.stop_timeout_ms == 0)
         return;
-    arm(svc, svc->cfg.stop_timeout_ms, on_stop_post_deadline);
+    /* The cleanup is the last step in the same window, not a window of its
+     * own: what ExecStop= and the SIGTERM wait did not spend is what it gets.
+     * systemd's TimeoutStopSec= covers deactivating as a whole; a cleanup that
+     * hangs is the unit still not gone, so it must fit in the same number. */
+    arm(svc, ms ? ms : hs_service_stop_left_ms(svc), on_stop_post_deadline);
 }
 
 void hs_service_deadline_kill_wait(struct hs_service *svc)
@@ -189,7 +216,10 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
         if (svc->pid > 0 && kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
             hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
                          svc->name);
-        hs_service_deadline_kill_wait(svc);
+        /* The command just ate the budget; the process gets what is left of
+         * it, which is usually nothing -- and "nothing" is SIGKILL, not a
+         * second copy of the number the author wrote. */
+        hs_service_deadline_stop(svc);
         return;
     }
     if (!svc->rt.stop_escalated) {

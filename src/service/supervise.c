@@ -530,6 +530,8 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
      * generation's progress is not this one's. The next stop is also this
      * generation's stop, and it has not run its tail yet. */
     svc->pre_done = 0;
+    svc->stop_started_ms = 0;
+    svc->stop_post_budget_ms = 0;
     svc->stop_post_ran = false;
     svc->start_post_ran = false;
 
@@ -611,6 +613,10 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
      * the service would get two shutdown scripts racing on the same files. */
     if (svc->stop_pid > 0)
         return 0;
+    /* The stop budget is measured from here, once per stop: joining a stop
+     * that is already running must not hand it a fresh clock. */
+    if (svc->rt.state != HS_SVC_STOPPING)
+        svc->stop_started_ms = hs_clock_monotonic_msec();
     /* Hard dependents go down first: they must not outlive what they need. */
     hs_supervisor_stop_dependents(sup, svc);
     svc->start_pending = false;

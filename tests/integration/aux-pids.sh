@@ -92,6 +92,25 @@ wait_state() {
     done
 }
 
+# A stop that ran out of budget ends as "failed/timed-out", which is a truthful
+# answer and a different word from a clean stop: accept either.
+wait_state_any() {
+    name=$1
+    shift
+    i=0
+    while :; do
+        now=$(state_of "$name")
+        for w in "$@"; do
+            if [ "$now" = "$w" ]; then
+                return 0
+            fi
+        done
+        i=$((i + 1))
+        [ "$i" -gt 200 ] && fail "$name never reached $*: $(cat "$wrk/list")"
+        sleep 0.05
+    done
+}
+
 # --- 1. a second stop joins the ExecStop= that is already running -----------
 # Two shutdown scripts on one service is not a slower stop, it is two programs
 # editing the same files -- and the pid of the first one is forgotten, so its
@@ -206,5 +225,97 @@ after=$(date +%s)
 wait_gone "$hang" "ExecStopPost after its budget"
 grep -q "ExecStopPost still running" "$log" ||
     fail "the hung cleanup was not ended by its budget"
+
+# --- 6. the stop budget is a total, not a delay each step may renew -------
+# ExecStop= and the SIGTERM wait are two steps of one stop, and TimeoutStopSec=
+# is what the author gave that stop. A shutdown script that spends all of it
+# leaves the process nothing: the answer is SIGKILL then, not a second budget.
+mkdir -p "$wrk/budget-units"
+cat >"$wrk/budget-units/slowstop.service" <<UNIT
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
+ExecStop=/bin/sh -c 'exec sleep 3'
+TimeoutStopSec=3s
+UNIT
+mgr_start budget
+"$ctl" --socket="$sock" start slowstop.service >/dev/null 2>&1 ||
+    fail "could not start slowstop.service"
+wait_state slowstop.service started
+"$ctl" --socket="$sock" stop slowstop.service >/dev/null 2>&1 ||
+    fail "could not stop slowstop.service"
+# Wait for the budget to run out on the script, then give the process a second
+# of wall clock: if it is still stopping a second later, the wait it is in was
+# given a fresh budget, which is what this case is about. Elapsed seconds are
+# no good here -- a stop that legitimately took 4.2s can read as 5 across a
+# second boundary, and the machine running this may be busy.
+i=0
+while ! grep -q "ExecStop still running" "$log"; do
+    i=$((i + 1))
+    [ "$i" -gt 200 ] && fail "the stop budget never ran out on ExecStop"
+    sleep 0.05
+done
+sleep 1
+[ "$(state_of slowstop.service)" != stopping ] ||
+    fail "the steps of the stop were given the budget again"
+wait_state_any slowstop.service stopped failed
+kill -TERM "$mgr" 2>/dev/null || true
+wait "$mgr" 2>/dev/null || true
+mgr=""
+
+# --- 7. TimeoutStopSec=0 means "no deadline", not "immediately" -----------
+# A zero that turns into arming a timer for now is the worst reading of the
+# same character: the shutdown script is killed before it runs and the service
+# is escalated as if it had ignored a SIGTERM it never received.
+mkdir -p "$wrk/zero-units"
+cat >"$wrk/zero-units/patient.service" <<UNIT
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
+ExecStop=/bin/sh -c 'sleep 1; : >$wrk/ran'
+TimeoutStopSec=0
+UNIT
+mgr_start zero
+"$ctl" --socket="$sock" start patient.service >/dev/null 2>&1 ||
+    fail "could not start patient.service"
+wait_state patient.service started
+"$ctl" --socket="$sock" stop patient.service >/dev/null 2>&1 ||
+    fail "could not stop patient.service"
+sleep 1.5
+[ -e "$wrk/ran" ] ||
+    fail "TimeoutStopSec=0 killed ExecStop instead of waiting for it"
+"$rt" "$mgr" 14 || fail "could not send the immediate poweroff signal"
+wait_mgr_exit
+
+# --- 8. the cleanup shares that budget, it does not get a second copy ------
+# ExecStopPost= is the last step of the same window: a stop whose ExecStop=
+# already spent most of TimeoutStopSec= leaves the cleanup a little, not all
+# of it again. 4s budget, 3s shutdown script, a cleanup that would run 30s:
+# the machine must be done in about 4s, not 7.
+mkdir -p "$wrk/share-units"
+cat >"$wrk/share-units/share.service" <<UNIT
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+ExecStop=/bin/sh -c 'sleep 3'
+ExecStopPost=/bin/sh -c 'echo \$\$ >$wrk/share.pid; exec sleep 30'
+TimeoutStopSec=4s
+UNIT
+mgr_start share
+"$ctl" --socket="$sock" start share.service >/dev/null 2>&1 ||
+    fail "could not start share.service"
+wait_state share.service started
+before=$(date +%s)
+"$ctl" --socket="$sock" stop share.service >/dev/null 2>&1 ||
+    fail "could not stop share.service"
+wait_file "$wrk/share.pid"
+wait_gone "$(cat "$wrk/share.pid")" "ExecStopPost after the stop's budget"
+after=$(date +%s)
+# About 4s when the cleanup shares the window; about 7 if it is handed a
+# second copy of TimeoutStopSec= after the 3s shutdown script.
+[ $((after - before)) -lt 6 ] ||
+    fail "the cleanup ran on its own $((after - before))s budget, not the stop's"
+grep -q "ExecStopPost still running" "$log" ||
+    fail "the cleanup outlived the stop budget"
 
 echo "aux-pids: ok"

@@ -44,6 +44,12 @@ void hs_service_after_stop(struct hs_service *svc)
     struct hs_supervisor *sup = svc->sup;
     enum hs_restart_action action;
 
+    /* A crash comes with no stop of ours in front of it, so the window for
+     * getting rid of this unit starts now. A requested stop already has one,
+     * and keeps it: that is what makes the budget hard. */
+    if (svc->stop_started_ms == 0)
+        svc->stop_started_ms = hs_clock_monotonic_msec();
+
     /* The service was brought down by its own ExecStartPost=, not by a
      * request and not by its own exit: say so, and let the restart policy
      * treat it as the failure it is. */

@@ -76,6 +76,13 @@ struct hs_service {
     bool start_post_abandoned; /* a stop arrived while it was running */
     bool start_post_broke;     /* it failed on an already-running service */
     bool start_post_timeout;   /* the start budget killed it; finish after */
+    /* When this stop began. The stop budget is a total from here, not a delay
+     * each step may renew: a shutdown script that spends it leaves the main
+     * process nothing, exactly as systemd's deactivating window does. */
+    uint64_t stop_started_ms;
+    /* What is left of that window when the cleanup starts: the cleanup must
+     * spend the same budget, not a fresh copy of it. */
+    uint64_t stop_post_budget_ms;
     struct hs_svc_status start_post_status;
     /* A stop arrived while ExecStartPre= was still running: the child was
      * killed and its exit must not move the start on. */
