@@ -5,6 +5,7 @@
 #include <time.h>
 
 static uint64_t (*monotonic_hook)(void);
+static uint64_t (*realtime_hook)(void);
 
 void hs_clock_set_monotonic_hook(uint64_t (*hook)(void))
 {
@@ -22,10 +23,17 @@ uint64_t hs_clock_monotonic_msec(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+void hs_clock_set_realtime_hook(uint64_t (*hook)(void))
+{
+    realtime_hook = hook;
+}
+
 uint64_t hs_clock_realtime_usec(void)
 {
     struct timespec ts;
 
+    if (realtime_hook)
+        return realtime_hook();
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
         return 0;
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;

@@ -112,34 +112,6 @@ static void stamp_write(const char *unit)
     (void)utimensat(AT_FDCWD, path, NULL, 0);
 }
 
-/* True when a calendar trigger has come and gone without firing: either there
- * is no record at all, or the moment after the last fire has already passed.
- * Asking from the last fire rather than from now is what separates "we are
- * late" from "we are merely between two triggers". */
-static bool calendar_missed(struct hs_service *svc, uint64_t now_real_usec)
-{
-    uint64_t stamp = 0;
-    bool known = stamp_read(svc->name, &stamp);
-    size_t i;
-
-    for (i = 0; i < svc->cfg.on_calendar.len; i++) {
-        struct hs_calendar cal;
-        char err[HS_CAL_ERR_MAX];
-        int64_t nxt;
-
-        err[0] = '\0';
-        if (hs_calendar_parse(svc->cfg.on_calendar.items[i], &cal, err,
-                              sizeof(err)) != 0)
-            continue;
-        if (!known)
-            return true;
-        nxt = hs_calendar_next(&cal, (int64_t)stamp);
-        if (nxt > 0 && (uint64_t)nxt <= now_real_usec)
-            return true;
-    }
-    return false;
-}
-
 /* foo.timer -> foo.service */
 void hs_timer_service_name(const char *timer, char *buf, size_t cap)
 {
@@ -268,25 +240,130 @@ static uint64_t grain(const struct hs_service *svc, uint64_t due)
         if (over != 0)
             due = sat_add(due, acc - over);
     }
-    return sat_add(due, rand_up_to(svc->cfg.randomized_delay_ms));
+    return due;
 }
 
-static uint64_t calendar_due(const char *text, uint64_t now_mono,
-                             uint64_t now_real_usec)
-{
-    struct hs_calendar cal;
-    char err[HS_CAL_ERR_MAX];
-    int64_t next;
+/* ------------------------------------------------------------------ *
+ * OnCalendar= follows the wall clock.
+ *
+ * Every other trigger counts from a monotonic instant and cannot be moved by
+ * stepping the clock; a calendar trigger must be moveable, because what it
+ * promises is a wall-clock moment. So it is never converted once into a
+ * monotonic deadline: the timer looks at the wall clock at least once a
+ * second and asks the calendar again. `cal_last_usec` makes that safe -- the
+ * search always starts strictly after it, so a clock stepped backwards cannot
+ * hand out an instant that was already served, and every instant a forward
+ * jump skipped is folded into the single fire that catches up.
+ * ------------------------------------------------------------------ */
 
-    err[0] = '\0';
-    if (hs_calendar_parse(text, &cal, err, sizeof(err)) != 0)
-        return UINT64_MAX;
-    next = hs_calendar_next(&cal, (int64_t)now_real_usec);
-    if (next <= 0)
-        return UINT64_MAX;
-    /* Wall clock to monotonic once, here: the deadline must not move when the
-     * clock is stepped while it is armed. */
-    return now_mono + (uint64_t)((next - (int64_t)now_real_usec) / 1000) + 1;
+/* The last microsecond of the second `t` falls in. A calendar instant is
+ * named to the second; the fraction is not a promise anyone writes, so a fire
+ * consumes the whole second and the next search starts after it. Counting
+ * skipped instants one at a time would spend a jump of years inside the loop
+ * and still leave the mark behind. */
+static uint64_t second_end(uint64_t t)
+{
+    return t / 1000000u * 1000000u + 999999u;
+}
+
+/* The longest a calendar trigger goes unwatched. This is also how long a
+ * clock jump waits before it is noticed. */
+#define HS_CAL_TICK_MS 1000u
+
+static int64_t calendar_next_after(const struct hs_service_config *c,
+                                   uint64_t after_usec)
+{
+    int64_t best = 0;
+    size_t i;
+
+    for (i = 0; i < c->on_calendar.len; i++) {
+        struct hs_calendar cal;
+        char err[HS_CAL_ERR_MAX];
+        int64_t n;
+
+        err[0] = '\0';
+        if (hs_calendar_parse(c->on_calendar.items[i], &cal, err,
+                              sizeof(err)) != 0)
+            continue;
+        n = hs_calendar_next(&cal, (int64_t)after_usec);
+        if (n > 0 && (best == 0 || n < best))
+            best = n;
+    }
+    return best;
+}
+
+/* Where the calendar stands, in wall-clock microseconds. Returns the instant
+ * to fire at, or 0 when nothing is armed. */
+static uint64_t calendar_step(struct hs_service *svc, uint64_t now_real)
+{
+    const struct hs_service_config *c = &svc->cfg;
+    bool resumed = false;
+    bool force = false;
+    uint64_t point;
+    int64_t nxt;
+
+    if (c->on_calendar.len == 0)
+        return 0;
+    if (svc->cal_last_usec == 0) {
+        uint64_t stamp;
+
+        /* Activation is the one moment the record decides the starting mark.
+         * Persistent= means "a trigger that came while no manager was
+         * running still counts": the search starts from the stamp, and a
+         * machine with no record at all counts as never having run it. Both
+         * end in a fire now. Without Persistent= the search starts now,
+         * which is what "only future triggers" means. */
+        if (c->persistent) {
+            if (stamp_read(svc->name, &stamp) && stamp > 0) {
+                svc->cal_last_usec = stamp;
+            } else {
+                svc->cal_last_usec = now_real;
+                force = true;
+            }
+            resumed = true;
+        } else {
+            svc->cal_last_usec = now_real;
+        }
+    }
+    /* A clock stepped back leaves the mark in the future. Nothing fires --
+     * those instants were served -- and the wait lasts until the wall clock
+     * comes back to the mark. */
+    nxt = calendar_next_after(c, svc->cal_last_usec);
+    if (nxt <= 0) {
+        svc->cal_fire_usec = 0;
+        return 0;
+    }
+    if (force || (uint64_t)nxt <= now_real) {
+        /* However many instants a jump skipped, they are one fire: the mark
+         * moves to the end of the second now falls in, and the next search
+         * asks for what comes after it. */
+        if (resumed)
+            hs_log(HS_LOG_NOTICE,
+                   "timer %s: a calendar trigger was missed while this "
+                   "manager was down, running now",
+                   svc->name);
+        svc->cal_last_usec = second_end(now_real);
+        svc->cal_point_usec = svc->cal_last_usec;
+        svc->cal_jitter_us = 0;
+        svc->cal_fire_usec = now_real;
+        return svc->cal_fire_usec;
+    }
+    point = (uint64_t)nxt;
+    /* The draw belongs to the point, not to the arm: a supervision tick that
+     * rolled a new one every second would walk the deadline forward. */
+    if (svc->cal_point_usec != point) {
+        svc->cal_point_usec = point;
+        svc->cal_jitter_us = rand_up_to(c->randomized_delay_ms) * 1000u;
+    }
+    {
+        uint64_t acc = (uint64_t)c->accuracy_ms * 1000u;
+        uint64_t at = point;
+
+        if (acc > 1 && at % acc != 0)
+            at += acc - (at % acc);
+        svc->cal_fire_usec = sat_add(at, svc->cal_jitter_us);
+    }
+    return svc->cal_fire_usec;
 }
 
 /* Is this unit up, on its way up, or on its way down? OnUnitInactiveSec=
@@ -299,13 +376,13 @@ static bool active(const struct hs_service *svc)
            svc->rt.state == HS_SVC_STOPPING;
 }
 
-static uint64_t next_due(struct hs_service *svc, uint64_t now,
-                         uint64_t now_real_usec)
+/* The monotonic triggers only. OnCalendar= is not a monotonic deadline and
+ * is planned by calendar_step(). */
+static uint64_t next_due(struct hs_service *svc, uint64_t now)
 {
     const struct hs_service_config *c = &svc->cfg;
     struct hs_service *target = target_of(svc);
     uint64_t best = UINT64_MAX;
-    size_t i;
 
     if (c->on_boot_ms != UINT64_MAX && !svc->timer_boot_done)
         best = consider(best, sat_add(svc->sup->boot_ms, c->on_boot_ms), now);
@@ -332,10 +409,6 @@ static uint64_t next_due(struct hs_service *svc, uint64_t now,
 
         best = consider(best, sat_add(base, c->on_unit_inactive_ms), now);
     }
-    for (i = 0; i < c->on_calendar.len; i++)
-        best = consider(best, calendar_due(c->on_calendar.items[i], now,
-                                           now_real_usec),
-                        now);
     return best;
 }
 
@@ -344,33 +417,49 @@ static void on_timer_due(struct hs_loop *loop, void *user)
     struct hs_service *svc = user;
     struct hs_service *target;
     char name[HS_SERVICE_NAME_MAX];
+    uint64_t now;
+    uint64_t now_real;
+    bool fired = false;
 
     (void)loop;
     if (svc->timer) {
         hs_loop_timer_del(svc->timer);
         svc->timer = NULL;
     }
+    now = hs_clock_monotonic_msec();
+    now_real = hs_clock_realtime_usec();
+    /* A supervision tick reaches this callback too -- that is how a clock
+     * jump is noticed. It is a fire only when something was really due. */
+    if (svc->other_point_ms != 0 && svc->other_point_ms <= now) {
+        svc->other_point_ms = 0;
+        svc->other_due_ms = 0;
+        fired = true;
+    }
+    if (svc->cal_fire_usec != 0 && now_real >= svc->cal_fire_usec) {
+        /* Every instant this jump skipped folds into this one fire. */
+        svc->cal_last_usec = second_end(now_real);
+        svc->cal_fire_usec = 0;
+        fired = true;
+    }
+    if (!fired) {
+        hs_timer_arm(svc);
+        return;
+    }
+    /* Each one-shot trigger is spent when *its own* deadline has passed, not
+     * when this fire happens. A single fire may serve both (a shared
+     * AccuracySec= window), but OnBootSec=10s and OnActiveSec=30s must not
+     * cancel each other just because the first one fired. */
+    if (svc->cfg.on_boot_ms != UINT64_MAX &&
+        sat_add(svc->sup->boot_ms, svc->cfg.on_boot_ms) <= now)
+        svc->timer_boot_done = true;
+    if (svc->cfg.on_active_ms != UINT64_MAX &&
+        sat_add(svc->active_since_ms, svc->cfg.on_active_ms) <= now)
+        svc->timer_active_done = true;
     /* The record goes down before the service starts: if the start fails the
      * trigger was still consumed, and retrying it on every boot would turn a
      * broken unit into a reboot loop. */
     if (svc->cfg.persistent && svc->cfg.on_calendar.len > 0)
         stamp_write(svc->name);
-    /* Each one-shot trigger is spent when *its own* deadline has passed, not
-     * when this fire happens. A single fire may serve both (a shared
-     * AccuracySec= window), but OnBootSec=10s and OnActiveSec=30s must not
-     * cancel each other just because the first one fired. The deadline is the
-     * ungrained one: the window only moves the wake-up, not what was asked
-     * for. The repeating triggers are recomputed below instead. */
-    {
-        uint64_t now = hs_clock_monotonic_msec();
-
-        if (svc->cfg.on_boot_ms != UINT64_MAX &&
-            sat_add(svc->sup->boot_ms, svc->cfg.on_boot_ms) <= now)
-            svc->timer_boot_done = true;
-        if (svc->cfg.on_active_ms != UINT64_MAX &&
-            sat_add(svc->active_since_ms, svc->cfg.on_active_ms) <= now)
-            svc->timer_active_done = true;
-    }
 
     target_name(svc, name, sizeof(name));
     target = hs_supervisor_find(svc->sup, name);
@@ -391,7 +480,8 @@ void hs_timer_arm(struct hs_service *svc)
 {
     uint64_t now;
     uint64_t now_real;
-    uint64_t due;
+    uint64_t due = 0;
+    uint64_t other;
 
     if (!svc || svc->cfg.kind != HS_UNIT_TIMER)
         return;
@@ -405,20 +495,43 @@ void hs_timer_arm(struct hs_service *svc)
         hs_loop_timer_del(svc->timer);
         svc->timer = NULL;
     }
-    due = next_due(svc, now, now_real);
-    if (svc->cfg.persistent && svc->cfg.on_calendar.len > 0 &&
-        calendar_missed(svc, now_real)) {
-        hs_log(HS_LOG_NOTICE,
-               "timer %s: a calendar trigger was missed while this manager was "
-               "down, running now",
-               svc->name);
-        due = now + 1;
+    other = next_due(svc, now);
+    if (other == UINT64_MAX) {
+        svc->other_point_ms = 0;
+        svc->other_due_ms = 0;
+    } else {
+        /* The window is reapplied every arm -- AccuracySec= may have changed
+         * -- but the draw belongs to the deadline, so a supervision tick
+         * cannot walk it forward. */
+        if (svc->other_point_ms != other) {
+            svc->other_point_ms = other;
+            svc->other_jitter_ms = rand_up_to(svc->cfg.randomized_delay_ms);
+        }
+        svc->other_due_ms =
+            sat_add(grain(svc, other), svc->other_jitter_ms);
     }
-    if (due == UINT64_MAX) {
+    if (svc->other_due_ms != 0)
+        due = svc->other_due_ms;
+    {
+        uint64_t fire = calendar_step(svc, now_real);
+
+        if (fire != 0) {
+            uint64_t at = fire > now_real
+                              ? now + (fire - now_real) / 1000u + 1u
+                              : now + 1u;
+
+            if (due == 0 || at < due)
+                due = at;
+        }
+    }
+    if (due == 0) {
         svc->timer_due_ms = 0;
         return;
     }
-    due = grain(svc, due);
+    /* A calendar trigger is a wall-clock promise, so it is re-asked at least
+     * once a second: that is how a step of the clock is noticed at all. */
+    if (svc->cfg.on_calendar.len > 0 && due > sat_add(now, HS_CAL_TICK_MS))
+        due = sat_add(now, HS_CAL_TICK_MS);
     if (hs_loop_timer_add(svc->sup->loop, due, on_timer_due, svc,
                           &svc->timer) != 0) {
         svc->timer = NULL;
@@ -443,6 +556,14 @@ bool hs_timer_unit_stop(struct hs_service *svc)
     svc->active_since_ms = 0;
     svc->timer_boot_done = false;
     svc->timer_active_done = false;
+    svc->other_point_ms = 0;
+    svc->other_due_ms = 0;
+    /* The wall-clock mark goes too: a timer started again is a new activation
+     * and takes its starting point from the record then, not from now. */
+    svc->cal_last_usec = 0;
+    svc->cal_point_usec = 0;
+    svc->cal_fire_usec = 0;
+    svc->cal_jitter_us = 0;
     (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
     hs_supervisor_report_state(svc);
     hs_supervisor_maybe_quit(svc->sup);

@@ -318,6 +318,11 @@ AccuracySec=1min
 RandomizedDelaySec=5min
 ```
 
+A calendar trigger follows the wall clock rather than being frozen into a
+monotonic deadline: the timer re-asks the calendar at least once a second, so
+`date -s` moves the trigger. Stepping the clock forward over several instants
+runs the job once, not once per instant; stepping it back onto an instant
+already served runs nothing, because those instants have been served.
 `Persistent=true` runs a calendar trigger that fell due while the machine was
 off -- once, on the next boot -- instead of waiting a whole period for the
 next one. `AccuracySec=` coarsens the wake-up so timers armed for the same

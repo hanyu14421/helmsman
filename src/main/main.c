@@ -48,6 +48,7 @@ struct options {
     const char *state_dir;
     const char *cache_dir;
     const char *logs_dir;
+    const char *test_clock;
     const char *unit_paths[HS_UNIT_ARGS_MAX];
     size_t unit_count;
     const char *unit_dir_args[HS_UNIT_DIR_ARGS_MAX];
@@ -154,6 +155,10 @@ static int parse_args(int argc, char **argv, struct options *opts)
         }
         if (strncmp(arg, "--log-dir=", 10) == 0) {
             opts->logs_dir = arg + 10;
+            continue;
+        }
+        if (strncmp(arg, "--test-clock=", 13) == 0) {
+            opts->test_clock = arg + 13;
             continue;
         }
         if (strncmp(arg, "--unit-dir=", 11) == 0) {
@@ -584,6 +589,8 @@ int main(int argc, char **argv)
     rt.state_dir = opts.state_dir;
     rt.cache_dir = opts.cache_dir;
     rt.logs_dir = opts.logs_dir;
+    if (opts.test_clock)
+        (void)hs_main_test_clock(opts.test_clock);
     if (opts.unit_dir_count > 0) {
         load_unit_dirs(&rt, &opts);
         (void)run_units(&rt, opts.once, opts.control_path != NULL);

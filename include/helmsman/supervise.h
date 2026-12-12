@@ -152,6 +152,22 @@ struct hs_service {
     uint64_t active_since_ms;
     bool timer_boot_done;
     bool timer_active_done;
+    /* An OnCalendar= trigger is a wall-clock promise, so it keeps its own
+     * wall-clock state: `cal_last` is the last instant already handled (the
+     * mark the next search starts from, which is what makes a clock stepped
+     * back stop re-firing), `cal_point` the instant the armed deadline
+     * stands for, `cal_jitter` the RandomizedDelaySec= draw fixed for that
+     * point, and `cal_fire` when to actually fire (point + AccuracySec +
+     * jitter). Zero means "no calendar trigger armed". */
+    uint64_t cal_last_usec;
+    uint64_t cal_point_usec;
+    uint64_t cal_fire_usec;
+    uint64_t cal_jitter_us;
+    /* The other triggers cache their grained deadline too: a supervision
+     * tick that recomputed the jitter would move it on every tick. */
+    uint64_t other_point_ms;
+    uint64_t other_due_ms;
+    uint64_t other_jitter_ms;
     bool waiting_deps;  /* start is queued behind a dependency */
     bool dep_missing;   /* a Requires= named a unit that does not exist */
     bool from_dirs;     /* loaded by a directory scan, not by `load <file>` */

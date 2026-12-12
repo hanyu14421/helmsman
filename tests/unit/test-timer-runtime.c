@@ -5,6 +5,7 @@
  * for a sixty-second timer, except where the wait is a second long.
  */
 #include "helmsman/clock.h"
+#include "helmsman/str.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
 #include "helmsman/supervise.h"
@@ -15,6 +16,8 @@
 #include "framework/hs_test.h"
 
 #include <stdint.h>
+#include <stdlib.h>
+#include <time.h>
 
 struct fixture {
     struct hs_loop *loop;
@@ -206,12 +209,114 @@ static void test_timer_unit_inactive(void)
     fixture_close(&f);
 }
 
+/* ---------------------------------------------------------------- *
+ * OnCalendar= is a wall-clock promise, so the wall clock is the input.
+ * The monotonic clock here is real (the loop needs it), but the realtime one
+ * is a variable: that is how a jump forward, a step back and a zone change are
+ * asserted without waiting a minute for each. GMT keeps localtime() equal to
+ * the epoch arithmetic below.
+ * ---------------------------------------------------------------- */
+
+static uint64_t fake_now;
+
+static uint64_t fake_realtime(void)
+{
+    return fake_now;
+}
+
+/* 2026-05-01, UTC. */
+#define CAL_T0 (1777629630000000ull)      /* 10:00:30 */
+#define CAL_T_ONE (1777629660000000ull)   /* 10:01:00 */
+#define CAL_T_TWO (1777629720000000ull)   /* 10:02:00 */
+#define CAL_T_SEVEN (1777630050000000ull) /* 10:07:30 */
+
+static uint64_t cal_second_end(uint64_t t)
+{
+    return t / 1000000u * 1000000u + 999999u;
+}
+
+static void test_calendar_wall_clock(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+    char *saved = getenv("TZ") ? strdup(getenv("TZ")) : NULL;
+
+    setenv("TZ", "GMT", 1);
+    tzset();
+    hs_clock_set_realtime_hook(fake_realtime);
+    fake_now = CAL_T0;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "wall.timer");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.kind = HS_UNIT_TIMER;
+    HS_REQUIRE(hs_strvec_push_dup(&svc->cfg.on_calendar, "*-*-* *:*:00") == 0);
+
+    /* No record and no Persistent=: the search starts now, so the first
+     * instant is the next whole minute -- and a supervision tick is armed
+     * sooner than that. */
+    HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
+    HS_EQ_U64(svc->cal_last_usec, CAL_T0);
+    HS_EQ_U64(svc->cal_fire_usec, CAL_T_ONE);
+    HS_CHECK(svc->timer_due_ms <= hs_clock_monotonic_msec() + 1000);
+
+    /* Forward over 10:01:00: one fire, and the mark moves to the end of the
+     * second it landed in, so the same instant cannot fire twice. */
+    fake_now = CAL_T_TWO;
+    hs_timer_arm(svc);
+    HS_EQ_U64(svc->cal_fire_usec, CAL_T_TWO);
+    for_msec(f.loop, 10);
+    HS_EQ_U64(svc->cal_last_usec, cal_second_end(CAL_T_TWO));
+
+    /* Back onto 10:00:30, an instant already served: the mark stays where it
+     * is and the next instant is 10:03:00, not now. */
+    fake_now = CAL_T0;
+    hs_timer_arm(svc);
+    HS_EQ_U64(svc->cal_last_usec, cal_second_end(CAL_T_TWO));
+    HS_EQ_U64(svc->cal_fire_usec, CAL_T_TWO + 60000000ull);
+
+    /* Forward over five instants: still one fire, and the mark lands past the
+     * last of them rather than on the first. */
+    fake_now = CAL_T_SEVEN;
+    hs_timer_arm(svc);
+    HS_EQ_U64(svc->cal_fire_usec, CAL_T_SEVEN);
+    for_msec(f.loop, 10);
+    HS_EQ_U64(svc->cal_last_usec, cal_second_end(CAL_T_SEVEN));
+
+    /* A new zone is a new set of instants, and the mark is an instant, not a
+     * time of day: after the change the search must still find the next whole
+     * local minute (10:08:00 UTC under GMT-5:30) and fire now, having missed
+     * it. The integration test asserts the movement itself. */
+    setenv("TZ", "GMT-5:30", 1);
+    tzset();
+    fake_now = CAL_T_SEVEN + 40000000ull; /* 10:08:10 */
+    hs_timer_arm(svc);
+    HS_EQ_U64(svc->cal_fire_usec, fake_now);
+    for_msec(f.loop, 10);
+    HS_EQ_U64(svc->cal_last_usec, cal_second_end(fake_now));
+
+    hs_clock_set_realtime_hook(NULL);
+    HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
+    hs_supervisor_shutdown_force(f.sup);
+    for_msec(f.loop, 100);
+    fixture_close(&f);
+
+    if (saved) {
+        setenv("TZ", saved, 1);
+        free(saved);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "timer-window", test_timer_window },
         { "timer-one-shots", test_timer_one_shots },
         { "timer-unit-inactive", test_timer_unit_inactive },
+        { "timer-calendar-clock", test_calendar_wall_clock },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

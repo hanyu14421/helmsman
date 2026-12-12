@@ -26,6 +26,14 @@ size_t hs_clock_format_realtime(uint64_t usec, char *buf, size_t cap);
  */
 void hs_clock_set_monotonic_hook(uint64_t (*hook)(void));
 
+/*
+ * The same seam for CLOCK_REALTIME. A calendar trigger is a wall-clock
+ * promise, and the one thing a test cannot do on an ordinary machine is move
+ * that clock; this hook is how the jump, the step back and the timezone
+ * change are exercised for real. NULL restores CLOCK_REALTIME.
+ */
+void hs_clock_set_realtime_hook(uint64_t (*hook)(void));
+
 /* Convert a struct tm to days since 1970-01-01, proleptic Gregorian. */
 long long hs_clock_days_from_civil(int year, unsigned month, unsigned day);
 

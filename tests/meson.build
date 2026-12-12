@@ -208,6 +208,12 @@ test('timer-activation',
   timeout: 60,
   suite: 'integration')
 
+test('timer-clock',
+  find_program('integration/timer-clock.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
 test('timer-persistent',
   find_program('integration/timer-persistent.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
