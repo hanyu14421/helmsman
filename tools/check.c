@@ -51,6 +51,9 @@ static void print_fields(void)
         case HS_FIELD_MODE:
             printf("<octal mode, e.g. 0660>");
             break;
+        case HS_FIELD_STATUS_SET:
+            printf("<exit statuses and signal names, e.g. 3 SIGSEGV>");
+            break;
         }
         printf("\n    %s\n", f->help);
     }

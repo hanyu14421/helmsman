@@ -173,6 +173,14 @@ const struct hs_field hs_service_fields[] = {
     F("Socket", "PassCredentials", HS_FIELD_BOOL, pass_credentials, NULL,
       "Set SO_PASSCRED, so the service can read the credentials of whoever "
       "connected. Inert on IP sockets."),
+    F("Service", "SuccessExitStatus", HS_FIELD_STATUS_SET, success_status,
+      NULL,
+      "Exit statuses and signal names that count as a clean end, on top of "
+      "exit 0 and SIGTERM. `3 SIGSEGV RTMIN+3`."),
+    F("Service", "RestartPreventExitStatus", HS_FIELD_STATUS_SET,
+      restart_prevent_status, NULL,
+      "Statuses that are never restarted whatever Restart= says, and are not "
+      "counted as failures. Same spellings as SuccessExitStatus=."),
     F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
       "How long a oneshot may run before it is ended as timed out. "
       "Default 90s."),

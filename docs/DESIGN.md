@@ -556,6 +556,12 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 只有 `stop_overdue` 记 `timed-out`。强制关机也发 `SIGKILL`，但它不是"超时"，记 `stop-requested`——否则每次正常下电都会在状态里留下一个超时单元，`systemctl` 式的 `status` 从此不可信。
 
+"干净"的第三种来源是单元自己说的。`SuccessExitStatus=` 在默认集合（exit 0、`SIGTERM`、我们自己发的 `SIGKILL`）之上追加退出码与信号名；命中的非零状态在 reap 处就被改写成 `exit 0`，因为之后每个问题——算不算失败、`on-failure` 要不要重启、oneshot 算不算做完——问的都是同一件事，答案必须在**一个地方**给出。改写不是静默的：日志先写一行 `ended on status 3, named clean by SuccessExitStatus=`，记录里能看到原来的码。
+
+`RestartPreventExitStatus=` 走另一条路：它不改变记录（`exit 3` 仍然是失败），只置一个 `restart_prevented` 位，`hs_state_restart_decision()` 在读 `Restart=` 之前先看它。区别是语义上的——`SuccessExitStatus=` 说"这不是失败"，`RestartPreventExitStatus=` 说"这是失败，但别再起来了"，后者对应一次正常的、有意的自毁。
+
+两个集合都存成位图（退出码 0..255，信号 1..64），所以 `RestartPreventExitStatus=3` 的重启判定是一次移位。信号可以写 `SIGSEGV` 或 `SEGV`，实时信号可以写 `RTMIN+3`——用偏移而不是数字，因为 glibc 与 musl 的 `SIGRTMIN` 不是同一个数。
+
 ### 10.0.2 启动预算：`TimeoutStartSec=`
 
 `TimeoutStartSec=`（默认 90 秒，`0` 表示不设上限）只对 `oneshot` 有实际作用：`simple` 在 fork 之后立刻 `started`，`internal` 根本不起进程，两者都没有"还在启动"的窗口。`oneshot` 停在 `starting` 直到自己退出，所以它也是唯一会被启动预算抓住的形态。

@@ -10,6 +10,7 @@
 #define HELMSMAN_UNIT_H
 
 #include "helmsman/compat.h"
+#include "helmsman/status-set.h"
 
 /* ---- INI -------------------------------------------------------------- */
 
@@ -168,6 +169,13 @@ struct hs_service_config {
     /* WatchdogSec=: how long a started service may go without WATCHDOG=1 on
      * its readiness socket before it is ended as not answering. 0 is off. */
     uint64_t watchdog_ms;
+    /* SuccessExitStatus=: statuses that end the process cleanly on top of the
+     * default (exit 0, death by SIGTERM). A clean end is not a failure, so
+     * Restart=on-failure leaves it alone. */
+    struct hs_status_set success_status;
+    /* RestartPreventExitStatus=: statuses that veto a restart whatever
+     * Restart= says. The unit asked for this end; coming back would undo it. */
+    struct hs_status_set restart_prevent_status;
     long restart_limit;
     bool auto_start;
     bool run_as_console;
@@ -263,6 +271,9 @@ enum hs_field_kind {
     /* A file mode: octal, with the two words the earlier boolean spelling
      * used still understood. */
     HS_FIELD_MODE,
+    /* A set of wait statuses: numbers and signal names, applied into a
+     * struct hs_status_set rather than a scalar. */
+    HS_FIELD_STATUS_SET,
 };
 
 struct hs_field_choice {

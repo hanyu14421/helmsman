@@ -45,6 +45,10 @@ static enum hs_svc_event stop_event(const struct hs_service *svc, int status)
 {
     if (svc->rt.state != HS_SVC_STOPPING)
         return HS_EV_EXIT;
+    /* Clean ends the unit configured were already rewritten to exit 0 where
+     * the status was read, so `exit 0` here means "clean by its own
+     * definition". A signal stays a signal: SIGTERM is what a stop sends, and
+     * SIGKILL only when the escalation was ours. */
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
         return HS_EV_STOPPED;
     if (WIFSIGNALED(status)) {
@@ -374,6 +378,23 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             st.term_signal = WTERMSIG(status);
         else
             st.exit_code = -1;
+        /* The two configured sets, read from the raw status before anything
+         * is rewritten. RestartPreventExitStatus= names the end this
+         * generation just had; SuccessExitStatus= may turn a nonzero exit
+         * into "exited 0" for the rest of the machine, because every later
+         * question -- failed? restart on failure? oneshot done? -- is the
+         * same question. */
+        svc->rt.restart_prevented =
+            hs_unit_status_prevents_restart(&svc->cfg, status);
+        if (hs_unit_status_is_declared_clean(&svc->cfg, status)) {
+            hs_log(HS_LOG_NOTICE,
+                   "service %s: ended on status %d, named clean by "
+                   "SuccessExitStatus=",
+                   svc->name,
+                   st.term_signal != 0 ? st.term_signal : st.exit_code);
+            st.exit_code = 0;
+            st.term_signal = 0;
+        }
 
         svc->pid = -1;
         /* One generation is over. This is the moment OnUnitInactiveSec= counts
@@ -400,8 +421,12 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             hs_service_after_stop(svc);
             continue;
         }
-        if (svc->cfg.type == HS_SVC_TYPE_ONESHOT && WIFEXITED(status) &&
-            WEXITSTATUS(status) == 0 && svc->cfg.exec_start_post.len > 0) {
+        /* `st` is the status after the clean rewrite: a configured clean end
+         * arrives here as exited 0, and a signal does not qualify even when
+         * the unit calls that signal clean -- a oneshot killed during a stop
+         * must not start the next command of its start-up. */
+        if (svc->cfg.type == HS_SVC_TYPE_ONESHOT && st.exit_code == 0 &&
+            st.term_signal == 0 && svc->cfg.exec_start_post.len > 0) {
             /* The unit is not started until its start-up commands are: keep
              * the exit it just produced and replay it when they are done. */
             int sp;
@@ -432,8 +457,8 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user)
             }
         }
         if (svc->cfg.type == HS_SVC_TYPE_ONESHOT &&
-            svc->cfg.remain_after_exit && WIFEXITED(status) &&
-            WEXITSTATUS(status) == 0) {
+            svc->cfg.remain_after_exit && st.exit_code == 0 &&
+            st.term_signal == 0) {
             /* Done, and meant to stay done: the unit is up with no process.
              * A failure never takes this road -- hs_oneshot_done() checks. */
             struct hs_svc_status ok = { 0, 0 };

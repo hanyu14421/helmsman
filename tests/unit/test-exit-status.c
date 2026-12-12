@@ -1,0 +1,193 @@
+/*
+ * SuccessExitStatus= and RestartPreventExitStatus=: the parse, the two
+ * questions asked of the sets, and the one place the answer reaches the
+ * restart decision.
+ */
+#include "helmsman/service.h"
+#include "helmsman/status-set.h"
+#include "helmsman/unit.h"
+
+#include "framework/hs_test.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+
+/* The wait status the kernel would report: the encoding is POSIX-defined for
+ * these two macros, and every libc we build against agrees with it. */
+static int exited(int code)
+{
+    return (code & 0xff) << 8;
+}
+
+static int signalled(int sig)
+{
+    return sig & 0x7f;
+}
+
+static void parse_sets(void)
+{
+    struct hs_status_set set;
+    char err[96];
+
+    memset(&set, 0, sizeof(set));
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&set, "3 SIGSEGV TERM RTMIN+3", err,
+                                  sizeof(err)),
+              0);
+    HS_CHECK(hs_status_set_has_code(&set, 3));
+    HS_CHECK(!hs_status_set_has_code(&set, 4));
+    HS_CHECK(hs_status_set_has_code(&set, 0) == false);
+    HS_CHECK(hs_status_set_has_signal(&set, SIGSEGV));
+    HS_CHECK(hs_status_set_has_signal(&set, SIGTERM));
+    HS_CHECK(hs_status_set_has_signal(&set, SIGRTMIN + 3));
+    HS_CHECK(!hs_status_set_has_signal(&set, SIGINT));
+
+    /* Hex, because a status written that way in a file is still a status. */
+    HS_EQ_I64(hs_status_set_parse(&set, "0x10", err, sizeof(err)), 0);
+    HS_CHECK(hs_status_set_has_code(&set, 16));
+    HS_CHECK(!hs_status_set_has_code(&set, 3));
+
+    /* An empty value is an empty set, not a parse error. */
+    HS_EQ_I64(hs_status_set_parse(&set, " ", err, sizeof(err)), 0);
+    HS_CHECK(!hs_status_set_has_code(&set, 16));
+    HS_CHECK(!hs_status_set_has_signal(&set, SIGTERM));
+}
+
+static void parse_rejects(void)
+{
+    struct hs_status_set set;
+    char err[96];
+
+    memset(&set, 0, sizeof(set));
+
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&set, "SIGFOO", err, sizeof(err)), -EINVAL);
+    HS_CHECK(err[0] != '\0');
+
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&set, "256", err, sizeof(err)), -EINVAL);
+
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&set, "RTMIN+99", err, sizeof(err)),
+              -EINVAL);
+
+    /* A rejected value leaves the set as it was: half a list is worse than
+     * the old one. */
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&set, "7", err, sizeof(err)), 0);
+    HS_EQ_I64(hs_status_set_parse(&set, "7 nope", err, sizeof(err)), -EINVAL);
+    HS_CHECK(hs_status_set_has_code(&set, 7));
+}
+
+static void clean_and_declared(void)
+{
+    struct hs_service_config cfg;
+    char err[96];
+
+    hs_service_config_init(&cfg);
+    HS_CHECK(hs_unit_status_is_clean(&cfg, exited(0)));
+    HS_CHECK(!hs_unit_status_is_clean(&cfg, exited(3)));
+    HS_CHECK(hs_unit_status_is_clean(&cfg, signalled(SIGTERM)));
+    HS_CHECK(!hs_unit_status_is_clean(&cfg, signalled(SIGSEGV)));
+    /* The default is clean without being declared: only a named status may be
+     * rewritten, because SIGTERM already means something else to the state
+     * machine. */
+    HS_CHECK(!hs_unit_status_is_declared_clean(&cfg, exited(0)));
+    HS_CHECK(!hs_unit_status_is_declared_clean(&cfg, signalled(SIGTERM)));
+
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&cfg.success_status, "3 SIGSEGV", err,
+                                  sizeof(err)),
+              0);
+    HS_CHECK(hs_unit_status_is_clean(&cfg, exited(3)));
+    HS_CHECK(hs_unit_status_is_declared_clean(&cfg, exited(3)));
+    HS_CHECK(hs_unit_status_is_clean(&cfg, signalled(SIGSEGV)));
+    HS_CHECK(hs_unit_status_is_declared_clean(&cfg, signalled(SIGSEGV)));
+    HS_CHECK(!hs_unit_status_is_clean(&cfg, exited(5)));
+    HS_CHECK(!hs_unit_status_is_clean(&cfg, signalled(SIGKILL)));
+}
+
+static void prevents_restart(void)
+{
+    struct hs_service_config cfg;
+    char err[96];
+
+    hs_service_config_init(&cfg);
+    HS_CHECK(!hs_unit_status_prevents_restart(&cfg, exited(0)));
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&cfg.restart_prevent_status, "3 SIGHUP", err,
+                                  sizeof(err)),
+              0);
+    HS_CHECK(hs_unit_status_prevents_restart(&cfg, exited(3)));
+    HS_CHECK(!hs_unit_status_prevents_restart(&cfg, exited(4)));
+    HS_CHECK(hs_unit_status_prevents_restart(&cfg, signalled(SIGHUP)));
+    HS_CHECK(!hs_unit_status_prevents_restart(&cfg, signalled(SIGTERM)));
+}
+
+/* The loader reaches the same two sets through the field table: a value lands
+ * in the config, and a bad member rejects the whole key with a diagnostic. */
+static void loads_from_a_file(void)
+{
+    const char *text = "[Service]\nType=internal\n"
+                       "SuccessExitStatus=3 SIGSEGV\n"
+                       "RestartPreventExitStatus=42\n";
+    const char *bad = "[Service]\nType=internal\n"
+                      "SuccessExitStatus=3 SIGBOGUS\n";
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(hs_unit_load(text, strlen(text), &cfg, &diags), 0);
+    HS_CHECK(hs_status_set_has_code(&cfg.success_status, 3));
+    HS_CHECK(hs_status_set_has_signal(&cfg.success_status, SIGSEGV));
+    HS_CHECK(hs_status_set_has_code(&cfg.restart_prevent_status, 42));
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(hs_unit_load(bad, strlen(bad), &cfg, &diags), -EINVAL);
+    HS_CHECK(diags.errors >= 1);
+    hs_service_config_free(&cfg);
+}
+
+/* The flag the supervisor sets is what the policy reads: Restart=always must
+ * still stop at an end the unit named as final, and the flag must not survive
+ * the next start. */
+static void restart_policy_honours_the_set(void)
+{
+    struct hs_service_config cfg;
+    struct hs_svc_runtime rt;
+
+    hs_service_config_init(&cfg);
+    cfg.restart = HS_RESTART_ALWAYS;
+    hs_svc_runtime_init(&rt);
+
+    rt.state = HS_SVC_STOPPED;
+    rt.reason = HS_STOP_SIGNALED;
+    rt.restart_prevented = true;
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
+
+    rt.restart_prevented = false;
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NOW);
+
+    /* A start clears it, so the next generation is judged on its own end. */
+    rt.restart_prevented = true;
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_START, NULL), 0);
+    HS_CHECK(!rt.restart_prevented);
+}
+
+int main(int argc, char **argv)
+{
+    const struct hs_test_case cases[] = {
+        { "parse-sets", parse_sets },
+        { "parse-rejects", parse_rejects },
+        { "clean-and-declared", clean_and_declared },
+        { "prevents-restart", prevents_restart },
+        { "loads-from-a-file", loads_from_a_file },
+        { "restart-policy-honours-the-set", restart_policy_honours_the_set },
+    };
+
+    return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
+}

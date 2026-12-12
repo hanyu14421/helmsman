@@ -158,6 +158,19 @@ static int apply_scalar(struct hs_service_config *cfg,
         *(bool *)(void *)(base + field->offset) = v;
         return 0;
     }
+    case HS_FIELD_STATUS_SET: {
+        struct hs_status_set *set =
+            (struct hs_status_set *)(void *)(base + field->offset);
+        char err[96];
+
+        err[0] = '\0';
+        if (hs_status_set_parse(set, value, err, sizeof(err)) != 0) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        err[0] ? err : "expected a status set", NULL);
+            return -EINVAL;
+        }
+        return 0;
+    }
     case HS_FIELD_MODE: {
         unsigned v;
 

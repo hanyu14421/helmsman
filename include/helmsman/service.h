@@ -67,6 +67,10 @@ struct hs_svc_runtime {
      * that follows must be recorded as HS_STOP_WATCHDOG even though the
      * status says SIGABRT. */
     bool watchdog_fired;
+    /* The end this generation just had is named by RestartPreventExitStatus=:
+     * no restart, whatever the policy. Set where the status is read, cleared
+     * when the next generation starts. */
+    bool restart_prevented;
     struct hs_svc_status last;
 };
 

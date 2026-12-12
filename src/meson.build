@@ -50,6 +50,7 @@ core_sources = files(
   'unit/config.c',
   'unit/clone.c',
   'unit/field.c',
+  'unit/status-set.c',
   'unit/graph.c',
   'unit/ini.c',
   'unit/install.c',

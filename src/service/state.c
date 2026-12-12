@@ -96,6 +96,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             rt->stop_overdue = false;
             rt->last.exit_code = -1;
             rt->last.term_signal = 0;
+            rt->restart_prevented = false;
             return 0;
         case HS_EV_STOP:
             return 0; /* stopping what is already stopped is not an error */
@@ -256,6 +257,10 @@ enum hs_restart_action hs_state_restart_decision(const struct hs_svc_runtime *rt
      * Without it Restart=always turns `stop` into `restart` one RestartSec
      * later, and a --once run with such a unit never settles. */
     if (rt->reason == HS_STOP_TERMREQUEST)
+        return HS_RESTART_NONE;
+    /* The unit named this end as final: coming back would undo what it just
+     * did, and "on-failure" must not read a chosen end as a crash. */
+    if (rt->restart_prevented)
         return HS_RESTART_NONE;
     failed = hs_state_is_failed(rt);
 
