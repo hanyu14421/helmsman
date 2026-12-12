@@ -479,7 +479,11 @@ jobs:
           meson setup build --buildtype=debug -Dwerror=true \
             -Db_coverage=true -Dtests=true -Dc23=false
           meson compile -C build -j"$(nproc)"
-          meson test -C build --print-errorlogs --num-processes "$(nproc)"
+          # One test at a time: every process that exits writes the same
+          # *.gcda files, and concurrent writers drop each other's counters
+          # (the integration tests looked like they never ran). The number
+          # this job enforces is worth the minutes it costs.
+          meson test -C build --print-errorlogs --num-processes 1
 
       - name: Report and enforce line coverage
         shell: bash
