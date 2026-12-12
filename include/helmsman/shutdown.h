@@ -22,6 +22,8 @@
 
 #include "helmsman/compat.h"
 
+/* No longer a limit on what the parser accepts: a mount point is copied at its
+ * own length. It stays as the scratch size tests use when writing mountinfo. */
 #define HS_MOUNT_PATH_MAX 256
 /*
  * Not a table size: the list is allocated to fit. This is the point at which a

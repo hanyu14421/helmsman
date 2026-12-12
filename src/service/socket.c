@@ -187,8 +187,19 @@ static int bind_unix(const char *path, int type,
         memcpy(sa.sun_path + 1, path, len);
     } else {
         /* A socket file left by a previous run makes bind fail with
-         * EADDRINUSE. The unit owns the path, so it is taken over. */
-        (void)unlink(path);
+         * EADDRINUSE, and taking it over is the intent. Only what this
+         * manager could have made is a leftover: a regular file, a symlink or
+         * another user's socket is a collision, and deleting it to get our
+         * way would be destroying someone else's file. */
+        struct stat st;
+
+        if (lstat(path, &st) == 0) {
+            if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
+                (void)close(fd);
+                return -EEXIST;
+            }
+            (void)unlink(path);
+        }
         memcpy(sa.sun_path, path, len + 1);
     }
     if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
@@ -516,8 +527,14 @@ static void close_all(struct hs_service *svc)
             (void)close(svc->listen[i].fd);
             svc->listen[i].fd = -1;
         }
-        if (svc->listen[i].spec[0] == '/')
-            (void)unlink(svc->listen[i].spec);
+        if (svc->listen[i].spec[0] == '/') {
+            struct stat st;
+
+            if (lstat(svc->listen[i].spec, &st) == 0 &&
+                st.st_dev == svc->listen[i].dev &&
+                st.st_ino == svc->listen[i].ino)
+                (void)unlink(svc->listen[i].spec);
+        }
     }
     svc->nlisten = 0;
 }
@@ -561,6 +578,23 @@ int hs_socket_open(struct hs_service *svc)
                 break;
             }
             (void)snprintf(l->spec, sizeof(l->spec), "%s", vec->items[k]);
+            l->dev = 0;
+            l->ino = 0;
+            if (l->spec[0] == '/') {
+                struct stat st;
+
+                if (lstat(l->spec, &st) != 0) {
+                    rc = -errno;
+                    hs_log_errno(HS_LOG_ERR, -rc,
+                                 "socket %s: cannot identify %s", svc->name,
+                                 l->spec);
+                    (void)close(l->fd);
+                    l->fd = -1;
+                    break;
+                }
+                l->dev = st.st_dev;
+                l->ino = st.st_ino;
+            }
             svc->nlisten++;
         }
     }

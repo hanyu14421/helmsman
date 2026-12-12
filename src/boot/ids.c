@@ -77,13 +77,13 @@ static int write_id(const char *path, const char *id, mode_t mode)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
     size_t want = MACHINE_ID_LEN + 1;
-    ssize_t wrote;
+    int rc;
 
     if (fd < 0)
         return -errno;
-    wrote = write(fd, id, want);
+    rc = hs_write_all(fd, id, want);
     (void)close(fd);
-    return wrote == (ssize_t)want ? 0 : -EIO;
+    return rc;
 }
 
 static int s6_pre(struct hs_boot *b)

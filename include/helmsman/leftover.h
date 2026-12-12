@@ -152,6 +152,10 @@ struct hs_adopt_report {
     size_t gone;
     size_t failed;
     int err;
+    /* False when the scan used every round and was still finding processes it
+     * had not seen: the boundary may be narrower than the boot chain. The
+     * counts stay true; only the "no more to take" claim is withdrawn. */
+    bool converged;
 };
 
 /*

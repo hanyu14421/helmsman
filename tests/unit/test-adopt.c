@@ -201,6 +201,7 @@ static void test_adopt_wave(void)
     HS_EQ_U64(rep.gone, 0);
     HS_EQ_U64(rep.failed, 0);
     HS_EQ_I64(rep.err, 0);
+    HS_EQ_I64(rep.converged, true);
 
     /* What the kernel would report after those two writes. A regular file
      * cannot model the write-at-offset-0 semantics of cgroup.procs, so the
@@ -213,6 +214,7 @@ static void test_adopt_wave(void)
     HS_EQ_U64(rep.found, 0);
     HS_EQ_U64(rep.moved, 0);
     HS_EQ_U64(rep.failed, 0);
+    HS_EQ_I64(rep.converged, true);
     drop_tree(scope);
     drop_tree(root);
 }

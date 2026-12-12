@@ -74,19 +74,24 @@ static int progress_append(const struct hs_boot *b, const char *id)
     char line[24];
     int fd;
     int n;
-    ssize_t wrote;
+    int rc;
+    off_t start;
 
     if (root_path(path, sizeof(path), b, PROGRESS_FILE) != 0)
         return -1;
     fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0)
         return -1;
+    /* O_APPEND puts us at the end, so the current size is the offset a failed
+     * append has to be rolled back to: half a stage line is worse than none,
+     * because the next boot reads a stage it cannot match. */
+    start = lseek(fd, 0, SEEK_END);
     n = snprintf(line, sizeof(line), "%s\n", id);
-    do {
-        wrote = write(fd, line, (size_t)n);
-    } while (wrote < 0 && errno == EINTR);
+    rc = hs_write_all(fd, line, (size_t)n);
+    if (rc != 0 && start >= 0)
+        (void)ftruncate(fd, start);
     (void)close(fd);
-    return wrote == n ? 0 : -1;
+    return rc == 0 ? 0 : -1;
 }
 
 static void set_failure(struct hs_boot *b, const struct hs_stage *st,
@@ -261,10 +266,21 @@ int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
             free(progress);
             return -1;
         }
-        if (result == HS_STAGE_DEFER && ndeferred < HS_ARRAY_LEN(deferred)) {
-            hs_log(HS_LOG_INFO, "boot %s %s: cannot run yet, will retry",
-                   st->id, st->name);
-            deferred[ndeferred++] = i;
+        if (result == HS_STAGE_DEFER) {
+            if (ndeferred < HS_ARRAY_LEN(deferred)) {
+                hs_log(HS_LOG_INFO, "boot %s %s: cannot run yet, will retry",
+                       st->id, st->name);
+                deferred[ndeferred++] = i;
+            } else {
+                /* The list is sized for the stage table plus room; reaching
+                 * the end of it means every stage wanted to defer, which is
+                 * a table this code does not have. Say so rather than drop
+                 * the stage without a trace: it stays unrecorded and the
+                 * next boot tries it again. */
+                hs_log(HS_LOG_WARN,
+                       "boot %s %s: deferred list full, not retried this boot",
+                       st->id, st->name);
+            }
         }
     }
     free(progress);

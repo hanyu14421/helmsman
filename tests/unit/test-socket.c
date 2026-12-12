@@ -195,6 +195,42 @@ static void bind_works(void)
     HS_REQUIRE(hs_socket_bind("127.0.0.1:0", true, NULL, &fd) == 0);
     HS_REQUIRE(fcntl(fd, F_GETFL) >= 0 && (fcntl(fd, F_GETFL) & O_NONBLOCK));
     (void)close(fd);
+    fd = -1;
+
+    /* A regular file where the socket belongs is not a leftover: refusing is
+     * the only answer that does not delete someone else's file. */
+    {
+        FILE *f;
+
+        (void)unlink(path); /* a clean start: the last bind left a file */
+        f = fopen(path, "wb");
+
+        HS_REQUIRE(f != NULL);
+        (void)fputs("not a socket\n", f);
+        (void)fclose(f);
+        HS_EQ_I64(hs_socket_bind(path, true, NULL, &fd), -EEXIST);
+        HS_REQUIRE(stat(path, &st) == 0 && !S_ISSOCK(st.st_mode));
+        (void)unlink(path);
+    }
+
+    /* A socket left by a previous run is ours to take over. */
+    {
+        struct sockaddr_un sa;
+        size_t len = strlen(path);
+        int old = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+        HS_REQUIRE(old >= 0);
+        HS_REQUIRE(len < sizeof(sa.sun_path));
+        (void)memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        (void)memcpy(sa.sun_path, path, len + 1);
+        HS_REQUIRE(bind(old, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+        HS_REQUIRE(hs_socket_bind(path, true, NULL, &fd) == 0);
+        (void)close(fd);
+        (void)close(old);
+        fd = -1;
+    }
+
     (void)unlink(path);
     (void)rmdir(dir);
 }

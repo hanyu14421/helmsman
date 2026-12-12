@@ -5,6 +5,8 @@
 #include "framework/hs_test.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,6 +101,47 @@ static void test_directory(void)
     HS_EQ_I64(errno, EIO);
 }
 
+/* A short write is progress, not failure: the loop must keep going and report
+ * the condition that actually stopped it. */
+static void test_write_short(void)
+{
+    char buf[65536];
+    int p[2];
+    int rc;
+
+    HS_REQUIRE(pipe(p) == 0);
+    HS_REQUIRE(fcntl(p[1], F_SETFL, O_NONBLOCK) == 0);
+    (void)memset(buf, 'x', sizeof(buf));
+    /* 256 KiB into a pipe that holds 64 KiB: the first write comes back short,
+     * the second finds the pipe full. The answer is EAGAIN -- the buffer, not
+     * the write. A single-shot write would have said the same thing here, so
+     * the point is that a short write is not treated as an error on the way. */
+    rc = hs_write_all(p[1], buf, 256 * 1024);
+    HS_EQ_I64(rc, -EAGAIN);
+    (void)close(p[0]);
+    (void)close(p[1]);
+}
+
+static void test_write_errors(void)
+{
+    char one = 'x';
+    int p[2];
+    int fd;
+
+    HS_REQUIRE(pipe(p) == 0);
+    HS_EQ_I64(hs_write_all(p[1], "x", 0), 0); /* nothing to write is success */
+    (void)close(p[0]);
+    (void)signal(SIGPIPE, SIG_IGN);
+    HS_EQ_I64(hs_write_all(p[1], &one, 1), -EPIPE);
+    (void)close(p[1]);
+
+    fd = open("/dev/full", O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) { /* present on most Linux hosts, absent in some sandboxes */
+        HS_EQ_I64(hs_write_all(fd, &one, 1), -ENOSPC);
+        (void)close(fd);
+    }
+}
+
 static void test_bad_args(void)
 {
     size_t len = 0;
@@ -117,6 +160,8 @@ int main(int argc, char **argv)
         { "missing", test_missing },
         { "empty", test_empty },
         { "directory", test_directory },
+        { "write-short", test_write_short },
+        { "write-errors", test_write_errors },
         { "bad-args", test_bad_args },
     };
 

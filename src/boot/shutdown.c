@@ -10,6 +10,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/file.h"
 #include "helmsman/log.h"
+#include "helmsman/str.h"
 #include "helmsman/shutdown.h"
 
 #include <errno.h>
@@ -103,10 +104,9 @@ static int acc_push(struct mount_acc *a, const char *path)
         a->v = grown;
         a->cap = want;
     }
-    copy = hs_alloc(HS_MOUNT_PATH_MAX);
+    copy = hs_strdup(path);
     if (!copy)
         return -ENOMEM;
-    (void)snprintf(copy, HS_MOUNT_PATH_MAX, "%s", path);
     a->v[a->n++] = copy;
     a->list->path = a->v;
     a->list->count = a->n;
@@ -162,7 +162,7 @@ int hs_shutdown_order(const char *mountinfo, size_t len,
         size_t field_no = 0;
         const char *mp = NULL;
         size_t mp_len = 0;
-        char decoded[HS_MOUNT_PATH_MAX];
+        char *decoded;
         int rc;
 
         pos += line_len + (end ? 1 : 0);
@@ -181,12 +181,23 @@ int hs_shutdown_order(const char *mountinfo, size_t len,
                 field = line + i + 1;
             }
         }
-        if (!mp || mp_len == 0 || mp_len >= HS_MOUNT_PATH_MAX)
+        if (!mp || mp_len == 0)
             continue; /* not a line we understand: skip it, do not guess */
+        /* No fixed limit on the path: a mount point the kernel reports is a
+         * mount point that has to be unmounted, however long it is. Failing
+         * to allocate is reported, never turned into "nothing to do". */
+        decoded = hs_alloc(mp_len + 1);
+        if (!decoded) {
+            hs_shutdown_list_free(out);
+            return -ENOMEM;
+        }
         (void)unescape(decoded, mp, mp_len);
-        if (decoded[0] != '/')
+        if (decoded[0] != '/') {
+            free(decoded);
             continue;
+        }
         rc = acc_push(&acc, decoded);
+        free(decoded);
         if (rc < 0) {
             hs_shutdown_list_free(out);
             return rc;
@@ -211,6 +222,11 @@ int hs_shutdown_unmount(const struct hs_mount_list *list,
 
     if (!list || !umount_fn)
         return -EINVAL;
+    /* Write the report before any early return: a caller that asked for one
+     * must never be left reading an uninitialised struct, and "nothing to
+     * unmount" is a defined result, not the absence of one. */
+    if (out)
+        *out = rep;
     if (list->count == 0)
         return 0;
     stuck = calloc(list->count, sizeof(*stuck));

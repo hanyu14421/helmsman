@@ -11,4 +11,13 @@
  */
 char *hs_file_read(const char *path, size_t max, size_t *len);
 
+/*
+ * Writes all of `len` bytes or returns -errno. Retries EINTR and short
+ * writes; a write that makes no progress is -EIO rather than a loop -- "the
+ * kernel accepted nothing" is a fact about the file, not about patience.
+ * Callers that append to a file they can also read may want to roll back to
+ * their starting offset on failure (stage.c does).
+ */
+int hs_write_all(int fd, const void *buf, size_t len);
+
 #endif /* HELMSMAN_FILE_H */

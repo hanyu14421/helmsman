@@ -23,6 +23,8 @@ unit_tests = {
   # testing them means seeing src/service.
   'socket': {'src': files('test-socket.c'),
              'inc': include_directories('../../src/service')},
+  'notify': {'src': files('test-notify.c'),
+             'inc': include_directories('../../src/service')},
   'timer-runtime': {'src': files('test-timer-runtime.c'),
                     'inc': include_directories('../../src/service')},
   'timer': {'src': files('test-timer.c'),

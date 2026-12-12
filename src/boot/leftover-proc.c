@@ -10,6 +10,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/file.h"
 #include "helmsman/leftover.h"
+#include "helmsman/log.h"
 #include "helmsman/scope.h"
 
 #include <errno.h>
@@ -484,10 +485,11 @@ bool hs_leftover_self_ns(struct stat *ref)
 int hs_leftover_adopt_wave(const struct hs_scope *scope, const char *dir,
                            struct hs_adopt_report *out)
 {
-    struct hs_adopt_report rep = { 0, 0, 0, 0, 0 };
+    struct hs_adopt_report rep = { 0, 0, 0, 0, 0, true };
     pid_t *seen = NULL;
     size_t nseen = 0;
     size_t capseen = 0;
+    size_t last_moved = 0;
     unsigned round;
     int rc = 0;
 
@@ -562,8 +564,18 @@ int hs_leftover_adopt_wave(const struct hs_scope *scope, const char *dir,
         }
         free(kids);
         free(inside);
+        last_moved = moved;
         if (moved == 0)
             break; /* nobody left to take: the boundary is as wide as it gets */
+    }
+    if (last_moved != 0) {
+        /* Sixteen rounds and still finding new processes means the scan is
+         * chasing something that forks faster than it is read. Do not report
+         * a boundary wider than it is. */
+        rep.converged = false;
+        hs_log(HS_LOG_WARN,
+               "boot: adoption still finding processes after %d rounds",
+               (int)HS_ADOPT_ROUNDS);
     }
     free(seen);
     *out = rep;

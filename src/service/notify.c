@@ -52,6 +52,15 @@ struct hs_ucred {
     gid_t gid;
 };
 
+/* The sender has to be the service, proven by the kernel rather than by the
+ * message: no credentials, a non-positive pid, or another pid are all the same
+ * answer. Kept as a function because "which sender counts" is the part worth
+ * testing without a loop. */
+bool hs_notify_peer_ok(bool have_cred, pid_t peer, pid_t want)
+{
+    return have_cred && peer > 0 && peer == want;
+}
+
 static void report_ready(struct hs_service *svc)
 {
     if (svc->rt.state != HS_SVC_STARTING) {
@@ -139,11 +148,20 @@ static void on_notify(struct hs_loop *loop, int fd, uint32_t events, void *user)
             (void)memcpy(&cred, CMSG_DATA(cm), sizeof(cred));
             have_cred = true;
         }
-        if (have_cred && cred.pid > 0 && cred.pid != svc->pid) {
-            hs_log(HS_LOG_WARN,
-                   "service %s: readiness from pid %ld, not the service, "
-                   "ignored",
-                   svc->name, (long)cred.pid);
+        /* Fail closed. SO_PASSCRED is set on this socket, so the kernel
+         * attaches credentials to every message; a message without them is
+         * not a message from the service, whatever it says. */
+        if (!hs_notify_peer_ok(have_cred, have_cred ? cred.pid : 0, svc->pid)) {
+            if (!have_cred)
+                hs_log(HS_LOG_WARN,
+                       "service %s: readiness message without credentials, "
+                       "ignored",
+                       svc->name);
+            else
+                hs_log(HS_LOG_WARN,
+                       "service %s: readiness from pid %ld, not the service, "
+                       "ignored",
+                       svc->name, (long)cred.pid);
             continue;
         }
 

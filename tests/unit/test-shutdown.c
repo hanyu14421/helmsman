@@ -249,6 +249,29 @@ static void test_escapes(void)
 }
 
 /* Both entry points refuse to guess when handed nothing. */
+static int never_called(const char *path, bool lazy, void *user)
+{
+    (void)path;
+    (void)lazy;
+    (void)user;
+    return 0;
+}
+
+/* "Nothing to unmount" is a result, not the absence of one: a caller that
+ * asked for a report must not be left reading whatever was on its stack. */
+static void test_empty_list_sets_report(void)
+{
+    struct hs_mount_list empty = { 0, NULL };
+    struct hs_shutdown_report rep;
+
+    (void)memset(&rep, 0x5a, sizeof(rep));
+    HS_EQ_I64(hs_shutdown_unmount(&empty, never_called, NULL, &rep), 0);
+    HS_EQ_U64(rep.unmounted, 0);
+    HS_EQ_U64(rep.failed, 0);
+    HS_EQ_U64(rep.retried, 0);
+    HS_EQ_U64(rep.left, HS_MOUNT_LEFT_UNKNOWN);
+}
+
 static void test_bad_args(void)
 {
     struct hs_shutdown_report rep;
@@ -636,6 +659,7 @@ int main(int argc, char **argv)
         { "order-past-old-cap", test_order_past_old_cap },
         { "stacked-mounts", test_stacked_mounts },
         { "escapes", test_escapes },
+        { "empty-list-report", test_empty_list_sets_report },
         { "bad-args", test_bad_args },
         { "unmount-retry", test_unmount_retry },
         { "unmount-already-gone", test_unmount_already_gone },

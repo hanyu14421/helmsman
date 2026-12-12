@@ -48,6 +48,12 @@ struct hs_event;
 struct hs_listen {
     int fd;
     struct hs_loop_source *src;
+    /* The file bind() created, by identity, not by name: the name may be
+     * replaced while the listener lives, and removing the replacement would
+     * be deleting something this unit never made. Zero for the abstract
+     * namespace, which has no file at all. */
+    dev_t dev;
+    ino_t ino;
     char spec[HS_LISTEN_SPEC_MAX];
 };
 

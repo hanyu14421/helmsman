@@ -282,4 +282,28 @@ done
 wait "$mgr" || true
 grep -q "control socket listening" "$wrk/mgr.log" || fail "the socket was never logged"
 
+# --- a path that is not ours is not a stale socket --------------------------
+# Taking over a socket left by a previous boot is the intent; deleting a
+# regular file that happens to sit at that path would be destroying somebody
+# else's data to make room for ours.
+printf 'do not delete me\n' > "$wrk/occupied"
+"$bin" --allow-non-pid1 --control="$wrk/occupied" \
+    --runtime-dir="$wrk/rt2" --state-dir="$wrk/st2" \
+    >"$wrk/occupied.log" 2>&1 &
+occupied_mgr=$!
+i=0
+while ! grep -q "not available" "$wrk/occupied.log" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 100 ]; then
+        kill "$occupied_mgr" 2>/dev/null || true
+        fail "the occupied control path was never reported"
+    fi
+    sleep 0.05
+done
+[ -f "$wrk/occupied" ] || fail "the manager deleted a file it did not create"
+grep -q "not this manager's socket" "$wrk/occupied.log" ||
+    fail "no explanation for refusing the occupied path"
+kill "$occupied_mgr" 2>/dev/null || true
+wait "$occupied_mgr" 2>/dev/null || true
+
 echo "control: all cases passed"

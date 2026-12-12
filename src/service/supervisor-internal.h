@@ -184,6 +184,7 @@ size_t hs_capture_tail(struct hs_service *svc, char *buf, size_t cap);
  * close() is safe to call at any point (it is also the cleanup after a failed
  * start). */
 int hs_notify_open(struct hs_service *svc);
+bool hs_notify_peer_ok(bool have_cred, pid_t peer, pid_t want);
 int hs_notify_watch(struct hs_service *svc);
 void hs_notify_close(struct hs_service *svc);
 

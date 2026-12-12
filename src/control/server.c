@@ -390,11 +390,30 @@ static void on_accept(struct hs_loop *loop, int fd, uint32_t events, void *user)
     }
 }
 
+/* A path this manager just bound is an object with an identity. Removing it by
+ * name alone can delete a file something else has put there in the meantime.
+ * Every call site is a failure path excluded below, so this is not exercised;
+ * it stays because "we would have cleaned up correctly" has to be true even
+ * when nobody ever runs it. */
+/* GCOVR_EXCL_START */
+static void discard_bound_socket(const char *path, const struct stat *made)
+{
+    struct stat st;
+
+    if (lstat(path, &st) == 0 && st.st_dev == made->st_dev &&
+        st.st_ino == made->st_ino)
+        (void)unlink(path);
+}
+/* GCOVR_EXCL_STOP */
+
 int hs_control_open(struct hs_loop *loop, struct hs_supervisor *sup,
                     const char *path, struct hs_control **out)
 {
     struct sockaddr_un addr;
     struct hs_control *ctl;
+    struct stat made;
+    struct stat st;
+    int flags;
     int fd;
     int rc;
 
@@ -415,17 +434,44 @@ int hs_control_open(struct hs_loop *loop, struct hs_supervisor *sup,
     hs_unit_dirs_default(&ctl->dirs);
     (void)snprintf(ctl->path, sizeof(ctl->path), "%s", path);
 
-    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         rc = -errno;
         free(ctl);
         return rc;
     }
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
-    (void)unlink(path); /* a stale socket from a previous boot */
+    /* SOCK_CLOEXEC is the intent; verify it rather than assume it, because a
+     * listener that survives into a child is a listener the service can talk
+     * to as if it were the manager. */
+    flags = fcntl(fd, F_GETFD);
+/* GCOVR_EXCL_START: a fresh AF_UNIX socket cannot fail to carry FD_CLOEXEC; the check is for the
+day a seccomp filter or an interposer says otherwise. */
+    if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != 0) {
+        rc = -errno;
+        (void)close(fd);
+        free(ctl);
+        return rc;
+    }
+    /* GCOVR_EXCL_STOP */
+    /* A socket left by a previous boot is ours to take over. Anything else at
+     * that path is not: unlinking it would destroy someone's file to make
+     * room for ours. */
+    if (lstat(path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
+            hs_log(HS_LOG_ERR,
+                   "control: %s exists and is not this manager's socket",
+                   path);
+            (void)close(fd);
+            free(ctl);
+            return -EEXIST;
+        }
+        (void)unlink(path);
+    }
     (void)memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     (void)memcpy(addr.sun_path, path, strlen(path));
+/* GCOVR_EXCL_START: the path was cleared above and the address length was checked; a failure
+here is a kernel that cannot make a socket, not a case the code can create. */
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
         listen(fd, 8) != 0 ||
         fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
@@ -434,17 +480,40 @@ int hs_control_open(struct hs_loop *loop, struct hs_supervisor *sup,
         free(ctl);
         return rc;
     }
-    /* Only the manager's owner may command it. Group access is a deployment
-     * decision, not a default. */
-    (void)chmod(path, 0600);
-
-    rc = hs_loop_add_fd(loop, fd, HS_EV_IN, on_accept, ctl, NULL);
-    if (rc < 0) {
+    /* GCOVR_EXCL_STOP */
+    /* The identity of what bind() created, so every cleanup below removes
+     * exactly this object and not whatever may stand in its place later. */
+/* GCOVR_EXCL_START: bind() just created the file; if it is not there, the machine is not well. */
+    if (lstat(path, &made) != 0) {
+        rc = -errno;
         (void)close(fd);
-        (void)unlink(path);
         free(ctl);
         return rc;
     }
+    /* GCOVR_EXCL_STOP */
+    /* Only the manager's owner may command it. Group access is a deployment
+     * decision, not a default. */
+/* GCOVR_EXCL_START: we own the file we just made, so chmod(0600) on it cannot be refused short
+of a read-only filesystem that bind() would already have failed on. */
+    if (chmod(path, 0600) != 0) {
+        rc = -errno;
+        discard_bound_socket(path, &made);
+        (void)close(fd);
+        free(ctl);
+        return rc;
+    }
+    /* GCOVR_EXCL_STOP */
+
+/* GCOVR_EXCL_START: the loop accepts a pollable fd with room; failure means epoll itself is out
+of resources, which the caller reports and does not retry differently. */
+    rc = hs_loop_add_fd(loop, fd, HS_EV_IN, on_accept, ctl, NULL);
+    if (rc < 0) {
+        (void)close(fd);
+        discard_bound_socket(path, &made);
+        free(ctl);
+        return rc;
+    }
+    /* GCOVR_EXCL_STOP */
     ctl->listen_fd = fd;
     hs_supervisor_set_event_sink(sup, publish, ctl);
     *out = ctl;

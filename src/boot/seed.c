@@ -54,22 +54,6 @@ static ssize_t read_full(int fd, void *buf, size_t len)
     return (ssize_t)got;
 }
 
-static int write_full(int fd, const void *buf, size_t len)
-{
-    size_t off = 0;
-
-    while (off < len) {
-        ssize_t n = write(fd, (const char *)buf + off, len - off);
-
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0)
-            return -errno;
-        off += (size_t)n;
-    }
-    return 0;
-}
-
 /* 1 when the seed file is there and is exactly one seed long. */
 static bool seed_present(const struct hs_boot *b)
 {
@@ -131,7 +115,7 @@ static int s7_exec(struct hs_boot *b)
                strerror(errno));
         return 0;
     }
-    rc = write_full(out, seed, sizeof(seed));
+    rc = hs_write_all(out, seed, sizeof(seed));
     (void)close(out);
     if (rc < 0) {
         hs_log(HS_LOG_WARN, "boot S7: cannot stir the seed in: %s",
@@ -165,6 +149,19 @@ const struct hs_stage hs_stage_s7 = { "S7", "random-seed", true, false, s7_pre,
  *
  * Returns 0, or -errno. `root` is the boot root prefix ("" for real).
  */
+static int sync_dir(const char *dir)
+{
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int rc = 0;
+
+    if (dfd < 0)
+        return -errno;
+    if (fsync(dfd) != 0)
+        rc = -errno;
+    (void)close(dfd);
+    return rc;
+}
+
 int hs_boot_seed_save(const char *root)
 {
     struct hs_boot b = { .root = root ? root : "" };
@@ -195,7 +192,7 @@ int hs_boot_seed_save(const char *root)
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0)
         return -errno;
-    rc = write_full(fd, seed, sizeof(seed));
+    rc = hs_write_all(fd, seed, sizeof(seed));
     if (rc == 0 && fsync(fd) != 0)
         rc = -errno;
     (void)close(fd);
@@ -208,5 +205,9 @@ int hs_boot_seed_save(const char *root)
         (void)unlink(tmp);
         return rc;
     }
-    return 0;
+    /* rename() publishes the name; the directory holding that name is a
+     * separate piece of state and needs its own fsync. Without it a power
+     * loss can leave the old seed (or no seed) with the new bytes on disk
+     * unreferenced -- an fsync of the file alone does not cover the name. */
+    return sync_dir(dir);
 }
