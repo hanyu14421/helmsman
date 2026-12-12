@@ -27,6 +27,11 @@ struct hs_test_case {
 int hs_test_run(const struct hs_test_case *cases, size_t ncases,
                 int argc, char **argv);
 
+/* Checks that failed since the process started. A test that drives its own
+ * loop -- one that has to create and tear down a directory per case -- ends
+ * with this, so its result still reaches the exit status. */
+int hs_test_failures(void);
+
 /* Called by the macros below; not interesting to test authors. */
 void hs_test_expect(bool ok, const char *file, int line, const char *expr);
 void hs_test_expect_msg(bool ok, const char *file, int line, const char *expr,

@@ -35,6 +35,20 @@ static void test_defaults(void)
     hs_service_config_free(&cfg);
 }
 
+static void test_exec_type(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Service]\nType=exec\nExecStart=/bin/true\n"),
+              0);
+    HS_EQ_I64(cfg.type, HS_SVC_TYPE_EXEC);
+    HS_EQ_U64(diags.count, 0);
+    hs_service_config_free(&cfg);
+}
+
 static void test_internal_unit(void)
 {
     struct hs_service_config cfg;
@@ -550,7 +564,8 @@ static void test_hints_point_at_the_fix(void)
     (void)load(&cfg, &diags,
                "[Service]\nType=Simple\nExecStart=/bin/true\n");
     for (i = 0; i < diags.count; i++) {
-        if (strstr(diags.items[i].hint, "simple, oneshot, internal") != NULL)
+        if (strstr(diags.items[i].hint, "simple, exec, oneshot, internal") !=
+            NULL)
             saw_choices_hint = true;
     }
     HS_CHECK(saw_choices_hint);
@@ -655,6 +670,7 @@ int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "defaults", test_defaults },
+        { "exec type", test_exec_type },
         { "internal", test_internal_unit },
         { "full-service", test_full_service },
         { "durations", test_durations },

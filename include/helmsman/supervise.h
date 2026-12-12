@@ -124,6 +124,10 @@ struct hs_service {
     int notify_fd;
     struct hs_loop_source *notify_src;
     char notify_path[HS_NOTIFY_PATH_MAX];
+    /* WatchdogSec=: the one timer that asks whether the service still
+     * answers, and the monotonic millisecond of its last WATCHDOG=1. */
+    struct hs_loop_timer *watchdog;
+    uint64_t watchdog_last_ms;
     bool start_pending; /* start requested while stopping */
     /* Someone asked for this stop -- the control plane, a dependent, or the
      * shutdown path. It survives until the next start, so the restart policy

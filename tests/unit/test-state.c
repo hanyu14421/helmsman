@@ -1,7 +1,7 @@
 /*
  * The state machine, cell by cell.
  *
- * The matrix below is the specification. Every one of the 36 (state, event)
+ * The matrix below is the specification. Every one of the 40 (state, event)
  * pairs is listed, including the illegal ones, so "this event cannot arrive
  * here" is an assertion rather than an assumption.
  */
@@ -32,6 +32,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STOPPED, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STOPPED },
     { HS_SVC_STOPPED, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STOPPED },
     { HS_SVC_STOPPED, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPED }, /* records the reason */
+    { HS_SVC_STOPPED, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPED },
 
     /* starting */
     { HS_SVC_STARTING, HS_EV_START, -EPERM, HS_SVC_STARTING },
@@ -43,6 +44,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STARTING, HS_EV_START_TIMEOUT, 0, HS_SVC_STOPPED },
     { HS_SVC_STARTING, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STARTING },
     { HS_SVC_STARTING, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPED },
+    { HS_SVC_STARTING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STARTING },
 
     /* started */
     { HS_SVC_STARTED, HS_EV_START, -EPERM, HS_SVC_STARTED },
@@ -54,6 +56,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STARTED, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STARTED },
     { HS_SVC_STARTED, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STARTED },
     { HS_SVC_STARTED, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPING },
+    { HS_SVC_STARTED, HS_EV_WATCHDOG, 0, HS_SVC_STOPPING },
 
     /* stopping */
     { HS_SVC_STOPPING, HS_EV_START, -EBUSY, HS_SVC_STOPPING },
@@ -65,6 +68,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STOPPING, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STOPPING },
     { HS_SVC_STOPPING, HS_EV_STOP_TIMEOUT, 0, HS_SVC_STOPPING },
     { HS_SVC_STOPPING, HS_EV_DEP_FAILED, -EPERM, HS_SVC_STOPPING },
+    { HS_SVC_STOPPING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPING },
 };
 
 static void test_matrix(void)
@@ -121,6 +125,20 @@ static void test_reasons(void)
     (void)hs_state_apply(&rt, HS_EV_EXIT, &killed);
     HS_EQ_I64(rt.reason, HS_STOP_TERMSIGNAL);
     HS_CHECK(hs_state_is_failed(&rt));
+
+    /* A watchdog kill is recorded as the watchdog's, not as the SIGABRT it
+     * happens to be: the reason has to say why we sent the signal. */
+    hs_svc_runtime_init(&rt);
+    (void)hs_state_apply(&rt, HS_EV_START, NULL);
+    (void)hs_state_apply(&rt, HS_EV_STARTED, NULL);
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_WATCHDOG, NULL), 0);
+    HS_CHECK(rt.watchdog_fired);
+    HS_EQ_I64(rt.state, HS_SVC_STOPPING);
+    (void)hs_state_apply(&rt, HS_EV_EXIT, &killed);
+    HS_EQ_I64(rt.reason, HS_STOP_WATCHDOG);
+    HS_CHECK(hs_state_is_failed(&rt));
+    HS_EQ_STR(hs_stop_reason_name(rt.reason), "watchdog");
+    HS_CHECK(!rt.watchdog_fired);
 
     /* exec failure */
     hs_svc_runtime_init(&rt);

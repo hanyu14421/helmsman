@@ -23,7 +23,7 @@ enum hs_svc_state {
     HS_SVC_STOPPING,
 };
 
-/* The eight reasons from dinit's service-constants.h, same meanings. */
+/* The reasons a service can be stopped, dinit's set plus the watchdog. */
 enum hs_stop_reason {
     HS_STOP_NORMAL = 0,      /* exited by itself, exit code 0 */
     HS_STOP_DEPFAILED,       /* a required dependency failed */
@@ -32,6 +32,9 @@ enum hs_stop_reason {
     HS_STOP_EXECFAILED,      /* fork or exec failed */
     HS_STOP_TIMEDOUT,        /* start or stop deadline passed */
     HS_STOP_SIGNALED,        /* reaped with a nonzero exit status */
+    /* WatchdogSec= elapsed without a WATCHDOG=1: the process was ended by us
+     * for not answering, which is a failure even though a signal killed it. */
+    HS_STOP_WATCHDOG,
     HS_STOP_UNKNOWN,
 };
 
@@ -45,6 +48,7 @@ enum hs_svc_event {
     HS_EV_START_TIMEOUT,    /* start deadline passed */
     HS_EV_STOP_TIMEOUT,     /* stop deadline passed; escalate to SIGKILL */
     HS_EV_DEP_FAILED,       /* a required dependency failed */
+    HS_EV_WATCHDOG,         /* WatchdogSec= passed with no WATCHDOG=1 */
 };
 
 struct hs_svc_status {
@@ -59,6 +63,10 @@ struct hs_svc_runtime {
     unsigned restarts;       /* consecutive restarts since last clean run */
     bool stop_escalated;     /* SIGKILL already sent for the current stop */
     bool stop_overdue;       /* the stop deadline passed, not just a kill */
+    /* The current stop was caused by the watchdog, not by a request: the exit
+     * that follows must be recorded as HS_STOP_WATCHDOG even though the
+     * status says SIGABRT. */
+    bool watchdog_fired;
     struct hs_svc_status last;
 };
 

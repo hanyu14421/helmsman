@@ -141,11 +141,14 @@ static void rejects(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    names();
-    kinds();
-    accepts();
-    rejects();
-    return 0;
+    const struct hs_test_case cases[] = {
+        { "names", names },
+        { "kinds", kinds },
+        { "accepts", accepts },
+        { "rejects", rejects },
+    };
+
+    return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
 }

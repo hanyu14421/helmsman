@@ -208,6 +208,17 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "LogsDirectory= have no effect: this unit starts no "
                     "process",
                     NULL);
+    /* A watchdog needs a process that stays up to answer, and a channel to
+     * answer on: oneshot has no steady state to watch, internal has no
+     * process, and a timer/socket unit has neither. */
+    if (cfg->watchdog_ms > 0 &&
+        (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER ||
+         cfg->type == HS_SVC_TYPE_INTERNAL ||
+         cfg->type == HS_SVC_TYPE_ONESHOT))
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "WatchdogSec= has no effect: this unit has no long-running "
+                    "process to watch",
+                    NULL);
     if (cfg->remain_after_exit && cfg->type != HS_SVC_TYPE_ONESHOT)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "RemainAfterExit= only applies to Type=oneshot", NULL);

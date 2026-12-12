@@ -31,6 +31,14 @@ void hs_service_deadline_start_left(struct hs_service *svc, uint64_t left_ms);
 void hs_service_deadline_stop_post(struct hs_service *svc);
 uint64_t hs_service_stop_left_ms(const struct hs_service *svc);
 
+/* WatchdogSec=, in watchdog.c: arm the window when the unit is up, move it on
+ * every WATCHDOG=1, drop it when the unit goes down. `expire` is the loop
+ * callback itself; it is exposed only so the arm path can name it. */
+void hs_service_watchdog_arm(struct hs_service *svc);
+void hs_service_watchdog_ping(struct hs_service *svc);
+void hs_service_watchdog_clear(struct hs_service *svc);
+void hs_service_watchdog_expire(struct hs_loop *loop, void *user);
+
 /* The second half of a start, in supervise.c: everything from the readiness
  * channel to the fork. hs_supervisor_start() runs ExecStartPre= first and
  * arrives here when the list is spent. */

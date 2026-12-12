@@ -49,6 +49,8 @@ const char *hs_stop_reason_name(enum hs_stop_reason reason)
         return "timed-out";
     case HS_STOP_SIGNALED:
         return "exited-nonzero";
+    case HS_STOP_WATCHDOG:
+        return "watchdog";
     case HS_STOP_UNKNOWN:
         return "unknown";
     }
@@ -73,6 +75,7 @@ static void enter_stopped(struct hs_svc_runtime *rt, enum hs_stop_reason reason,
     rt->reason = reason;
     rt->stop_escalated = false;
     rt->stop_overdue = false;
+    rt->watchdog_fired = false;
     if (status)
         rt->last = *status;
     else {
@@ -108,6 +111,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
         case HS_EV_STOPPED:
         case HS_EV_START_TIMEOUT:
         case HS_EV_STOP_TIMEOUT:
+        case HS_EV_WATCHDOG:
             return -EPERM;
         }
         return -EPERM;
@@ -141,6 +145,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             return 0;
         case HS_EV_START:
         case HS_EV_STOP_TIMEOUT:
+        case HS_EV_WATCHDOG:
             return -EPERM;
         }
         return -EPERM;
@@ -149,6 +154,13 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
         switch (ev) {
         case HS_EV_EXIT:
             enter_stopped(rt, reason_from_status(status), status);
+            return 0;
+        case HS_EV_WATCHDOG:
+            /* Not a stop request: the unit is being ended because it stopped
+             * answering. The flag survives to the exit so the reason is
+             * recorded as the watchdog's, not as a signal's. */
+            rt->watchdog_fired = true;
+            rt->state = HS_SVC_STOPPING;
             return 0;
         case HS_EV_STOP:
             rt->state = HS_SVC_STOPPING;
@@ -169,14 +181,19 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
     case HS_SVC_STOPPING:
         switch (ev) {
         case HS_EV_STOPPED:
-            enter_stopped(rt, rt->stop_overdue ? HS_STOP_TIMEDOUT
-                                               : HS_STOP_TERMREQUEST,
+            enter_stopped(rt, rt->watchdog_fired ? HS_STOP_WATCHDOG
+                          : rt->stop_overdue     ? HS_STOP_TIMEDOUT
+                                                 : HS_STOP_TERMREQUEST,
                           status);
             return 0;
         case HS_EV_EXIT:
             /* It died on its own while we were stopping it: same reason it
-             * would have had otherwise, plus the stop request is satisfied. */
-            enter_stopped(rt, reason_from_status(status), status);
+             * would have had otherwise, plus the stop request is satisfied.
+             * A watchdog kill is the exception: the signal is ours, and the
+             * reason has to say why we sent it. */
+            enter_stopped(rt, rt->watchdog_fired ? HS_STOP_WATCHDOG
+                                                 : reason_from_status(status),
+                          status);
             return 0;
         case HS_EV_STOP_TIMEOUT:
             /* SIGKILL goes out and the stop is overdue: both facts are kept,
@@ -193,6 +210,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
         case HS_EV_START_FAILED:
         case HS_EV_START_TIMEOUT:
         case HS_EV_DEP_FAILED:
+        case HS_EV_WATCHDOG:
             return -EPERM;
         }
         return -EPERM;
@@ -216,6 +234,7 @@ bool hs_state_is_failed(const struct hs_svc_runtime *rt)
     case HS_STOP_TIMEDOUT:
     case HS_STOP_SIGNALED:
     case HS_STOP_TERMSIGNAL:
+    case HS_STOP_WATCHDOG:
         return true;
     case HS_STOP_NORMAL:
     case HS_STOP_TERMREQUEST:

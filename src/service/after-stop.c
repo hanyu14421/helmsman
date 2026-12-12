@@ -44,6 +44,9 @@ void hs_service_after_stop(struct hs_service *svc)
     struct hs_supervisor *sup = svc->sup;
     enum hs_restart_action action;
 
+    /* Whatever ended it, the question "does it still answer" is over. */
+    hs_service_watchdog_clear(svc);
+
     /* A crash comes with no stop of ours in front of it, so the window for
      * getting rid of this unit starts now. A requested stop already has one,
      * and keeps it: that is what makes the budget hard. */

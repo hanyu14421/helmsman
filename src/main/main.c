@@ -32,51 +32,6 @@
 
 #include "internal.h"
 
-#define HS_UNIT_ARGS_MAX 32
-#define HS_UNIT_DIR_ARGS_MAX 4
-
-struct options {
-    enum hs_log_level level;
-    bool allow_non_pid1;
-    bool once;
-    bool early_boot;
-    const char *root; /* prefix for early-boot probes; "" or a test tree */
-    const char *control_path;
-    /* Roots for the four directory keys. Empty means the real ones; a test
-     * tree passes something under mktemp. */
-    const char *runtime_dir;
-    const char *state_dir;
-    const char *cache_dir;
-    const char *logs_dir;
-    const char *test_clock;
-    const char *unit_paths[HS_UNIT_ARGS_MAX];
-    size_t unit_count;
-    const char *unit_dir_args[HS_UNIT_DIR_ARGS_MAX];
-    size_t unit_dir_count;
-};
-
-struct runtime {
-    struct hs_loop *loop;
-    int signal_fd;
-    uint64_t started_msec;
-    struct hs_supervisor *sup;
-    struct hs_control *ctl;
-    /* Where SIGHUP looks for units. Empty when the units came from --unit
-     * paths: those are a development fixture, not a directory to rescan. */
-    struct hs_unit_dirs reload;
-    bool reload_set;
-    /* Copied from the options so every supervisor created below gets them. */
-    const char *runtime_dir;
-    const char *state_dir;
-    const char *cache_dir;
-    const char *logs_dir;
-    /* What the machine should end up as. Set by `poweroff`/`reboot`/`halt`,
-     * by the immediate signal verbs, and by ctrl-alt-del; NONE while the
-     * manager is only running. */
-    struct hs_final_request final;
-};
-
-
 static bool parse_log_level(const char *text, enum hs_log_level *out)
 {
     static const struct {
@@ -155,6 +110,10 @@ static int parse_args(int argc, char **argv, struct options *opts)
         }
         if (strncmp(arg, "--log-dir=", 10) == 0) {
             opts->logs_dir = arg + 10;
+            continue;
+        }
+        if (strncmp(arg, "--notify-dir=", 13) == 0) {
+            opts->notify_dir = arg + 13;
             continue;
         }
         if (strncmp(arg, "--test-clock=", 13) == 0) {
@@ -347,17 +306,6 @@ static int install_signal_source(struct runtime *rt)
  * will scan unit directories instead of taking paths, but the load -> link ->
  * start path below is the same one it will use.
  */
-/* Every supervisor gets the roots the command line asked for. One call per
- * creation site beats threading the options through the loader. */
-static void apply_directory_roots(struct runtime *rt)
-{
-    if (rt->sup && (rt->runtime_dir || rt->state_dir || rt->cache_dir ||
-                    rt->logs_dir))
-        (void)hs_supervisor_set_directory_roots(rt->sup, rt->runtime_dir,
-                                               rt->state_dir, rt->cache_dir,
-                                               rt->logs_dir);
-}
-
 static int load_unit(struct runtime *rt, const char *path)
 {
     struct hs_diag_list diags;
@@ -369,7 +317,7 @@ static int load_unit(struct runtime *rt, const char *path)
         hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
         return 1;
     }
-    apply_directory_roots(rt);
+    hs_main_apply_roots(rt);
     hs_diag_init(&diags);
     rc = hs_supervisor_load_file(rt->sup, path, &diags, err, sizeof(err));
     for (i = 0; i < diags.count; i++) {
@@ -397,7 +345,7 @@ static void load_unit_dirs(struct runtime *rt, const struct options *opts)
         hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
         return;
     }
-    apply_directory_roots(rt);
+    hs_main_apply_roots(rt);
     for (i = 0; i < opts->unit_dir_count; i++) {
         struct hs_unit_dirs dirs = { opts->unit_dir_args[i],
                                      opts->unit_dir_args[i] };
@@ -589,6 +537,7 @@ int main(int argc, char **argv)
     rt.state_dir = opts.state_dir;
     rt.cache_dir = opts.cache_dir;
     rt.logs_dir = opts.logs_dir;
+    rt.notify_dir = opts.notify_dir;
     if (opts.test_clock)
         (void)hs_main_test_clock(opts.test_clock);
     if (opts.unit_dir_count > 0) {
@@ -612,7 +561,7 @@ int main(int argc, char **argv)
          * exactly the one a client wants to `load` into. */
         if (!rt.sup && hs_supervisor_new(rt.loop, &rt.sup) != 0)
             hs_log_errno(HS_LOG_ERR, errno, "cannot create supervisor");
-        apply_directory_roots(&rt);
+        hs_main_apply_roots(&rt);
         rc = rt.sup ? hs_control_open(rt.loop, rt.sup, opts.control_path, &rt.ctl)
                     : -EINVAL;
         if (rc < 0)

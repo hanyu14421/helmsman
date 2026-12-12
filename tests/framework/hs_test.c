@@ -118,6 +118,11 @@ static bool name_matches(const char *name, int argc, char **argv)
     return false;
 }
 
+int hs_test_failures(void)
+{
+    return current_failures;
+}
+
 int hs_test_run(const struct hs_test_case *cases, size_t ncases,
                 int argc, char **argv)
 {

@@ -356,10 +356,10 @@ static void walks(void)
             HS_REQUIRE(false);
         }
         got = hs_calendar_next(&cal, stamp(2026, 3, 1, 12, 0, 0));
-        if (got <= stamp(2026, 3, 1, 12, 0, 0)) {
-            fprintf(stderr, "no future match for \"%s\"\n", exprs[i]);
-            HS_CHECK(got > 0);
-        }
+        /* Asserted on every pass, not only on failure: a case that checks
+         * nothing proves nothing, and the framework says so. */
+        HS_CHECK_MSG(got > stamp(2026, 3, 1, 12, 0, 0), "no future match for %s",
+                     exprs[i]);
     }
 }
 
@@ -583,8 +583,21 @@ static void dst_rollback(void)
     tzset();
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const struct hs_test_case cases[] = {
+        { "normal-forms", normal_forms },
+        { "rejects", rejects },
+        { "next-moments", next_moments },
+        { "bad-inputs", bad_inputs },
+        { "more-forms", more_forms },
+        { "walks", walks },
+        { "dst-rollback", dst_rollback },
+        { "dst-no-skip", dst_no_skip },
+        { "empty-api", empty_api },
+        { "more-shapes", more_shapes },
+    };
+
     /* Every arithmetic expectation below is in UTC, so the test does not
      * depend on the machine's zone or on DST. */
     /* GMT rather than UTC: some images replace the UTC zone file. Clearing
@@ -594,15 +607,5 @@ int main(void)
         return 1;
     tzset();
 
-    normal_forms();
-    rejects();
-    next_moments();
-    bad_inputs();
-    more_forms();
-    walks();
-    dst_rollback();
-    dst_no_skip();
-    empty_api();
-    more_shapes();
-    return 0;
+    return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
 }

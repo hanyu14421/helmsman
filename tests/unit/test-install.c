@@ -440,6 +440,10 @@ int main(void)
         cases[i].fn();
         cleanup();
     }
+    if (hs_test_failures() > 0) {
+        (void)fprintf(stderr, "%d checks failed\n", hs_test_failures());
+        return 1;
+    }
     (void)printf("%zu cases passed\n", HS_ARRAY_LEN(cases));
     return 0;
 }

@@ -57,6 +57,12 @@ enum hs_unit_kind {
 
 enum hs_service_type {
     HS_SVC_TYPE_SIMPLE = 0,
+    /* Same contract as simple in this implementation: the spawn waits for
+     * execve() to be confirmed before the unit is started, so "simple" was
+     * already exec's meaning. Kept as its own value so units written for
+     * systemd's distinction load unchanged and `cat` reports what was
+     * written. */
+    HS_SVC_TYPE_EXEC,
     HS_SVC_TYPE_ONESHOT,
     HS_SVC_TYPE_INTERNAL,
     /* STARTING until the process says READY=1 on $NOTIFY_SOCKET: the only
@@ -159,6 +165,9 @@ struct hs_service_config {
     uint64_t restart_interval_ms;
     uint64_t start_timeout_ms;
     uint64_t stop_timeout_ms;
+    /* WatchdogSec=: how long a started service may go without WATCHDOG=1 on
+     * its readiness socket before it is ended as not answering. 0 is off. */
+    uint64_t watchdog_ms;
     long restart_limit;
     bool auto_start;
     bool run_as_console;

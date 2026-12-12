@@ -73,6 +73,7 @@ static void report_ready(struct hs_service *svc)
     /* Ready is the moment the start-up commands have something to talk to. */
     if (hs_start_post_begin(svc) < 0)
         hs_start_post_fail(svc, NULL);
+    hs_service_watchdog_arm(svc);
     hs_supervisor_report_state(svc);
     hs_deps_notify(svc->sup);
     hs_supervisor_maybe_quit(svc->sup);
@@ -82,6 +83,12 @@ static void handle_line(struct hs_service *svc, const char *line, size_t len)
 {
     if (len == 7 && memcmp(line, "READY=1", 7) == 0) {
         report_ready(svc);
+        return;
+    }
+    if (len == 10 && memcmp(line, "WATCHDOG=1", 10) == 0) {
+        /* Silence is the signal, so a ping is worth remembering and nothing
+         * else: no state change, no log line per interval. */
+        hs_service_watchdog_ping(svc);
         return;
     }
     if (len > 7 && memcmp(line, "STATUS=", 7) == 0) {
@@ -94,9 +101,9 @@ static void handle_line(struct hs_service *svc, const char *line, size_t len)
         hs_log(HS_LOG_NOTICE, "service %s: %s", svc->name, shown);
         return;
     }
-    /* RELOADING=, STOPPING=, ERRNO=, MAINPID=, WATCHDOG=: not in this
-     * protocol level. Ignored rather than refused -- a client that speaks more
-     * of it than we do is still a correct client. */
+    /* RELOADING=, STOPPING=, ERRNO=, MAINPID=: not in this protocol level.
+     * Ignored rather than refused -- a client that speaks more of it than we
+     * do is still a correct client. */
 }
 
 static void on_notify(struct hs_loop *loop, int fd, uint32_t events, void *user)

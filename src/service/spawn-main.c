@@ -33,7 +33,10 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
      * the child's environment, and a service that starts without one would be
      * STARTING forever with nothing to be ready on. */
     hs_timer_notify(svc);
-    if (svc->cfg.type == HS_SVC_TYPE_NOTIFY) {
+    /* WatchdogSec= is a condition on the readiness channel even for a simple
+     * service: the program still has to be able to send WATCHDOG=1, so the
+     * socket has to exist whatever the type. */
+    if (svc->cfg.type == HS_SVC_TYPE_NOTIFY || svc->cfg.watchdog_ms > 0) {
         rc = hs_notify_open(svc);
         if (rc != 0) {
             hs_log_errno(HS_LOG_ERR, -rc, "service %s: no readiness socket",
@@ -90,8 +93,10 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
             hs_log(HS_LOG_WARN, "service %s: readiness channel not watched",
                    svc->name);
     }
-    if (svc->cfg.type == HS_SVC_TYPE_SIMPLE) {
+    if (svc->cfg.type == HS_SVC_TYPE_SIMPLE ||
+        svc->cfg.type == HS_SVC_TYPE_EXEC) {
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+        hs_service_watchdog_arm(svc);
         /* The start is over: the budget that covered ExecStartPre= and the
          * fork has nothing left to wait for. Leaving it armed would put a
          * start clock on a running service -- and its stop, arriving later,

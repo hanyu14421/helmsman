@@ -39,6 +39,7 @@ core_sources = files(
   'service/instance.c',
   'service/lookup.c',
   'service/notify.c',
+  'service/watchdog.c',
   'service/socket.c',
   'service/timer.c',
   'service/after-stop.c',
@@ -65,7 +66,7 @@ core_sources = files(
   'util/strerror.c',
 )
 
-all_sources = core_sources + files('main/main.c', 'main/usage.c', 'main/test-clock.c', '../tools/check.c', '../tools/ctl.c')
+all_sources = core_sources + files('main/main.c', 'main/roots.c', 'main/usage.c', 'main/test-clock.c', '../tools/check.c', '../tools/ctl.c')
 
 # Hard limit from docs/DESIGN.md 3.4. It runs as part of the build, not as a
 # separate CI-only step, so a local `ninja` catches it too.
@@ -82,6 +83,7 @@ libhelmsman_core = static_library('helmsman_core',
 helmsman = executable('helmsman',
   'main/main.c',
   'main/late.c',
+  'main/roots.c',
   'main/usage.c',
   'main/test-clock.c',
   line_limit,

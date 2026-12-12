@@ -13,6 +13,7 @@
 
 static const struct hs_field_choice service_types[] = {
     { "simple", HS_SVC_TYPE_SIMPLE },
+    { "exec", HS_SVC_TYPE_EXEC },
     { "oneshot", HS_SVC_TYPE_ONESHOT },
     { "internal", HS_SVC_TYPE_INTERNAL },
     { "notify", HS_SVC_TYPE_NOTIFY },
@@ -53,8 +54,10 @@ const struct hs_field hs_service_fields[] = {
       "Our own key: systemd has no equivalent."),
 
     F("Service", "Type", HS_FIELD_ENUM, type, service_types,
-      "simple: long-running process. oneshot: runs to completion. "
-      "internal: no process, state only (our own type, a barrier node)."),
+      "simple: long-running process. exec: same as simple here -- the spawn "
+      "already waits for execve(), so a missing program fails the start "
+      "rather than a running unit. oneshot: runs to completion. internal: no "
+      "process, state only (our own type, a barrier node)."),
     F("Service", "ExecStart", HS_FIELD_STRING, exec_start, NULL,
       "Absolute path to the program, followed by its arguments."),
     F("Service", "ExecStartPre", HS_FIELD_STRVEC, exec_start_pre, NULL,
@@ -175,6 +178,10 @@ const struct hs_field hs_service_fields[] = {
       "Default 90s."),
     F("Service", "TimeoutStopSec", HS_FIELD_DURATION, stop_timeout_ms, NULL,
       "How long SIGTERM may be ignored before SIGKILL. Default 10s."),
+    F("Service", "WatchdogSec", HS_FIELD_DURATION, watchdog_ms, NULL,
+      "A started service must send WATCHDOG=1 on $NOTIFY_SOCKET at least this "
+      "often. Silence past the interval ends it with SIGABRT and counts as a "
+      "failure, so Restart= applies. Default 0: no watchdog."),
     F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
       "none, console, pipe, file:PATH (truncate) or append:PATH."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,

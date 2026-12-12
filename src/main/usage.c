@@ -28,6 +28,7 @@ void hs_main_usage(FILE *out)
         "  --state-dir=DIR                         root for StateDirectory= (default /var/lib)\n"
         "  --cache-dir=DIR                         root for CacheDirectory= (default /var/cache)\n"
         "  --log-dir=DIR                           root for LogsDirectory= (default /var/log)\n"
+        "  --notify-dir=DIR                        where $NOTIFY_SOCKET lives (default /run/helmsman/notify)\n"
         "  --test-clock=FILE                       take the wall clock from FILE (tests)\n"
         "  --version                               print version and exit\n"
         "  --help                                  print this text and exit\n");
