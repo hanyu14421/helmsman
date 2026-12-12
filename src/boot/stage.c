@@ -235,13 +235,21 @@ int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
 {
     char path[256];
     char *progress = NULL;
-    size_t deferred[8];
+    /* One entry per stage, not a fixed guess: the table is the bound, and a
+     * stage that wanted to defer must not be dropped because someone added a
+     * ninth one. */
+    size_t *deferred = NULL;
     size_t ndeferred = 0;
     size_t len = 0;
     size_t i;
 
     if (!b || !stages)
         return -EINVAL;
+    if (n > 0) {
+        deferred = malloc(n * sizeof(*deferred));
+        if (!deferred)
+            return -ENOMEM;
+    }
     b->failure.stage[0] = '\0';
     b->failure.error = 0;
     b->failure.reason[0] = '\0';
@@ -269,23 +277,13 @@ int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
         result = run_and_record(b, st);
         if (result == HS_STAGE_FATAL) {
             free(progress);
+            free(deferred);
             return -1;
         }
         if (result == HS_STAGE_DEFER) {
-            if (ndeferred < HS_ARRAY_LEN(deferred)) {
-                hs_log(HS_LOG_INFO, "boot %s %s: cannot run yet, will retry",
-                       st->id, st->name);
-                deferred[ndeferred++] = i;
-            } else {
-                /* The list is sized for the stage table plus room; reaching
-                 * the end of it means every stage wanted to defer, which is
-                 * a table this code does not have. Say so rather than drop
-                 * the stage without a trace: it stays unrecorded and the
-                 * next boot tries it again. */
-                hs_log(HS_LOG_WARN,
-                       "boot %s %s: deferred list full, not retried this boot",
-                       st->id, st->name);
-            }
+            hs_log(HS_LOG_INFO, "boot %s %s: cannot run yet, will retry", st->id,
+                   st->name);
+            deferred[ndeferred++] = i;
         }
     }
     free(progress);
@@ -297,12 +295,15 @@ int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
         const struct hs_stage *st = &stages[deferred[i]];
         int result = run_and_record(b, st);
 
-        if (result == HS_STAGE_FATAL)
+        if (result == HS_STAGE_FATAL) {
+            free(deferred);
             return -1;
+        }
         if (result == HS_STAGE_DEFER)
             hs_log(HS_LOG_WARN, "boot %s %s: still cannot run; not recorded",
                    st->id, st->name);
     }
+    free(deferred);
     return 0;
 }
 

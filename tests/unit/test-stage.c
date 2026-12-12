@@ -346,6 +346,55 @@ static void test_failed_mount_leaves_progress_alone(void)
     cleanup();
 }
 
+/* Eleven stages that all defer on the first pass: the retry list has to be the
+ * size of the table, not a fixed guess. Eight was the guess, and the ninth
+ * stage was dropped with only a log line. */
+static size_t pre_calls;
+
+static int p_first_pass(struct hs_boot *b)
+{
+    (void)b;
+    pre_calls++;
+    if (pre_calls <= 11) {
+        note("defer");
+        return 2;
+    }
+    return 0;
+}
+
+static int e_any(struct hs_boot *b) { (void)b; note("exec"); return 0; }
+
+static void test_deferred_list_follows_the_table(void)
+{
+    struct hs_boot b = { .root = root };
+    char *progress;
+    static const struct hs_stage stages[] = {
+        { "A1", "one", false, false, p_first_pass, e_any, NULL },
+        { "A2", "two", false, false, p_first_pass, e_any, NULL },
+        { "A3", "three", false, false, p_first_pass, e_any, NULL },
+        { "A4", "four", false, false, p_first_pass, e_any, NULL },
+        { "A5", "five", false, false, p_first_pass, e_any, NULL },
+        { "A6", "six", false, false, p_first_pass, e_any, NULL },
+        { "A7", "seven", false, false, p_first_pass, e_any, NULL },
+        { "A8", "eight", false, false, p_first_pass, e_any, NULL },
+        { "A9", "nine", false, false, p_first_pass, e_any, NULL },
+        { "A10", "ten", false, false, p_first_pass, e_any, NULL },
+        { "A11", "eleven", false, false, p_first_pass, e_any, NULL },
+    };
+
+    fresh();
+    pre_calls = 0;
+    HS_EQ_ERR(hs_boot_run(&b, stages, HS_ARRAY_LEN(stages)), 0);
+    /* Eleven defers, then eleven execs: nothing was dropped on the way. */
+    HS_EQ_U64(ntrace, HS_ARRAY_LEN(stages) * 2);
+    progress = slurp("/run/helmsman/boot-stage");
+    HS_CHECK(progress != NULL);
+    /* Every stage is recorded, in the order the second pass completed them. */
+    HS_EQ_STR(progress, "A1\nA2\nA3\nA4\nA5\nA6\nA7\nA8\nA9\nA10\nA11\n");
+    free(progress);
+    cleanup();
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -358,6 +407,7 @@ int main(int argc, char **argv)
         { "whole-line-ids", test_ids_compare_whole_lines },
         { "deferred-retried", test_deferred_stage_is_retried },
         { "deferred-forever", test_deferred_forever_is_not_recorded },
+        { "deferred-list-follows-the-table", test_deferred_list_follows_the_table },
         { "progress-across-run", test_progress_survives_the_run_mount },
         { "failed-mount-keeps-progress", test_failed_mount_leaves_progress_alone },
     };

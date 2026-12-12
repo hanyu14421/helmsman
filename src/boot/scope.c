@@ -385,6 +385,14 @@ static int s54_exec(struct hs_boot *b)
                 hs_log(HS_LOG_INFO,
                        "boot S5.4: %zu process(es) left before they could be "
                        "moved", took.gone);
+            /* The scan hit its bound while still finding processes. Saying so
+             * here is the point of the flag: the shutdown pass will treat
+             * whatever stayed outside as somebody else's, and the operator
+             * needs to know that answer is incomplete. */
+            if (!took.converged)
+                hs_log(HS_LOG_WARN,
+                       "boot S5.4: adoption did not settle; processes still "
+                       "outside the scope may be left to the shutdown pass");
         }
     }
     return 0;

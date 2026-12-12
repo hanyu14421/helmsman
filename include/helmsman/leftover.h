@@ -174,6 +174,14 @@ int hs_leftover_adopt_wave(const struct hs_scope *scope, const char *dir,
                            struct hs_adopt_report *out);
 
 /*
+ * Whether adoption is finished: one round that moved nobody is the answer, and
+ * otherwise the round count and the time window bound it. Exposed because the
+ * decision is the part with judgement in it -- a fixture table cannot fork
+ * during a scan, so the bounds would otherwise never be reached by a test.
+ */
+bool hs_adopt_round_done(unsigned round, uint64_t elapsed_ms, size_t moved);
+
+/*
  * What the pass makes of one pid. Separated out because it is the part with
  * judgement in it -- a zombie answers kill(pid, 0), and a kernel thread answers
  * it too -- and a judgement call that cannot be tested is a guess.

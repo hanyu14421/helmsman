@@ -253,11 +253,30 @@ static void test_adopt_scope_unreadable(void)
     drop_tree(root);
 }
 
+/* The bounds on adoption: a round that moved nobody is finished whatever the
+ * clock says; otherwise the round count and the time window end it, and the
+ * caller is told the boundary is unfinished. */
+static void test_adopt_round_bounds(void)
+{
+    /* Nothing moved: finished, and it does not matter how long it took. */
+    HS_EQ_I64(hs_adopt_round_done(1, 0, 0), true);
+    HS_EQ_I64(hs_adopt_round_done(1, 100000, 0), true);
+    /* Moving somebody, inside both bounds: go on. */
+    HS_EQ_I64(hs_adopt_round_done(1, 0, 3), false);
+    HS_EQ_I64(hs_adopt_round_done(15, 249, 1), false);
+    /* The round budget runs out first. */
+    HS_EQ_I64(hs_adopt_round_done(16, 0, 1), true);
+    /* The window runs out first, with rounds to spare. */
+    HS_EQ_I64(hs_adopt_round_done(3, 250, 1), true);
+    HS_EQ_I64(hs_adopt_round_done(3, 1000, 1), true);
+}
+
 static const struct hs_test_case cases[] = {
     { "boot_children", test_boot_children },
     { "pid_namespace", test_pid_namespace },
     { "adopt_wave", test_adopt_wave },
     { "adopt_scope_unreadable", test_adopt_scope_unreadable },
+    { "adopt_round_bounds", test_adopt_round_bounds },
 };
 
 int main(int argc, char **argv)

@@ -33,11 +33,16 @@
  * spelling. */
 extern long syscall(long number, ...);
 
-/* How many times the process table is re-read while adopting. Each pass that
- * finds somebody new is a fork that happened during the pass; a quiet boot
- * needs two -- one to find, one to confirm there is nothing else -- and the
- * bound is only there because a table is finite and a loop is not. */
+/* How many times the process table is re-read while adopting, and how long the
+ * rereading may go on. Each pass that finds somebody new is a fork that
+ * happened during the pass; a quiet boot needs two -- one to find, one to
+ * confirm there is nothing else. A table is finite and a loop is not, so both
+ * bounds exist: the round count keeps a pathological machine from being read
+ * forever, the window keeps a boot from spending a fixed number of scans on a
+ * machine where each scan is expensive. Whichever is reached first ends it,
+ * and the unfinished boundary is reported rather than implied. */
 #define HS_ADOPT_ROUNDS 16
+#define HS_ADOPT_WINDOW_MS 250
 
 /* Reads the state character out of /proc/<pid>/stat: "1234 (name) S ...".
  * The name can contain spaces and parentheses, so the state is whatever
@@ -71,6 +76,33 @@ static int cmp_pid(const void *a, const void *b)
     const pid_t *y = b;
 
     return (*x > *y) - (*x < *y);
+}
+
+/* May the next round be skipped? Split out so the bounds can be tested
+ * without waiting for a machine that forks during adoption: `round` counts the
+ * rounds already taken, `elapsed_ms` is the wall time spent in them, and
+ * `moved` is what the round just did. A round that moved nobody is the answer
+ * itself; anything else is bounded by the two limits. */
+bool hs_adopt_round_done(unsigned round, uint64_t elapsed_ms, size_t moved)
+{
+    if (moved == 0)
+        return true;
+    if (round >= HS_ADOPT_ROUNDS)
+        return true;
+    if (elapsed_ms >= HS_ADOPT_WINDOW_MS)
+        return true;
+    return false;
+}
+
+/* Monotonic milliseconds: the round budget is about time spent, not about how
+ * fast this machine reads /proc. */
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
 /* State and parent pid out of <dir>/<pid>/stat: the fields after the name are
@@ -490,11 +522,13 @@ int hs_leftover_adopt_wave(const struct hs_scope *scope, const char *dir,
     size_t nseen = 0;
     size_t capseen = 0;
     size_t last_moved = 0;
+    uint64_t start;
     unsigned round;
     int rc = 0;
 
     if (!scope || !dir || !out)
         return -EINVAL;
+    start = now_ms();
 
     for (round = 0; round < HS_ADOPT_ROUNDS; round++) {
         pid_t *kids = NULL;
@@ -565,17 +599,23 @@ int hs_leftover_adopt_wave(const struct hs_scope *scope, const char *dir,
         free(kids);
         free(inside);
         last_moved = moved;
-        if (moved == 0)
-            break; /* nobody left to take: the boundary is as wide as it gets */
+        /* Nobody left to take means the boundary is as wide as it gets; the
+         * two limits mean the scan is chasing something that forks faster than
+         * it is read. Both end the loop, only one is a finished job. */
+        if (hs_adopt_round_done(round + 1, now_ms() - start, moved))
+            break;
     }
     if (last_moved != 0) {
-        /* Sixteen rounds and still finding new processes means the scan is
-         * chasing something that forks faster than it is read. Do not report
-         * a boundary wider than it is. */
+        /* Do not report a boundary wider than it is: the caller gets the
+         * counts and "not converged", and the log says which limit ran out. */
+        uint64_t spent = now_ms() - start;
+
         rep.converged = false;
         hs_log(HS_LOG_WARN,
-               "boot: adoption still finding processes after %d rounds",
-               (int)HS_ADOPT_ROUNDS);
+               "boot: adoption stopped at its bound with processes still "
+               "turning up (%zu found, %zu moved, %u rounds, %llu ms): the "
+               "boundary may be narrower than the boot chain",
+               rep.found, rep.moved, round, (unsigned long long)spent);
     }
     free(seen);
     *out = rep;
