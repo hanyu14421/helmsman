@@ -16,6 +16,8 @@
 #define HS_CAL_DAYS_MAX (366 * 8)
 #define HS_CAL_USEC_MINUTE 60000000
 #define HS_CAL_USEC_DAY (86400LL * 1000000)
+/* Largest backward step a zone can take when it leaves daylight saving. */
+#define HS_CAL_DST_SPAN (3600LL * 1000000)
 
 /* --- matching ------------------------------------------------------------ */
 
@@ -273,11 +275,17 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
     time_t base;
     struct tm tm;
     int day_count = 0;
+    int64_t scan;
 
     if (!cal || from_usec <= 0)
         return 0;
+    /* Fall-back repeats an hour of local time, so the instant that names the
+     * next trigger can be up to an hour behind `from`: the second reading of a
+     * minute already served. Start the scan there, and let every candidate be
+     * filtered against the real `from` below. */
+    scan = from_usec > HS_CAL_DST_SPAN ? from_usec - HS_CAL_DST_SPAN : from_usec;
     tz_changed = set_timezone(cal, saved_tz, sizeof(saved_tz));
-    base = (time_t)(from_usec / 1000000);
+    base = (time_t)(scan / 1000000);
     if (localtime_r(&base, &tm) == NULL) {
         restore_timezone(saved_tz, tz_changed);
         return 0;
@@ -287,7 +295,7 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
          * the UTC remainder and would disagree with `tm` in any other zone. */
         int64_t tod = ((int64_t)tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) *
                           1000000 +
-                      (from_usec % 1000000);
+                      (scan % 1000000);
 
         while (day_count < HS_CAL_DAYS_MAX) {
             if (date_match(cal, &tm)) {
@@ -295,6 +303,8 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
                 int64_t u0 = 0;
                 int h, m;
                 int64_t u;
+                int64_t best = 0;
+                int64_t best_tod = 0;
 
                 if (day_count == 0) {
                     int64_t sec = tod / 1000000;
@@ -331,32 +341,46 @@ int64_t hs_calendar_next(const struct hs_calendar *cal, int64_t from_usec)
                          * inside the minute, the minute's head is asked
                          * first; without a repeat it answers nothing later
                          * than `from` and the ordinary query takes over. */
-                        if (from_u > 0) {
-                            int64_t head = usec_next(cal, 0);
-                            int64_t at;
+                        {
+                            int64_t at = 0;
 
-                            if (head >= 0) {
-                                cand.tm_sec = (int)(head / 1000000);
-                                at = instant_after(&cand, head, from_usec);
-                                if (at != 0) {
-                                    restore_timezone(saved_tz, tz_changed);
-                                    return at;
+                            if (from_u > 0) {
+                                int64_t head = usec_next(cal, 0);
+
+                                if (head >= 0) {
+                                    cand.tm_sec = (int)(head / 1000000);
+                                    at = instant_after(&cand, head,
+                                                       from_usec);
                                 }
                             }
-                        }
-                        u = usec_next(cal, from_u);
-                        if (u < 0)
-                            continue;
-                        cand.tm_sec = (int)(u / 1000000);
-                        {
-                            int64_t at = instant_after(&cand, u, from_usec);
+                            u = usec_next(cal, from_u);
+                            if (u >= 0) {
+                                int64_t later;
 
-                            if (at == 0)
-                                continue;
-                            restore_timezone(saved_tz, tz_changed);
-                            return at;
+                                cand.tm_sec = (int)(u / 1000000);
+                                later = instant_after(&cand, u, from_usec);
+                                if (later != 0 && (at == 0 || later < at))
+                                    at = later;
+                            }
+                            /* A fall-back can put a later *local* minute on
+                             * an earlier instant, so the day is walked out
+                             * far enough to keep the smallest one. */
+                            if (at != 0 && (best == 0 || at < best)) {
+                                best = at;
+                                best_tod = (int64_t)h * 3600 + m * 60;
+                            }
                         }
+                        if (best != 0 &&
+                            (int64_t)h * 3600 + m * 60 > best_tod + 3660)
+                            break;
                     }
+                    if (best != 0 &&
+                        (int64_t)h * 3600 + 60 > best_tod + 3660)
+                        break;
+                }
+                if (best != 0) {
+                    restore_timezone(saved_tz, tz_changed);
+                    return best;
                 }
             }
             /* Next day, at midnight local time. Going through mktime keeps

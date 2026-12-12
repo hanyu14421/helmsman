@@ -365,6 +365,52 @@ static void walks(void)
 
 
 /* The API is reachable with nothing to work on; none of it may crash. */
+/* The fall-back must not skip a trigger that the repeated hour still holds
+ * ahead. Asked from inside the first reading of 01:00 (00:45 UTC, local
+ * 01:45 BST), the next wakeup is the second reading -- 01:00 UTC -- not
+ * tomorrow. And a minutely expression asked mid-minute must answer the next
+ * minute on the clock, not a point an hour away that merely sorts earlier in
+ * local time. */
+static void dst_no_skip(void)
+{
+    struct hs_calendar cal;
+    char err[HS_CAL_ERR_MAX];
+    struct tm t;
+    time_t base;
+    int64_t at;
+
+    (void)setenv("TZ", "GMT", 1);
+    tzset();
+    memset(&t, 0, sizeof(t));
+    t.tm_year = 126;
+    t.tm_mon = 9;
+    t.tm_mday = 25;
+    t.tm_isdst = 0;
+    base = mktime(&t);
+    HS_REQUIRE(base != (time_t)-1);
+
+    (void)setenv("TZ", "GMT0BST,M3.5.0/1,M10.5.0/2", 1);
+    tzset();
+
+    err[0] = '\0';
+    if (hs_calendar_parse("*-*-* 01:00:00", &cal, err, sizeof(err)) != 0) {
+        fprintf(stderr, "dst_no_skip: parse: %s\n", err);
+        HS_REQUIRE(false);
+        return;
+    }
+    at = hs_calendar_next(&cal, (int64_t)(base + 45 * 60) * 1000000);
+    HS_EQ_I64(at / 1000000, (int64_t)(base + 60 * 60));
+
+    err[0] = '\0';
+    if (hs_calendar_parse("*-*-* *:*:00", &cal, err, sizeof(err)) != 0) {
+        fprintf(stderr, "dst_no_skip: parse 2: %s\n", err);
+        HS_REQUIRE(false);
+        return;
+    }
+    at = hs_calendar_next(&cal, (int64_t)(base + 30 * 60) * 1000000 + 500000);
+    HS_EQ_I64(at / 1000000, (int64_t)(base + 31 * 60));
+}
+
 static void empty_api(void)
 {
     struct hs_calendar cal;
@@ -532,6 +578,7 @@ int main(void)
     more_forms();
     walks();
     dst_rollback();
+    dst_no_skip();
     empty_api();
     more_shapes();
     return 0;
