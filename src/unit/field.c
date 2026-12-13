@@ -230,6 +230,9 @@ const struct hs_field hs_service_fields[] = {
       "A started service must send WATCHDOG=1 on $NOTIFY_SOCKET at least this "
       "often. Silence past the interval ends it with SIGABRT and counts as a "
       "failure, so Restart= applies. Default 0: no watchdog."),
+    F("Service", "UMask", HS_FIELD_MODE, umask_mode, NULL,
+      "The file-mode mask for the files the service creates, octal, such as "
+      "0022 or 0007. Not named: whatever the manager was started with."),
     F("Service", "Nice", HS_FIELD_INT, nice, NULL,
       "Scheduling priority, -20 (most) to 19 (least). Negative values need a "
       "privilege the manager has and the service does not; a refusal fails "

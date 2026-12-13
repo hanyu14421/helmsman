@@ -69,6 +69,7 @@ unit_tests = {
   'limit': {'src': files('test-limit.c')},
   'kill-mode': {'src': files('test-kill-mode.c')},
   'tune': {'src': files('test-tune.c')},
+  'umask': {'src': files('test-umask.c')},
 }
 
 foreach name, spec : unit_tests

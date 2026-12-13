@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
@@ -346,6 +347,12 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         if (cfg->working_directory && cfg->working_directory[0] != '\0' &&
             chdir(cfg->working_directory) != 0)
             child_fail(err[1], errno);
+        /* The mask belongs to the process, not to the exec: set it while the
+         * child is still the only thing that exists, so every file the
+         * service creates -- including the ones ExecStartPre= makes -- is
+         * created under it. */
+        if (cfg->umask_mode != HS_UMASK_UNSET)
+            (void)umask((mode_t)cfg->umask_mode);
         /* After chdir(): the working directory is the manager's to enter,
          * and a service that could not reach it would fail a start for a
          * permission reason the unit file never mentioned. */

@@ -115,6 +115,8 @@ enum hs_kill_mode {
     HS_KILL_NONE,          /* nothing at the first step, the group at the end */
 };
 
+#define HS_UMASK_UNSET 0xFFFFFFFFu
+
 struct hs_service_config {
     /* [Unit] */
     char *description;
@@ -178,6 +180,10 @@ struct hs_service_config {
      * and a meaningful oom_score_adj. */
     long nice;
     long oom_score_adj;
+    /* UMask=: the file-mode mask the service's own files are created under.
+     * HS_UMASK_UNSET because 0000 is a real mask ("everything the program asks
+     * for"), so zero cannot double as "not named". */
+    unsigned umask_mode;
     char *log_file;
     /* RuntimeDirectory= / StateDirectory=: directories the manager makes
      * before ExecStartPre= and, for the runtime ones, removes when the unit

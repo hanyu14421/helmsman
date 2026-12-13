@@ -289,6 +289,12 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     NULL);
     /* Both of these are per-process settings, and a unit with no process
      * cannot hold them. */
+    if (cfg->umask_mode != HS_UMASK_UNSET &&
+        (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER ||
+         cfg->type == HS_SVC_TYPE_INTERNAL))
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "UMask= has no effect: this unit starts no process",
+                    NULL);
     if ((cfg->nice != HS_TUNE_UNSET || cfg->oom_score_adj != HS_TUNE_UNSET) &&
         (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER ||
          cfg->type == HS_SVC_TYPE_INTERNAL))

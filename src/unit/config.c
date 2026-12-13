@@ -45,6 +45,7 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->limit_stack = HS_LIMIT_UNSET;
     cfg->nice = HS_TUNE_UNSET;
     cfg->oom_score_adj = HS_TUNE_UNSET;
+    cfg->umask_mode = HS_UMASK_UNSET;
     cfg->stop_timeout_ms = 10000;
     cfg->restart_limit = -1;
     cfg->auto_start = true;

@@ -572,6 +572,8 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 `Nice=` 与 `OOMScoreAdjust=` 是进程自己的两个数字，和 `Limit*` 一样在 fork 之后、exec 之前写进内核，但比它们更依赖时序：负的 nice 和负的 `oom_score_adj` 都要求一份子进程正要交出的特权，所以两者都在 `hs_cred_apply()` **之前**。`oom_score_adj` 不是继承来的限制，是这个进程在 `/proc/self/oom_score_adj` 里的自己的条目，只能由它自己写。越界的值截断到内核范围（nice −20..19、oom −1000..1000）并给一条 WARN，而不是拒绝：`Nice=99` 的意思清楚，就是"尽可能低"，让整个单元因为一个可以照做的值不加载是过度执法；值超出解析器能表示的范围（±1000000）才是加载错误。真正设不上时（没有 `CAP_SYS_NICE` / `CAP_SYS_RESOURCE`）是**这次启动失败**，不是静默降级——单元要了一个调度位置却没拿到，比不启动更糟。`CPUSchedulingPolicy=` / `Priority=` 不做：实时调度在容器里基本拿不到，写了也是一条永远 WARN 的键。
 
+`UMask=` 是服务自己创建文件的掩码，在 fork 之后、exec 之前设一次：它属于进程，不属于 exec，所以 `ExecStartPre=` 与主进程创建的文件都按它来。没写时不动管理器的掩码——"单元没提"就是"跟着管理者走"，而不是把它强制回 0022。`0000` 是合法的掩码（"程序要什么模式就给什么"），所以"没写"用 `0xFFFFFFFF` 标记，而不是零；这和 `LimitCORE=0` 是同一个坑的第二次。
+
 ### 10.0.2 启动预算：`TimeoutStartSec=`
 
 `TimeoutStartSec=`（默认 90 秒，`0` 表示不设上限）只对 `oneshot` 有实际作用：`simple` 在 fork 之后立刻 `started`，`internal` 根本不起进程，两者都没有"还在启动"的窗口。`oneshot` 停在 `starting` 直到自己退出，所以它也是唯一会被启动预算抓住的形态。
