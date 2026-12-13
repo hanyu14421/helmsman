@@ -3,6 +3,7 @@
 #include "helmsman/log.h"
 #include "helmsman/proc.h"
 #include "helmsman/rlimit.h"
+#include "helmsman/tune.h"
 #include "helmsman/unit.h"
 
 #include <errno.h>
@@ -352,6 +353,12 @@ static int spawn_cmd(const struct hs_service_config *cfg,
          * is about to give away. rlimit.c sets both halves of every key the
          * unit named. */
         if (hs_rlimit_apply(cfg) != 0)
+            child_fail(err[1], errno);
+        /* Same privilege argument as the limits, one step further: a nice
+         * below zero or an oom_score_adj below zero is refused to an
+         * unprivileged process, so both are set while the child can still
+         * ask. */
+        if (hs_tune_apply(cfg) != 0)
             child_fail(err[1], errno);
         if (hs_cred_apply(&cred) != 0)
             child_fail(err[1], errno);

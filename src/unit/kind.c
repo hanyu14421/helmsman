@@ -7,6 +7,7 @@
 #include "helmsman/compat.h"
 #include "helmsman/install.h"
 #include "helmsman/rlimit.h"
+#include "helmsman/tune.h"
 #include "helmsman/unit.h"
 
 #include <signal.h>
@@ -285,6 +286,38 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "WatchdogSec= has no effect: this unit has no long-running "
                     "process to watch",
+                    NULL);
+    /* Both of these are per-process settings, and a unit with no process
+     * cannot hold them. */
+    if ((cfg->nice != HS_TUNE_UNSET || cfg->oom_score_adj != HS_TUNE_UNSET) &&
+        (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER ||
+         cfg->type == HS_SVC_TYPE_INTERNAL))
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "Nice= / OOMScoreAdjust= have no effect: this unit starts "
+                    "no process",
+                    NULL);
+    if (cfg->nice != HS_TUNE_UNSET && hs_tune_nice(cfg->nice) != cfg->nice)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "Nice= outside -20..19: it will be clamped",
+                    "the kernel has no other values; systemd refuses the unit "
+                    "instead");
+    /* Not an error even for an unprivileged manager: the refusal happens in
+     * the child and fails that one start, which is the honest outcome. */
+    if (cfg->nice != HS_TUNE_UNSET && hs_tune_nice(cfg->nice) < 0)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "Nice= below 0 needs CAP_SYS_NICE; without it the start "
+                    "fails",
+                    NULL);
+    if (cfg->oom_score_adj != HS_TUNE_UNSET &&
+        hs_tune_oom(cfg->oom_score_adj) != cfg->oom_score_adj)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "OOMScoreAdjust= outside -1000..1000: it will be clamped",
+                    NULL);
+    if (cfg->oom_score_adj != HS_TUNE_UNSET &&
+        hs_tune_oom(cfg->oom_score_adj) < 0)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "OOMScoreAdjust= below 0 needs CAP_SYS_RESOURCE; without "
+                    "it the start fails",
                     NULL);
     if (cfg->remain_after_exit && cfg->type != HS_SVC_TYPE_ONESHOT)
         hs_diag_add(diags, 0, HS_DIAG_WARN,

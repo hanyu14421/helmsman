@@ -172,6 +172,12 @@ struct hs_service_config {
     int64_t limit_as;
     int64_t limit_memlock;
     int64_t limit_stack;
+    /* Nice= and OOMScoreAdjust=: where the kernel puts this process among the
+     * others, and how willing it is to be the one killed under memory
+     * pressure. HS_TUNE_UNSET because 0 is a meaningful nice (the default)
+     * and a meaningful oom_score_adj. */
+    long nice;
+    long oom_score_adj;
     char *log_file;
     /* RuntimeDirectory= / StateDirectory=: directories the manager makes
      * before ExecStartPre= and, for the runtime ones, removes when the unit

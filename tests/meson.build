@@ -43,6 +43,7 @@ test_sources = files(
   'helpers/notify-ready.c',
   'helpers/watchdog-ping.c',
   'helpers/limit-show.c',
+  'helpers/tune-show.c',
 )
 
 line_limit_tests = custom_target('line-limit-tests',
@@ -94,6 +95,11 @@ ignore_term_helper = executable('ignore-term',
 
 rt_signal_helper = executable('rt-signal',
   'helpers/rt-signal.c',
+  line_limit_tests,
+  include_directories: [inc, tests_inc])
+
+tune_show_helper = executable('tune-show',
+  'helpers/tune-show.c',
   line_limit_tests,
   include_directories: [inc, tests_inc])
 
@@ -244,6 +250,12 @@ test('stop-restart',
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
   suite: 'integration')
+
+test('tune',
+  find_program('integration/tune.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path(),
+         tune_show_helper.full_path(), helmsman_check.full_path()],
+  timeout: 60, suite: 'integration')
 
 test('limit',
   find_program('integration/limit.sh'),

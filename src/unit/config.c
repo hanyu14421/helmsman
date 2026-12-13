@@ -2,6 +2,7 @@
  * test can assert "an empty unit produces exactly this". */
 #include "helmsman/compat.h"
 #include "helmsman/str.h"
+#include "helmsman/tune.h"
 #include "helmsman/unit.h"
 
 #include <signal.h>
@@ -42,6 +43,8 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->limit_as = HS_LIMIT_UNSET;
     cfg->limit_memlock = HS_LIMIT_UNSET;
     cfg->limit_stack = HS_LIMIT_UNSET;
+    cfg->nice = HS_TUNE_UNSET;
+    cfg->oom_score_adj = HS_TUNE_UNSET;
     cfg->stop_timeout_ms = 10000;
     cfg->restart_limit = -1;
     cfg->auto_start = true;

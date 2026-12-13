@@ -230,6 +230,14 @@ const struct hs_field hs_service_fields[] = {
       "A started service must send WATCHDOG=1 on $NOTIFY_SOCKET at least this "
       "often. Silence past the interval ends it with SIGABRT and counts as a "
       "failure, so Restart= applies. Default 0: no watchdog."),
+    F("Service", "Nice", HS_FIELD_INT, nice, NULL,
+      "Scheduling priority, -20 (most) to 19 (least). Negative values need a "
+      "privilege the manager has and the service does not; a refusal fails "
+      "the start. Out-of-range values are clamped."),
+    F("Service", "OOMScoreAdjust", HS_FIELD_INT, oom_score_adj, NULL,
+      "How likely the kernel is to kill this process under memory pressure: "
+      "-1000 never, 1000 first. Written to /proc/self/oom_score_adj before "
+      "exec; lowering it needs a privilege."),
     F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
       "none, console, pipe, file:PATH (truncate) or append:PATH."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
