@@ -592,6 +592,12 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 | `ExecStartPost=` `start_post_pid` | `hs_start_post_begin()` | `hs_reap_aux()` | `SIGKILL` + `start_post_abandoned` | 启动预算（oneshot 用剩余部分） | `SIGKILL` + 标记 |
 | `ExecStopPost=` `stop_post_pid` | `hs_stop_post_begin()` | `hs_reap_aux()` | 不打断（属上一代，清理应做完） | 同一窗口的剩余（`stop_post_budget_ms`） | `SIGKILL` + 标记 |
 
+服务本体的那个子进程，从 `fork` 到 `exec` 之间还要按固定顺序做四件事，顺序本身就是语义：
+
+`chdir(WorkingDirectory=)` → `umask(UMask=)` → `setrlimit(Limit*)` → `setpriority(Nice=)` 与 `/proc/self/oom_score_adj` → `setgroups` / `setgid` / `setuid` → `execv`。
+
+前两步要在降权**之前**：工作目录可能只有管理者进得去，而掩码必须在服务创建任何文件之前就位；后两步也要在降权之前，因为负的 nice 与负的 `oom_score_adj` 要的正是子进程马上要交出去的那份特权。倒过来写不会报错，只会让每一次"降权到 nobody 却写了 `Nice=-5`"的启动在 `EPERM` 上失败——distro 的八个格子里，这个顺序是第一版测试唯一没有预料到的事。
+
 三条由这张表直接读出来的规则：
 
 - **`idle` / `settled` / `quiescent` 数全部五个**。少一个，管理器就会在自己的子进程还活着时退出（`settled`）、或把换掉的配置交给按旧列表启动的子进程去回收（`quiescent`）。这三处都曾经各漏过一次。
