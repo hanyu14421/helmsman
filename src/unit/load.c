@@ -184,14 +184,14 @@ static int apply_scalar(struct hs_service_config *cfg,
         return 0;
     }
     case HS_FIELD_LIMIT: {
-        uint64_t v;
+        int64_t v;
 
         if (!hs_value_limit(value, &v)) {
             hs_diag_add(diags, lineno, HS_DIAG_ERROR,
-                        "expected a positive number or infinity", NULL);
+                        "expected a number or infinity", NULL);
             return -EINVAL;
         }
-        *(uint64_t *)(void *)(base + field->offset) = v;
+        *(int64_t *)(void *)(base + field->offset) = v;
         return 0;
     }
     case HS_FIELD_MODE: {

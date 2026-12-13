@@ -27,6 +27,7 @@ core_sources = files(
   'service/output.c',
   'service/proc.c',
   'service/cred.c',
+  'service/rlimit.c',
   'service/state.c',
   'service/stop-all.c',
   'service/stop-post.c',

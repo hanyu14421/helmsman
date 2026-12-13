@@ -6,6 +6,7 @@
 #include "helmsman/calendar.h"
 #include "helmsman/compat.h"
 #include "helmsman/install.h"
+#include "helmsman/rlimit.h"
 #include "helmsman/unit.h"
 
 #include <signal.h>
@@ -189,21 +190,30 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
     /* A limit above the manager's own hard limit can only be set by a
      * privileged start; every other start will fail at setrlimit() with the
      * unit looking fine on paper. */
-    if (cfg->limit_nofile != 0 && cfg->limit_nofile != RLIM_INFINITY) {
-        struct rlimit rl;
+    {
+        size_t i;
 
-        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 &&
-            rl.rlim_max != RLIM_INFINITY &&
-            (uint64_t)rl.rlim_max < cfg->limit_nofile) {
-            char note[160];
+        for (i = 0; i < hs_rlimit_slot_count; i++) {
+            const struct hs_rlimit_slot *slot = &hs_rlimit_slots[i];
+            int64_t v =
+                *(const int64_t *)((const char *)cfg + slot->offset);
+            struct rlimit rl;
+            char note[192];
 
+            if (v == HS_LIMIT_UNSET || v == HS_LIMIT_INFINITY)
+                continue;
+            if (getrlimit(slot->resource, &rl) != 0 ||
+                rl.rlim_max == RLIM_INFINITY)
+                continue;
+            if ((uint64_t)rl.rlim_max >= (uint64_t)v)
+                continue;
             (void)snprintf(note, sizeof(note),
-                           "the manager's hard limit is %llu",
+                           "%s= asks for %lld; the manager's hard limit is "
+                           "%llu", slot->key, (long long)v,
                            (unsigned long long)rl.rlim_max);
             hs_diag_add(diags, 0, HS_DIAG_WARN,
-                        "LimitNOFILE= asks for more descriptors than the "
-                        "manager can hand out; the start will fail unless it "
-                        "runs with privilege",
+                        "the limit is above what the manager can hand out; "
+                        "the start will fail unless it runs with privilege",
                         note);
         }
     }

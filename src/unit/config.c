@@ -32,6 +32,13 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->restart_interval_ms = 60000;
     cfg->start_timeout_ms = 90000;
     cfg->kill_signal = SIGTERM;
+    /* No Limit* named: -1, not 0, because 0 is a legal limit (LimitCORE=0). */
+    cfg->limit_nofile = HS_LIMIT_UNSET;
+    cfg->limit_nproc = HS_LIMIT_UNSET;
+    cfg->limit_core = HS_LIMIT_UNSET;
+    cfg->limit_as = HS_LIMIT_UNSET;
+    cfg->limit_memlock = HS_LIMIT_UNSET;
+    cfg->limit_stack = HS_LIMIT_UNSET;
     cfg->stop_timeout_ms = 10000;
     cfg->restart_limit = -1;
     cfg->auto_start = true;

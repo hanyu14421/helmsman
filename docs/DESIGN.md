@@ -564,7 +564,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 `KillSignal=` 决定停止第一步发哪个信号（默认 `SIGTERM`）。它不是"更礼貌的 SIGKILL"：升级到 `SIGKILL` 的那一步永远不可配置，否则一个写错的值就能让 `stop` 变成一次无限等待。信号名与前面两个集合共用同一个解析器，`SIGQUIT` 与 `QUIT`、`RTMIN+3` 都可以。`stop_event()` 认的信号也换成它——被单元自己选定的停止信号杀死，仍然是"停止按它说的做到了"，记录里不该出现 `terminated-by-signal`。`KillSignal=SIGKILL` 与 `SIGSTOP` 合法但各给一条 WARN：前者让进程没有收尾机会，后者根本不会退出，每次停止都要走完 `TimeoutStopSec=`。
 
-`LimitNOFILE=` 同时设 soft 与 hard 两个值，因为只改 soft 等于让程序自己把它改回去。它在 `chdir()` 之后、降权之前执行：提高硬上限用的是子进程正要交出的那份特权，晚一步就只能失败。`0` 不合法——没有描述符的进程连自己的日志行都写不出去；`infinity` 合法，存成 `UINT64_MAX`。值超过管理器当前硬上限时给一条 WARN，但只警告不拒绝：带特权的启动确实能设上去，同一个文件在另一台机器上就只是普通失败。
+六个资源键（`LimitNOFILE=` / `LimitNPROC=` / `LimitCORE=` / `LimitAS=` / `LimitMEMLOCK=` / `LimitSTACK=`）走同一张表（`src/service/rlimit.c`），一个键是表里一行加字段表里一行，别处不改。每个键同时设 soft 与 hard 两个值，因为只改 soft 等于让程序自己把它改回去。它在 `chdir()` 之后、降权之前执行：提高硬上限用的是子进程正要交出的那份特权，晚一步就只能失败。`-1` 表示"这个键没写"，`infinity` 是单独的标记（在 `setrlimit` 时才变成 `RLIM_INFINITY`），而 `0` 是真实的值——`LimitCORE=0` 就是"不要 core 文件"，这个家族最常见的一句。值超过管理器当前硬上限时给一条 WARN，但只警告不拒绝：带特权的启动确实能设上去，同一个文件在另一台机器上就只是普通失败。集成测试用 `tests/helpers/limit-show.c` 读回内核里的数字，不用 shell 的 `ulimit`——dash 没有 `-u`，busybox 的选项又是另一套。
 
 `User=` / `Group=` 在 fork 之后、exec 之前生效：先 `chdir(WorkingDirectory=)`，再 `setgroups` → `setgid` → `setuid`。顺序是被逼出来的——工作目录可能只有管理器进得去，而降权之后每一次"再退一步"的调用都会 `EPERM`。`setuid` 之后还要再试一次 `setuid(0)`，成功就说明身份没丢掉，宁可让这次启动失败也不能让程序以 root 跑而单元文件写着别人。只写 `User=` 时用它 passwd 项里的主组（保留管理器的 gid 等于半截 root）；只写 `Group=` 时清空补充组。`HOME=` / `USER=` / `LOGNAME=` 注入在管理器环境与单元 `Environment=` 之间，后者是最后一句话：单元自己写的值赢。所有解析都在父进程完成，`User=` 找不到人是"这次启动失败"，不是"以管理器身份凑合跑"。`SupplementaryGroups=`、`DynamicUser=`、`User=-` 的"缺失即跳过"都不做——它们各自是一套新规则，不是这个键的一半。
 

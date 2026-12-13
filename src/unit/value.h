@@ -9,6 +9,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "helmsman/unit.h"
+
 /* true/yes/on/1 and false/no/off/0. */
 bool hs_value_bool(const char *text, bool *out);
 
@@ -22,8 +24,9 @@ bool hs_value_int(const char *text, long *out);
  * boolean spelling SocketMode= had before it took a mode. */
 bool hs_value_mode(const char *text, unsigned *out);
 
-/* A resource limit: a positive decimal, or "infinity" (stored as UINT64_MAX).
- * Zero is rejected: it is a process with nothing left to write its log to. */
-bool hs_value_limit(const char *text, uint64_t *out);
+/* A resource limit: a non-negative decimal, or "infinity" (stored as
+ * HS_LIMIT_INFINITY). Zero is a real value here -- LimitCORE=0 is how a unit
+ * says "no core file" -- so "not set" is a separate marker, HS_LIMIT_UNSET. */
+bool hs_value_limit(const char *text, int64_t *out);
 
 #endif /* HELMSMAN_UNIT_VALUE_H */

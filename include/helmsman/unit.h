@@ -145,10 +145,18 @@ struct hs_service_config {
      * the keys, so "set to root" and "not set" stay distinguishable. */
     char *exec_user;
     char *exec_group;
-    /* `LimitNOFILE=`: both the soft and the hard limit, 0 meaning "leave the
-     * manager's". RLIM_INFINITY is stored as the maximum uint64, which is what
-     * the key's own `infinity` parses to. */
-    uint64_t limit_nofile;
+    /* Limit*: both the soft and the hard limit. HS_LIMIT_UNSET means "leave
+     * the manager's alone" and HS_LIMIT_INFINITY is the keys' own `infinity`;
+     * zero is a real value (no core file at all is the common use of
+     * LimitCORE=), so it cannot also be the "unset" marker. The table in
+     * rlimit.c walks them; a new key is one line there and one in the field
+     * table. */
+    int64_t limit_nofile;
+    int64_t limit_nproc;
+    int64_t limit_core;
+    int64_t limit_as;
+    int64_t limit_memlock;
+    int64_t limit_stack;
     char *log_file;
     /* RuntimeDirectory= / StateDirectory=: directories the manager makes
      * before ExecStartPre= and, for the runtime ones, removes when the unit
@@ -270,6 +278,13 @@ void hs_service_config_free(struct hs_service_config *cfg);
  * failure `dst` is left freed-and-empty, never half aliasing `src`. */
 int hs_service_config_clone(struct hs_service_config *dst,
                             const struct hs_service_config *src);
+
+/* ---- resource limits -------------------------------------------------- */
+
+/* A limit that was not named: the key is absent, the manager's value stays. */
+#define HS_LIMIT_UNSET    (-1)
+/* `infinity`: stored as a marker, turned into RLIM_INFINITY at setrlimit(). */
+#define HS_LIMIT_INFINITY (-2)
 
 /* ---- field table ------------------------------------------------------ */
 

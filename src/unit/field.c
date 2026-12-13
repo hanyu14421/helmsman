@@ -153,6 +153,19 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "LimitNOFILE", HS_FIELD_LIMIT, limit_nofile, NULL,
       "How many descriptors the program may hold: soft and hard limit both, "
       "or the word infinity. Default: inherited from the manager."),
+    F("Service", "LimitNPROC", HS_FIELD_LIMIT, limit_nproc, NULL,
+      "How many processes and threads the program may have, soft and hard. "
+      "Default: inherited."),
+    F("Service", "LimitCORE", HS_FIELD_LIMIT, limit_core, NULL,
+      "Largest core file the program may write, in bytes, soft and hard. "
+      "Zero is not a way to say \"no core\": use infinity or leave it to the "
+      "manager."),
+    F("Service", "LimitAS", HS_FIELD_LIMIT, limit_as, NULL,
+      "Address space the program may map, in bytes, soft and hard."),
+    F("Service", "LimitMEMLOCK", HS_FIELD_LIMIT, limit_memlock, NULL,
+      "Locked (mlock) memory the program may hold, in bytes, soft and hard."),
+    F("Service", "LimitSTACK", HS_FIELD_LIMIT, limit_stack, NULL,
+      "Stack the program may grow to, in bytes, soft and hard."),
     F("Service", "User", HS_FIELD_STRING, exec_user, NULL,
       "Who the program runs as: a name or a numeric uid. The manager drops to "
       "that user and its primary group before exec. Default: the manager's "

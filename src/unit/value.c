@@ -1,5 +1,7 @@
 #include "value.h"
 
+#include "helmsman/unit.h"
+
 #include "helmsman/compat.h"
 
 #include <errno.h>
@@ -124,13 +126,13 @@ bool hs_value_mode(const char *text, unsigned *out)
     return true;
 }
 
-bool hs_value_limit(const char *value, uint64_t *out)
+bool hs_value_limit(const char *value, int64_t *out)
 {
-    uint64_t v = 0;
+    int64_t v = 0;
     const char *p = value;
 
     if (strcmp(value, "infinity") == 0 || strcmp(value, "max") == 0) {
-        *out = UINT64_MAX;
+        *out = HS_LIMIT_INFINITY;
         return true;
     }
     if (*p == '+')
@@ -143,14 +145,10 @@ bool hs_value_limit(const char *value, uint64_t *out)
         if (*p < '0' || *p > '9')
             return false;
         digit = (unsigned)(*p - '0');
-        if (v > (UINT64_MAX - digit) / 10)
+        if (v > (INT64_MAX - (int64_t)digit) / 10)
             return false;
-        v = v * 10 + digit;
+        v = v * 10 + (int64_t)digit;
     }
-    /* Zero is not "the default" here: it is a process with no descriptors
-     * left, which cannot even write its own log line. */
-    if (v == 0)
-        return false;
     *out = v;
     return true;
 }
