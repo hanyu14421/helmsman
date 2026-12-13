@@ -10,6 +10,7 @@
 
 #include <signal.h>
 #include <stdint.h>
+#include <sys/resource.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -185,6 +186,28 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "[Socket] keys belong in a .socket unit, not a .service",
                     NULL);
     }
+    /* A limit above the manager's own hard limit can only be set by a
+     * privileged start; every other start will fail at setrlimit() with the
+     * unit looking fine on paper. */
+    if (cfg->limit_nofile != 0 && cfg->limit_nofile != RLIM_INFINITY) {
+        struct rlimit rl;
+
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 &&
+            rl.rlim_max != RLIM_INFINITY &&
+            (uint64_t)rl.rlim_max < cfg->limit_nofile) {
+            char note[160];
+
+            (void)snprintf(note, sizeof(note),
+                           "the manager's hard limit is %llu",
+                           (unsigned long long)rl.rlim_max);
+            hs_diag_add(diags, 0, HS_DIAG_WARN,
+                        "LimitNOFILE= asks for more descriptors than the "
+                        "manager can hand out; the start will fail unless it "
+                        "runs with privilege",
+                        note);
+        }
+    }
+
     /* User= is an identity for a process to run as. A trigger has no process
      * of its own, so the key there is a promise to nobody. */
     if ((cfg->exec_user || cfg->exec_group) &&

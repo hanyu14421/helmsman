@@ -145,6 +145,10 @@ struct hs_service_config {
      * the keys, so "set to root" and "not set" stay distinguishable. */
     char *exec_user;
     char *exec_group;
+    /* `LimitNOFILE=`: both the soft and the hard limit, 0 meaning "leave the
+     * manager's". RLIM_INFINITY is stored as the maximum uint64, which is what
+     * the key's own `infinity` parses to. */
+    uint64_t limit_nofile;
     char *log_file;
     /* RuntimeDirectory= / StateDirectory=: directories the manager makes
      * before ExecStartPre= and, for the runtime ones, removes when the unit
@@ -285,6 +289,8 @@ enum hs_field_kind {
     HS_FIELD_STATUS_SET,
     /* One signal, by the same names a status set takes. */
     HS_FIELD_SIGNAL,
+    /* A resource limit: a number, or the word "infinity". */
+    HS_FIELD_LIMIT,
 };
 
 struct hs_field_choice {

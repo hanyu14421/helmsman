@@ -123,3 +123,34 @@ bool hs_value_mode(const char *text, unsigned *out)
     *out = (unsigned)v;
     return true;
 }
+
+bool hs_value_limit(const char *value, uint64_t *out)
+{
+    uint64_t v = 0;
+    const char *p = value;
+
+    if (strcmp(value, "infinity") == 0 || strcmp(value, "max") == 0) {
+        *out = UINT64_MAX;
+        return true;
+    }
+    if (*p == '+')
+        p++;
+    if (!*p)
+        return false;
+    for (; *p; p++) {
+        unsigned digit;
+
+        if (*p < '0' || *p > '9')
+            return false;
+        digit = (unsigned)(*p - '0');
+        if (v > (UINT64_MAX - digit) / 10)
+            return false;
+        v = v * 10 + digit;
+    }
+    /* Zero is not "the default" here: it is a process with no descriptors
+     * left, which cannot even write its own log line. */
+    if (v == 0)
+        return false;
+    *out = v;
+    return true;
+}

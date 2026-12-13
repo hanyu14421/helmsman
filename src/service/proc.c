@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
@@ -342,6 +343,17 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         /* After chdir(): the working directory is the manager's to enter,
          * and a service that could not reach it would fail a start for a
          * permission reason the unit file never mentioned. */
+        /* Before the drop: raising a hard limit needs a privilege the child
+         * is about to give away. Both limits, because a soft limit alone is
+         * something the program can raise back at will. */
+        if (cfg->limit_nofile != 0) {
+            struct rlimit rl;
+
+            rl.rlim_cur = (rlim_t)cfg->limit_nofile;
+            rl.rlim_max = (rlim_t)cfg->limit_nofile;
+            if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+                child_fail(err[1], errno);
+        }
         if (hs_cred_apply(&cred) != 0)
             child_fail(err[1], errno);
         child_env(&cred, cfg, manager_env, extra_env, err[1]);

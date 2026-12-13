@@ -239,6 +239,11 @@ test('stop-restart',
   timeout: 60,
   suite: 'integration')
 
+test('limit',
+  find_program('integration/limit.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60, suite: 'integration')
+
 test('user',
   find_program('integration/user.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

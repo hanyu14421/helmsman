@@ -1,0 +1,103 @@
+#!/bin/sh
+# LimitNOFILE=: both limits, before exec, and inherited by every command the
+# unit runs -- including ExecStartPre=, which is a different fork.
+set -eu
+
+bin=$1
+ctl=$2
+wrk=$(mktemp -d)
+mgr=""
+cleanup() {
+    [ -n "$mgr" ] && kill "$mgr" 2>/dev/null || true
+    rm -rf "$wrk"
+}
+trap cleanup EXIT
+
+fail() {
+    echo "FAIL: $*" >&2
+    if [ -f "$wrk/mgr.log" ]; then
+        echo "--- manager log ---" >&2
+        cat "$wrk/mgr.log" >&2
+    fi
+    exit 1
+}
+
+units=$wrk/units
+mkdir -p "$units"
+
+cat >"$units/capped.service" <<UNIT
+[Service]
+Type=simple
+LimitNOFILE=64
+TimeoutStopSec=5s
+StandardOutput=append:$wrk/capped.log
+ExecStart=/bin/sh -c 'ulimit -n; ulimit -Hn; sleep 300'
+UNIT
+
+# The control: no key, so the manager's own limit passes through untouched.
+cat >"$units/plain.service" <<UNIT
+[Service]
+Type=simple
+TimeoutStopSec=5s
+StandardOutput=append:$wrk/plain.log
+ExecStart=/bin/sh -c 'ulimit -n; sleep 300'
+UNIT
+
+# ExecStartPre= is a fork of its own; the limit must be set there too.
+cat >"$units/pre.service" <<UNIT
+[Service]
+Type=simple
+LimitNOFILE=32
+TimeoutStopSec=5s
+StandardOutput=append:$wrk/pre.log
+ExecStartPre=/bin/sh -c 'ulimit -n'
+ExecStart=/bin/sh -c 'sleep 300'
+UNIT
+
+ctl_sock=$wrk/control
+"$bin" --allow-non-pid1 --unit-dir="$units" --control="$ctl_sock" \
+    >"$wrk/mgr.log" 2>&1 &
+mgr=$!
+
+i=0
+while [ ! -S "$ctl_sock" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "the control socket never appeared"
+    sleep 0.05
+done
+
+wait_log() {
+    i=0
+    while [ ! -s "$1" ]; do
+        i=$((i + 1))
+        [ "$i" -gt 100 ] && fail "nothing was written to $1"
+        sleep 0.05
+    done
+}
+
+for unit in capped plain pre; do
+    "$ctl" --socket="$ctl_sock" start "$unit.service" >/dev/null 2>&1 ||
+        fail "starting $unit.service failed"
+done
+
+wait_log "$wrk/capped.log"
+# Soft and hard both, so the program cannot raise the limit back.
+[ "$(sed -n 1p "$wrk/capped.log")" = "64" ] ||
+    fail "the soft limit was not 64: $(cat "$wrk/capped.log")"
+[ "$(sed -n 2p "$wrk/capped.log")" = "64" ] ||
+    fail "the hard limit was not 64: $(cat "$wrk/capped.log")"
+
+wait_log "$wrk/plain.log"
+plain=$(sed -n 1p "$wrk/plain.log")
+[ "$plain" -ge 256 ] ||
+    fail "an unconfigured unit did not inherit the manager's limit: $plain"
+
+wait_log "$wrk/pre.log"
+[ "$(sed -n 1p "$wrk/pre.log")" = "32" ] ||
+    fail "ExecStartPre= ran without the limit: $(cat "$wrk/pre.log")"
+
+for unit in capped plain pre; do
+    "$ctl" --socket="$ctl_sock" stop "$unit.service" >/dev/null 2>&1 || true
+done
+
+echo "limit: ok"

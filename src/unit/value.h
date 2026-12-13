@@ -22,4 +22,8 @@ bool hs_value_int(const char *text, long *out);
  * boolean spelling SocketMode= had before it took a mode. */
 bool hs_value_mode(const char *text, unsigned *out);
 
+/* A resource limit: a positive decimal, or "infinity" (stored as UINT64_MAX).
+ * Zero is rejected: it is a process with nothing left to write its log to. */
+bool hs_value_limit(const char *text, uint64_t *out);
+
 #endif /* HELMSMAN_UNIT_VALUE_H */

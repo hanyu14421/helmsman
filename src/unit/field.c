@@ -150,6 +150,9 @@ const struct hs_field hs_service_fields[] = {
       "The mode of a Unix socket file, octal (0660). Default 0600: a listener "
       "the manager creates is a privileged object. `true` and `false` are "
       "still accepted and mean 0666 and 0600."),
+    F("Service", "LimitNOFILE", HS_FIELD_LIMIT, limit_nofile, NULL,
+      "How many descriptors the program may hold: soft and hard limit both, "
+      "or the word infinity. Default: inherited from the manager."),
     F("Service", "User", HS_FIELD_STRING, exec_user, NULL,
       "Who the program runs as: a name or a numeric uid. The manager drops to "
       "that user and its primary group before exec. Default: the manager's "

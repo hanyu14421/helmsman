@@ -32,6 +32,9 @@ static void print_fields(void)
         case HS_FIELD_BOOL:
             printf("yes|no");
             break;
+        case HS_FIELD_LIMIT:
+            printf("<number>|infinity");
+            break;
         case HS_FIELD_INT:
             printf("<integer>");
             break;
