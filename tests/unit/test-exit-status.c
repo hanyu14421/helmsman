@@ -163,6 +163,63 @@ static void loads_from_a_file(void)
     hs_service_config_free(&cfg);
 }
 
+/* KillSignal=: the same signal-name parser, one signal, and a default that
+ * keeps every unit file written before the key behaving as it did. */
+static void kill_signal(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+    const char *text = "[Service]\nType=internal\nKillSignal=SIGQUIT\n";
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(cfg.kill_signal, SIGTERM);
+
+    HS_EQ_I64(hs_unit_load(text, strlen(text), &cfg, &diags), 0);
+    HS_EQ_I64(cfg.kill_signal, SIGQUIT);
+    hs_service_config_free(&cfg);
+
+    /* The bare name and the number are the same signal. */
+    {
+        const char *bare = "[Service]\nType=internal\nKillSignal=QUIT\n";
+
+        hs_service_config_init(&cfg);
+        HS_EQ_I64(hs_unit_load(bare, strlen(bare), &cfg, &diags), 0);
+        HS_EQ_I64(cfg.kill_signal, SIGQUIT);
+        hs_service_config_free(&cfg);
+    }
+
+    /* A name that is not a signal is an error, not silence: a stop that
+     * signals nothing is a stop that waits for the timeout. */
+    {
+        const char *bad = "[Service]\nType=internal\nKillSignal=SIGBOGUS\n";
+
+        hs_service_config_init(&cfg);
+        HS_EQ_I64(hs_unit_load(bad, strlen(bad), &cfg, &diags), -EINVAL);
+        HS_CHECK(diags.errors >= 1);
+        hs_service_config_free(&cfg);
+    }
+
+    /* Legal, and warned about: a signal the process cannot answer. */
+    {
+        const char *hard = "[Service]\nType=internal\nKillSignal=SIGKILL\n";
+
+        hs_service_config_init(&cfg);
+        /* load_kind, because the warning belongs to the kind rules. */
+        HS_EQ_I64(hs_unit_load_kind(hard, strlen(hard), &cfg,
+                                    HS_UNIT_SERVICE, &diags),
+                  0);
+        HS_EQ_I64(cfg.kill_signal, SIGKILL);
+        HS_CHECK(diags.warnings >= 1);
+        hs_service_config_free(&cfg);
+    }
+
+    /* Names for the log. */
+    HS_EQ_STR(hs_signal_name(SIGTERM), "SIGTERM");
+    HS_EQ_STR(hs_signal_name(SIGKILL), "SIGKILL");
+    HS_CHECK(strstr(hs_signal_name(SIGRTMIN + 3), "signal") != NULL ||
+             strstr(hs_signal_name(SIGRTMIN + 3), "RT") != NULL);
+}
+
 /* The flag the supervisor sets is what the policy reads: Restart=always must
  * still stop at an end the unit named as final, and the flag must not survive
  * the next start. */
@@ -197,6 +254,7 @@ int main(int argc, char **argv)
         { "clean-and-declared", clean_and_declared },
         { "prevents-restart", prevents_restart },
         { "loads-from-a-file", loads_from_a_file },
+        { "kill-signal", kill_signal },
         { "restart-policy-honours-the-set", restart_policy_honours_the_set },
     };
 

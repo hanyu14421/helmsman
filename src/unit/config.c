@@ -4,6 +4,7 @@
 #include "helmsman/str.h"
 #include "helmsman/unit.h"
 
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +29,7 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->restart_delay_ms = 200;
     cfg->restart_interval_ms = 60000;
     cfg->start_timeout_ms = 90000;
+    cfg->kill_signal = SIGTERM;
     cfg->stop_timeout_ms = 10000;
     cfg->restart_limit = -1;
     cfg->auto_start = true;

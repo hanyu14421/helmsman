@@ -166,6 +166,10 @@ struct hs_service_config {
     uint64_t restart_interval_ms;
     uint64_t start_timeout_ms;
     uint64_t stop_timeout_ms;
+    /* KillSignal=: what a stop sends before the escalation. Default SIGTERM.
+     * The escalation itself is always SIGKILL -- a stop that can be configured
+     * to never end is a stop that hangs the machine. */
+    int kill_signal;
     /* WatchdogSec=: how long a started service may go without WATCHDOG=1 on
      * its readiness socket before it is ended as not answering. 0 is off. */
     uint64_t watchdog_ms;
@@ -274,6 +278,8 @@ enum hs_field_kind {
     /* A set of wait statuses: numbers and signal names, applied into a
      * struct hs_status_set rather than a scalar. */
     HS_FIELD_STATUS_SET,
+    /* One signal, by the same names a status set takes. */
+    HS_FIELD_SIGNAL,
 };
 
 struct hs_field_choice {

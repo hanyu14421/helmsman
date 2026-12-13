@@ -34,7 +34,54 @@ static const struct {
     { "IO", SIGIO },       { "PWR", SIGPWR },     { "SYS", SIGSYS },
 };
 
-static int signal_by_name(const char *word)
+static int signal_named(const char *word);
+
+int hs_signal_by_name(const char *word)
+{
+    if (!word || word[0] == '\0')
+        return -1;
+    {
+        char *end = NULL;
+        long v;
+
+        if (word[0] >= '0' && word[0] <= '9') {
+            errno = 0;
+            v = strtol(word, &end, 10);
+            if (errno == 0 && end != word && *end == '\0' && v >= 1 &&
+                v <= 64)
+                return (int)v;
+            return -1;
+        }
+    }
+    return signal_named(word);
+}
+
+/* A small ring, because one log line may name the signal twice (what was sent
+ * and what the unit wanted) and a single static buffer would print the same
+ * name twice. */
+const char *hs_signal_name(int sig)
+{
+    static char ring[4][24];
+    static unsigned turn;
+    char *buf = ring[turn++ % 4];
+    size_t i;
+
+    for (i = 0; i < sizeof(signal_names) / sizeof(signal_names[0]); i++) {
+        if (signal_names[i].sig == sig) {
+            (void)snprintf(buf, sizeof(ring[0]), "SIG%s",
+                           signal_names[i].name);
+            return buf;
+        }
+    }
+    if (sig == SIGRTMIN)
+        return "SIGRTMIN";
+    if (sig == SIGRTMAX)
+        return "SIGRTMAX";
+    (void)snprintf(buf, sizeof(ring[0]), "signal %d", sig);
+    return buf;
+}
+
+static int signal_named(const char *word)
 {
     const char *name = word;
     size_t i;
@@ -136,7 +183,7 @@ int hs_status_set_parse(struct hs_status_set *set, const char *value,
             set_code(&out, code);
             continue;
         }
-        sig = signal_by_name(word);
+        sig = hs_signal_by_name(word);
         if (sig > 0 && sig <= 64) {
             out.signal |= UINT64_C(1) << (unsigned)(sig - 1);
             continue;

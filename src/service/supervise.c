@@ -34,8 +34,9 @@ static void on_reap(struct hs_loop *loop, int fd, uint32_t events, void *user);
  * is what makes Restart=on-failure restart a service that crashed on its way
  * down instead of filing it as a tidy stop.
  *
- * Exit 0 is the stop. So is death by SIGTERM: that is the signal the stop
- * sends, and being ended by it is doing what it asked. So is death by SIGKILL
+ * Exit 0 is the stop. So is death by the stop signal -- SIGTERM unless
+ * KillSignal= names another -- because being ended by it is doing what the
+ * stop asked. So is death by SIGKILL
  * after we escalated, because we sent that one too -- and the state machine
  * turns the escalation into timed-out on its own (rt.stop_escalated). Anything
  * else -- a nonzero exit, a SIGSEGV, a SIGKILL from somewhere that is not us
@@ -47,12 +48,14 @@ static enum hs_svc_event stop_event(const struct hs_service *svc, int status)
         return HS_EV_EXIT;
     /* Clean ends the unit configured were already rewritten to exit 0 where
      * the status was read, so `exit 0` here means "clean by its own
-     * definition". A signal stays a signal: SIGTERM is what a stop sends, and
-     * SIGKILL only when the escalation was ours. */
+     * definition". A signal stays a signal, and which one a stop sends is the
+     * unit's answer: SIGKILL only counts when the escalation was ours. */
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
         return HS_EV_STOPPED;
     if (WIFSIGNALED(status)) {
-        if (WTERMSIG(status) == SIGTERM)
+        /* The signal this unit's stop sends, whatever the unit chose it to
+         * be: death by it is doing what the stop asked. */
+        if (WTERMSIG(status) == svc->cfg.kill_signal)
             return HS_EV_STOPPED;
         if (WTERMSIG(status) == SIGKILL && svc->rt.stop_escalated)
             return HS_EV_STOPPED;
@@ -572,8 +575,9 @@ static void begin_stop(struct hs_service *svc)
     if (svc->cfg.exec_stop)
         hs_log_errno(HS_LOG_WARN, errno, "service %s: ExecStop did not start",
                      svc->name);
-    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
-        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed", svc->name);
+    if (kill(svc->pid, svc->cfg.kill_signal) != 0 && errno != ESRCH)
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: %s failed", svc->name,
+                     hs_signal_name(svc->cfg.kill_signal));
     hs_service_deadline_stop(svc);
 }
 

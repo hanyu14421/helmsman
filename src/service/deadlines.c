@@ -12,7 +12,7 @@
  * and keeps whoever was attached to the handle. A service that is stopped
  * while its start budget is still armed would then have its stop timeout
  * delivered to on_start_deadline(), which sees a state that is no longer
- * STARTING and returns -- leaving an ignored SIGTERM in STOPPING forever.
+ * STARTING and returns -- leaving an ignored stop signal in STOPPING forever.
  *
  * Kept out of supervise.c because both reactions are policies with numbers in
  * them, and a policy that lives next to the state machine reads like part of
@@ -56,7 +56,7 @@ void hs_service_deadline_clear(struct hs_service *svc)
 }
 
 /* What is left of the stop budget. The clock starts when the stop does and the
- * steps inside it -- ExecStop=, then the SIGTERM wait -- draw on the same
+ * steps inside it -- ExecStop=, then the stop-signal wait -- draw on the same
  * number; a step that finishes early leaves the rest to the next one, and a
  * step that spends it all leaves nothing. 0 means "no deadline", and returning
  * 0 for an exhausted budget is the same instruction: kill now. */
@@ -88,7 +88,8 @@ void hs_service_deadline_stop_post(struct hs_service *svc)
     if (svc->cfg.stop_timeout_ms == 0)
         return;
     /* The cleanup is the last step in the same window, not a window of its
-     * own: what ExecStop= and the SIGTERM wait did not spend is what it gets.
+     * own: what ExecStop= and the stop-signal wait did not spend is what it
+     * gets.
      * systemd's TimeoutStopSec= covers deactivating as a whole; a cleanup that
      * hangs is the unit still not gone, so it must fit in the same number. */
     arm(svc, ms ? ms : hs_service_stop_left_ms(svc), on_stop_post_deadline);
@@ -208,15 +209,16 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
     if (svc->stop_pid > 0) {
         /* ExecStop= is a shutdown step, not a hostage situation. Its budget is
          * the same stop timeout; when it runs out the command dies, the
-         * service gets its SIGTERM anyway, and the stop proceeds. */
+         * service gets its stop signal anyway, and the stop proceeds. */
         hs_log(HS_LOG_WARN,
                "service %s: ExecStop still running after %llu ms, killing it",
                svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
         (void)kill(svc->stop_pid, SIGKILL);
         if (svc->pid > 0) {
-            if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
-                hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
-                             svc->name);
+            if (kill(svc->pid, svc->cfg.kill_signal) != 0 && errno != ESRCH)
+                hs_log_errno(HS_LOG_WARN, errno, "service %s: %s failed",
+                             svc->name,
+                             hs_signal_name(svc->cfg.kill_signal));
             /* The command just ate the budget; the process gets what is left
              * of it, which is usually nothing -- and "nothing" is SIGKILL,
              * not a second copy of the number the author wrote. */
@@ -232,8 +234,9 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
         return;
     }
     if (!svc->rt.stop_escalated) {
-        hs_log(HS_LOG_WARN, "service %s: ignored SIGTERM for %llu ms, killing",
-               svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
+        hs_log(HS_LOG_WARN, "service %s: ignored %s for %llu ms, killing",
+               svc->name, hs_signal_name(svc->cfg.kill_signal),
+               (unsigned long long)svc->cfg.stop_timeout_ms);
         if (svc->pid > 0)
             (void)kill(svc->pid, SIGKILL);
         (void)hs_state_apply(&svc->rt, HS_EV_STOP_TIMEOUT, NULL);

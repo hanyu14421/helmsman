@@ -239,6 +239,12 @@ test('stop-restart',
   timeout: 60,
   suite: 'integration')
 
+test('kill-signal',
+  find_program('integration/kill-signal.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('success-exit',
   find_program('integration/success-exit.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

@@ -158,6 +158,18 @@ static int apply_scalar(struct hs_service_config *cfg,
         *(bool *)(void *)(base + field->offset) = v;
         return 0;
     }
+    case HS_FIELD_SIGNAL: {
+        int sig = hs_signal_by_name(value);
+
+        if (sig <= 0) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "expected a signal name such as SIGTERM or SIGQUIT",
+                        NULL);
+            return -EINVAL;
+        }
+        *(int *)(void *)(base + field->offset) = sig;
+        return 0;
+    }
     case HS_FIELD_STATUS_SET: {
         struct hs_status_set *set =
             (struct hs_status_set *)(void *)(base + field->offset);

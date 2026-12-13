@@ -45,9 +45,9 @@ static void on_stop_command_done(struct hs_service *svc, int status)
         hs_service_after_stop(svc);
         return;
     }
-    if (kill(svc->pid, SIGTERM) != 0 && errno != ESRCH)
-        hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGTERM failed",
-                     svc->name);
+    if (kill(svc->pid, svc->cfg.kill_signal) != 0 && errno != ESRCH)
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: %s failed", svc->name,
+                     hs_signal_name(svc->cfg.kill_signal));
     hs_service_deadline_stop(svc);
 }
 

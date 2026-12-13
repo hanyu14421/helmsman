@@ -184,6 +184,10 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
       "How long a oneshot may run before it is ended as timed out. "
       "Default 90s."),
+    F("Service", "KillSignal", HS_FIELD_SIGNAL, kill_signal, NULL,
+      "The signal a stop sends first. Default SIGTERM. The escalation after "
+      "TimeoutStopSec= is always SIGKILL: a stop has to be able to end, so "
+      "there is no FinalKillSignal=."),
     F("Service", "TimeoutStopSec", HS_FIELD_DURATION, stop_timeout_ms, NULL,
       "How long SIGTERM may be ignored before SIGKILL. Default 10s."),
     F("Service", "WatchdogSec", HS_FIELD_DURATION, watchdog_ms, NULL,

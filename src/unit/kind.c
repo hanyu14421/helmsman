@@ -8,6 +8,7 @@
 #include "helmsman/install.h"
 #include "helmsman/unit.h"
 
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -184,6 +185,21 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "[Socket] keys belong in a .socket unit, not a .service",
                     NULL);
     }
+    /* A stop signal the process cannot answer is a stop that waits out
+     * TimeoutStopSec= every time. Both are legal -- an author may mean it --
+     * but neither is what a hurried reader thinks it is. */
+    if (cfg->kill_signal == SIGKILL)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "KillSignal=SIGKILL gives the process no chance to shut "
+                    "down; the escalation is SIGKILL already",
+                    "use the default SIGTERM unless the shutdown work is "
+                    "not wanted");
+    else if (cfg->kill_signal == SIGSTOP)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "KillSignal=SIGSTOP stops the process without ending it: "
+                    "every stop will wait for TimeoutStopSec= and then SIGKILL",
+                    NULL);
+
     /* RemainAfterExit= answers "the work is done", and only a one-shot has
      * work that ends. A simple service that exits is over; a notify service
      * is active while its process is. Accepting the key there would promise a

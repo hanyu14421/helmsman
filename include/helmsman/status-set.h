@@ -16,6 +16,16 @@
 
 struct hs_service_config;
 
+/*
+ * A signal by the name a unit file uses: `SIGTERM` or `TERM`, `RTMIN+3`, or a
+ * bare number 1..64. -1 when the name is none of those.
+ */
+int hs_signal_by_name(const char *name);
+
+/* "SIGTERM" for a known signal, "signal 37" for one this table does not
+ * name: a log line should not print 37 and leave the reader to look it up. */
+const char *hs_signal_name(int sig);
+
 struct hs_status_set {
     /* Bit n is set for exit status n, 0..255. */
     unsigned char code[32];

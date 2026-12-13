@@ -562,6 +562,8 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 两个集合都存成位图（退出码 0..255，信号 1..64），所以 `RestartPreventExitStatus=3` 的重启判定是一次移位。信号可以写 `SIGSEGV` 或 `SEGV`，实时信号可以写 `RTMIN+3`——用偏移而不是数字，因为 glibc 与 musl 的 `SIGRTMIN` 不是同一个数。
 
+`KillSignal=` 决定停止第一步发哪个信号（默认 `SIGTERM`）。它不是"更礼貌的 SIGKILL"：升级到 `SIGKILL` 的那一步永远不可配置，否则一个写错的值就能让 `stop` 变成一次无限等待。信号名与前面两个集合共用同一个解析器，`SIGQUIT` 与 `QUIT`、`RTMIN+3` 都可以。`stop_event()` 认的信号也换成它——被单元自己选定的停止信号杀死，仍然是"停止按它说的做到了"，记录里不该出现 `terminated-by-signal`。`KillSignal=SIGKILL` 与 `SIGSTOP` 合法但各给一条 WARN：前者让进程没有收尾机会，后者根本不会退出，每次停止都要走完 `TimeoutStopSec=`。
+
 ### 10.0.2 启动预算：`TimeoutStartSec=`
 
 `TimeoutStartSec=`（默认 90 秒，`0` 表示不设上限）只对 `oneshot` 有实际作用：`simple` 在 fork 之后立刻 `started`，`internal` 根本不起进程，两者都没有"还在启动"的窗口。`oneshot` 停在 `starting` 直到自己退出，所以它也是唯一会被启动预算抓住的形态。
