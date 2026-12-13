@@ -76,7 +76,7 @@ Type=simple
 User=1000001
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/bare.log
-ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; id -G; sleep 300'
+ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; grep "^Groups:" /proc/self/status; sleep 300'
 UNIT
 
 cat >"$units/ghost.service" <<UNIT
@@ -176,9 +176,10 @@ grep -qx "USER=1000001" "$wrk/bare.log" ||
     fail "USER= was not the number when there is no name: $(cat "$wrk/bare.log")"
 grep -qx "HOME=/" "$wrk/bare.log" ||
     fail "a bare id did not get HOME=/ : $(cat "$wrk/bare.log")"
-# id -G prints groups; with no entry the list must be exactly the primary one,
-# never a same-named account's.
-[ "$(grep -v '^[A-Za-z0-9_]*=' "$wrk/bare.log" | tail -n 1)" = "1000001" ] ||
+# The kernel's own list, not `id -G`: with no passwd entry the supplementary
+# set must be empty, so no same-named account's groups can leak in. (The
+# primary gid is not in this line; it is the one the process always has.)
+grep -qE '^Groups:[[:space:]]*$' "$wrk/bare.log" ||
     fail "a bare id picked up supplementary groups: $(cat "$wrk/bare.log")"
 
 "$ctl" --socket="$ctl_sock" stop bare.service >/dev/null 2>&1 || true
