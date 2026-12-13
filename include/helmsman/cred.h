@@ -10,7 +10,26 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include <grp.h>
+#include <pwd.h>
 #include <sys/types.h>
+
+/*
+ * The NSS calls the lookups go through, in one struct so a test can make them
+ * fail. A real NSS backend that returns EIO is not something a test suite can
+ * arrange on four distributions, and the branch that turns "lookup failed" into
+ * "atomic identity" is exactly the branch that must never be taken silently.
+ */
+struct hs_nss_ops {
+    int (*pw_uid)(uid_t id, struct passwd *pw, char *buf, size_t len,
+                  struct passwd **hit);
+    int (*pw_name)(const char *name, struct passwd *pw, char *buf, size_t len,
+                   struct passwd **hit);
+    int (*gr_name)(const char *name, struct group *gr, char *buf, size_t len,
+                   struct group **hit);
+};
+
+extern struct hs_nss_ops hs_nss_ops;
 
 struct hs_cred {
     uid_t uid;
@@ -29,8 +48,11 @@ struct hs_cred {
 
 /*
  * Resolve `User=` and `Group=` (either may be NULL) to credentials. Accepts a
- * name or a decimal id. Returns 0, -ENOENT when the name does not exist, or
- * -EINVAL on a malformed value; `err` (if non-NULL) says which.
+ * name or a decimal id. Returns 0, -ENOENT when the name does not exist,
+ * -EINVAL on a malformed value, -ENAMETOOLONG when a field does not fit, or
+ * the NSS error itself (-EIO, -ENOMEM, -EOVERFLOW) when the lookup failed.
+ * "Does not exist" and "could not ask" are different answers: only the first
+ * lets a numeric `User=` degrade to a bare id. `err` (if non-NULL) says which.
  */
 int hs_cred_resolve(const char *user, const char *group, struct hs_cred *out,
                     char *err, size_t cap);

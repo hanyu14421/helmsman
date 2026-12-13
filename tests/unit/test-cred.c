@@ -95,6 +95,171 @@ static void resolve_a_bare_numeric_user(void)
     HS_EQ_STR(cred.home, "/");
 }
 
+/*
+ * Fault injection. A real NSS backend returning EIO, or one that never fits in
+ * 64 KiB, cannot be arranged on four distributions -- but the branch that turns
+ * a failed lookup into "no such user" (and then, for a numeric User=, into a
+ * bare id with the wrong gid and no groups) is exactly the branch that must
+ * never run. So the calls themselves are replaceable.
+ */
+/* Writable, because struct passwd's fields are char * and -Wcast-qual is on. */
+static char injected_name[] = "injected";
+static char injected_home[] = "/home/injected";
+
+static int fail_with = 0;      /* errno the fake backend returns */
+static int fail_calls = 0;     /* how many calls fail, -1 for all */
+static int fail_seen = 0;
+static int erange_then_hit = 0; /* ERANGE this many times, then a real hit */
+
+static int fake_pw_uid(uid_t id, struct passwd *pw, char *buf, size_t len,
+                       struct passwd **hit)
+{
+    (void)buf;
+    (void)len;
+    fail_seen++;
+    if (erange_then_hit > 0) {
+        erange_then_hit--;
+        return ERANGE;
+    }
+    if (fail_calls != 0) {
+        if (fail_calls > 0)
+            fail_calls--;
+        *hit = NULL;
+        return fail_with;
+    }
+    if (id == 4242) {
+        *hit = pw;
+        pw->pw_uid = id;
+        pw->pw_gid = 4343;
+        pw->pw_name = injected_name;
+        pw->pw_dir = injected_home;
+        return 0;
+    }
+    *hit = NULL;
+    return 0;
+}
+
+static int fake_pw_name(const char *name, struct passwd *pw, char *buf,
+                        size_t len, struct passwd **hit)
+{
+    (void)name;
+    (void)buf;
+    (void)len;
+    if (fail_calls != 0) {
+        if (fail_calls > 0)
+            fail_calls--;
+        *hit = NULL;
+        return fail_with;
+    }
+    *hit = pw;
+    pw->pw_uid = 4343;
+    pw->pw_gid = 4343;
+    pw->pw_name = injected_name;
+    pw->pw_dir = injected_home;
+    return 0;
+}
+
+static int fake_gr_name(const char *name, struct group *gr, char *buf,
+                        size_t len, struct group **hit)
+{
+    (void)name;
+    (void)buf;
+    (void)len;
+    if (fail_calls != 0) {
+        if (fail_calls > 0)
+            fail_calls--;
+        *hit = NULL;
+        return fail_with;
+    }
+    *hit = gr;
+    gr->gr_gid = 5555;
+    return 0;
+}
+
+static void inject(int err, int calls)
+{
+    hs_nss_ops.pw_uid = fake_pw_uid;
+    hs_nss_ops.pw_name = fake_pw_name;
+    hs_nss_ops.gr_name = fake_gr_name;
+    fail_with = err;
+    fail_calls = calls;
+    fail_seen = 0;
+}
+
+static void uninject(void)
+{
+    hs_nss_ops.pw_uid = getpwuid_r;
+    hs_nss_ops.pw_name = getpwnam_r;
+    hs_nss_ops.gr_name = getgrnam_r;
+    fail_calls = 0;
+    erange_then_hit = 0;
+}
+
+/* The failure the whole seam exists for: a numeric User= whose lookup failed is
+ * not a numeric User= that does not exist. Running as a bare id here would be
+ * the manager deciding an identity from an outage. */
+static void nss_failure_is_not_absence(void)
+{
+    struct hs_cred cred;
+    char err[128];
+
+    inject(EIO, -1);
+    HS_EQ_I64(hs_cred_resolve("1234", NULL, &cred, err, sizeof(err)), -EIO);
+    HS_CHECK(strstr(err, "lookup failed") != NULL);
+    /* Not the bare-id identity: no gid assumption, no HOME=/. */
+    HS_CHECK(!cred.drop_user);
+
+    inject(ENOMEM, -1);
+    HS_EQ_I64(hs_cred_resolve("1234", NULL, &cred, err, sizeof(err)),
+              -ENOMEM);
+    HS_CHECK(!cred.drop_user);
+
+    /* A name is never allowed to degrade either. */
+    inject(EIO, -1);
+    HS_EQ_I64(hs_cred_resolve("nobody", NULL, &cred, err, sizeof(err)), -EIO);
+    HS_CHECK(!cred.drop_user);
+
+    inject(EIO, -1);
+    HS_EQ_I64(hs_cred_resolve(NULL, "wheel", &cred, err, sizeof(err)), -EIO);
+    HS_CHECK(!cred.drop_group);
+    uninject();
+}
+
+/* ERANGE is the one answer a bigger buffer fixes; the loop must retry, and the
+ * entry it finally reads must be the real one. */
+static void erange_grows_and_retries(void)
+{
+    struct hs_cred cred;
+    char err[128];
+
+    inject(0, 0);
+    erange_then_hit = 1;
+    HS_EQ_I64(hs_cred_resolve("4242", NULL, &cred, err, sizeof(err)), 0);
+    HS_CHECK(cred.drop_user);
+    HS_EQ_U64(cred.gid, 4343);
+    HS_EQ_STR(cred.name, "injected");
+    HS_EQ_STR(cred.home, "/home/injected");
+    /* Two calls: the ERANGE and the retry that fit. */
+    HS_EQ_I64(fail_seen, 2);
+    uninject();
+}
+
+/* A backend that never fits is a failure, not an empty database: 64 KiB of
+ * ERANGE used to read as -ENOENT and become a bare id. */
+static void erange_forever_is_a_failure(void)
+{
+    struct hs_cred cred;
+    char err[128];
+
+    inject(0, 0);
+    erange_then_hit = 1000000;
+    HS_EQ_I64(hs_cred_resolve("4242", NULL, &cred, err, sizeof(err)),
+              -EOVERFLOW);
+    HS_CHECK(strstr(err, "64 KiB") != NULL);
+    HS_CHECK(!cred.drop_user);
+    uninject();
+}
+
 static void reject_malformed(void)
 {
     struct hs_cred cred;
@@ -196,6 +361,9 @@ int main(int argc, char **argv)
         { "resolve-group-alone", resolve_a_group_alone },
         { "group-named-explicitly", group_named_explicitly },
         { "resolve-root", resolve_root },
+        { "nss-failure-is-not-absence", nss_failure_is_not_absence },
+        { "erange-grows-and-retries", erange_grows_and_retries },
+        { "erange-forever-is-a-failure", erange_forever_is_a_failure },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

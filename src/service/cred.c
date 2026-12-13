@@ -96,36 +96,63 @@ static void *nss_grow(void *buf, size_t *cap)
     return grown;
 }
 
-/* 0 found, -ENOENT no entry, -ENOMEM, -ENAMETOOLONG. */
+struct hs_nss_ops hs_nss_ops = {
+    .pw_uid = getpwuid_r,
+    .pw_name = getpwnam_r,
+    .gr_name = getgrnam_r,
+};
+
+/* The one place the three answers are separated: "found", "not in the
+ * database", and "the database could not be asked". Only the middle one may
+ * become a bare numeric identity later on -- an NSS outage that turned into
+ * "no such user" would hand the service gid=<uid>, no supplementary groups and
+ * HOME=/, all of which are wrong and none of which is visible afterwards. */
+static void put_nss_err(char *err, size_t cap, const char *what, int code)
+{
+    if (err && cap > 0)
+        (void)snprintf(err, cap, "%s: %s", what, strerror(code));
+}
+
+/* 0 found, -ENOENT no entry, -ENOMEM / -EIO / ... from the backend,
+ * -EOVERFLOW when the buffer cap was reached, -ENAMETOOLONG on truncation. */
 static int user_by_uid(uid_t id, struct hs_cred *out, char *err, size_t cap)
 {
     struct passwd pw;
     struct passwd *hit = NULL;
     char *buf = NULL;
     size_t len = 0;
-    int rc = -ENOMEM;
+    int rc = 0;
 
     for (;;) {
         void *grown = nss_grow(buf, &len);
 
-        if (!grown)
-            break;
+        if (!grown) {
+            free(buf);
+            put_err(err, cap, "user lookup needs more than 64 KiB", "");
+            return -EOVERFLOW;
+        }
         buf = grown;
         hit = NULL;
-        if (getpwuid_r(id, &pw, buf, len, &hit) != ERANGE)
+        rc = hs_nss_ops.pw_uid(id, &pw, buf, len, &hit);
+        if (rc != ERANGE)
             break;
     }
-    if (hit) {
-        out->gid = pw.pw_gid;
-        rc = copy_out(out->name, sizeof(out->name), pw.pw_name, err, cap,
-                      "user name too long", pw.pw_name);
-        if (rc == 0)
-            rc = copy_out(out->home, sizeof(out->home),
-                          pw.pw_dir ? pw.pw_dir : "/", err, cap,
-                          "home directory too long", pw.pw_name);
-    } else {
-        rc = -ENOENT;
+    if (rc != 0) {
+        free(buf);
+        put_nss_err(err, cap, "user lookup failed", rc);
+        return -rc;
     }
+    if (!hit) {
+        free(buf);
+        return -ENOENT;
+    }
+    out->gid = pw.pw_gid;
+    rc = copy_out(out->name, sizeof(out->name), pw.pw_name, err, cap,
+                  "user name too long", pw.pw_name);
+    if (rc == 0)
+        rc = copy_out(out->home, sizeof(out->home),
+                      pw.pw_dir ? pw.pw_dir : "/", err, cap,
+                      "home directory too long", pw.pw_name);
     free(buf);
     return rc;
 }
@@ -137,30 +164,39 @@ static int user_by_name(const char *user, struct hs_cred *out, char *err,
     struct passwd *hit = NULL;
     char *buf = NULL;
     size_t len = 0;
-    int rc = -ENOMEM;
+    int rc = 0;
 
     for (;;) {
         void *grown = nss_grow(buf, &len);
 
-        if (!grown)
-            break;
+        if (!grown) {
+            free(buf);
+            put_err(err, cap, "user lookup needs more than 64 KiB", user);
+            return -EOVERFLOW;
+        }
         buf = grown;
         hit = NULL;
-        if (getpwnam_r(user, &pw, buf, len, &hit) != ERANGE)
+        rc = hs_nss_ops.pw_name(user, &pw, buf, len, &hit);
+        if (rc != ERANGE)
             break;
     }
-    if (hit) {
-        out->uid = pw.pw_uid;
-        out->gid = pw.pw_gid;
-        rc = copy_out(out->name, sizeof(out->name), pw.pw_name, err, cap,
-                      "user name too long", user);
-        if (rc == 0)
-            rc = copy_out(out->home, sizeof(out->home),
-                          pw.pw_dir ? pw.pw_dir : "/", err, cap,
-                          "home directory too long", user);
-    } else {
-        rc = -ENOENT;
+    if (rc != 0) {
+        free(buf);
+        put_nss_err(err, cap, "user lookup failed", rc);
+        return -rc;
     }
+    if (!hit) {
+        free(buf);
+        return -ENOENT;
+    }
+    out->uid = pw.pw_uid;
+    out->gid = pw.pw_gid;
+    rc = copy_out(out->name, sizeof(out->name), pw.pw_name, err, cap,
+                  "user name too long", user);
+    if (rc == 0)
+        rc = copy_out(out->home, sizeof(out->home),
+                      pw.pw_dir ? pw.pw_dir : "/", err, cap,
+                      "home directory too long", user);
     free(buf);
     return rc;
 }
@@ -216,6 +252,7 @@ static int find_group(const char *group, struct hs_cred *out, char *err,
     char *buf = NULL;
     size_t len = 0;
     unsigned long id;
+    int rc = 0;
 
     if (!plausible(group)) {
         put_err(err, cap, "not a group name or id", group);
@@ -235,12 +272,21 @@ static int find_group(const char *group, struct hs_cred *out, char *err,
     for (;;) {
         void *grown = nss_grow(buf, &len);
 
-        if (!grown)
-            break;
+        if (!grown) {
+            free(buf);
+            put_err(err, cap, "group lookup needs more than 64 KiB", group);
+            return -EOVERFLOW;
+        }
         buf = grown;
         hit = NULL;
-        if (getgrnam_r(group, &gr, buf, len, &hit) != ERANGE)
+        rc = hs_nss_ops.gr_name(group, &gr, buf, len, &hit);
+        if (rc != ERANGE)
             break;
+    }
+    if (rc != 0) {
+        free(buf);
+        put_nss_err(err, cap, "group lookup failed", rc);
+        return -rc;
     }
     if (!hit) {
         free(buf);
