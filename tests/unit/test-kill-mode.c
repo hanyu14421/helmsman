@@ -38,7 +38,10 @@ static pid_t spawn_in_group(bool ignore_term)
             (void)signal(SIGTERM, SIG_IGN);
         /* Say "ready" only once the disposition is in place: a test that
          * signals before this line would prove nothing about the handler. */
-        (void)write(sync[1], &byte, 1);
+        /* glibc marks write() warn_unused_result (Ubuntu's -Werror sees it),
+         * so the byte is checked rather than discarded. */
+        if (write(sync[1], &byte, 1) != 1)
+            _exit(1);
         (void)close(sync[1]);
         for (;;)
             (void)pause();
@@ -46,7 +49,14 @@ static pid_t spawn_in_group(bool ignore_term)
     (void)close(sync[1]);
     if (pid > 0) {
         (void)setpgid(pid, pid);
-        (void)read(sync[0], &byte, 1);
+        /* Same rule as the write above: the parent must not proceed before
+         * the child's signal disposition is in place. */
+        if (read(sync[0], &byte, 1) != 1) {
+            (void)close(sync[0]);
+            (void)kill(pid, SIGKILL);
+            (void)waitpid(pid, NULL, 0);
+            return -1;
+        }
     }
     (void)close(sync[0]);
     return pid;
