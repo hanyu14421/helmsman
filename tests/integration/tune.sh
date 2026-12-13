@@ -1,7 +1,8 @@
 #!/bin/sh
 # Nice= and OOMScoreAdjust=: set in the child, before exec, and visible to the
 # program as the kernel's own numbers. Also: what an out-of-range value does
-# (clamp, with a warning) and what a refused privilege does (fail the start).
+# (clamp, with a warning) and what happens when the value needs a privilege
+# the child still has but is about to lose.
 set -eu
 
 bin=$1
@@ -107,9 +108,11 @@ wait_log "$wrk/clamped.log"
     fail "the clamp was not reported by the checker"
 
 if [ "$(id -u)" = 0 ]; then
-    # Negative values need the privilege the manager has and the service does
-    # not: drop the service's identity and the write must be refused, and the
-    # refusal must fail the start rather than leave a process at nice 0.
+    # A negative Nice= for a service that runs as somebody else still works,
+    # because the child is still privileged when it sets its scheduling
+    # position and only then becomes the user. Reverse that order and this
+    # start fails with EPERM -- which is what this case pins down. It can only
+    # be tested as root: without the privilege there is nothing to set.
     cat >"$units/denied.service" <<UNIT
 [Service]
 Type=simple
@@ -119,12 +122,14 @@ TimeoutStopSec=5s
 StandardOutput=append:$wrk/denied.log
 ExecStart=$show
 UNIT
-    "$ctl" --socket="$ctl_sock" reload >/dev/null 2>&1 || true
-    if "$ctl" --socket="$ctl_sock" start denied.service >/dev/null 2>&1; then
-        fail "a start that could not set Nice=-5 reported success"
-    fi
-    grep -q "exec failed" "$wrk/mgr.log" ||
-        fail "the refused nice did not fail the child before exec"
+    "$ctl" --socket="$ctl_sock" reload >/dev/null 2>&1 ||
+        fail "reloading the unit directory failed"
+    "$ctl" --socket="$ctl_sock" start denied.service >/dev/null 2>&1 ||
+        fail "a start that lowers Nice= and then drops to nobody did not succeed"
+    wait_log "$wrk/denied.log"
+    [ "$(sed -n 1p "$wrk/denied.log" | cut -d' ' -f1)" = "-5" ] ||
+        fail "the negative nice did not survive the user switch: $(cat "$wrk/denied.log")"
+    "$ctl" --socket="$ctl_sock" stop denied.service >/dev/null 2>&1 || true
 fi
 
 for unit in nice plain clamped; do
