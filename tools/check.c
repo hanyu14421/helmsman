@@ -85,8 +85,8 @@ static int check_one(const char *path)
     rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(path),
                            &diags);
     free(text);
-    if (rc == 0)
-        hs_unit_check_kind(&cfg, &diags);
+    /* hs_unit_load_kind() already ran the kind rules; running them again
+     * printed every warning twice. */
 
     if (rc == -ENOMEM) {
         fprintf(stderr, "%s: out of memory\n", path);

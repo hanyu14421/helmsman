@@ -150,6 +150,13 @@ const struct hs_field hs_service_fields[] = {
       "The mode of a Unix socket file, octal (0660). Default 0600: a listener "
       "the manager creates is a privileged object. `true` and `false` are "
       "still accepted and mean 0666 and 0600."),
+    F("Service", "User", HS_FIELD_STRING, exec_user, NULL,
+      "Who the program runs as: a name or a numeric uid. The manager drops to "
+      "that user and its primary group before exec. Default: the manager's "
+      "own identity."),
+    F("Service", "Group", HS_FIELD_STRING, exec_group, NULL,
+      "The group the program runs as: a name or a numeric gid. Default: the "
+      "primary group of User=, or the manager's when neither is set."),
     F("Socket", "SocketUser", HS_FIELD_STRING, socket_user, NULL,
       "Owner of a Unix socket file, by name or uid. Default: the manager's."),
     F("Socket", "SocketGroup", HS_FIELD_STRING, socket_group, NULL,

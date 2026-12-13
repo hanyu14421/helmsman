@@ -65,6 +65,7 @@ unit_tests = {
   'deps': {'src': files('test-deps.c')},
   'restart': {'src': files('test-restart.c')},
   'exit-status': {'src': files('test-exit-status.c')},
+  'cred': {'src': files('test-cred.c')},
 }
 
 foreach name, spec : unit_tests

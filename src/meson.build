@@ -26,6 +26,7 @@ core_sources = files(
   'service/mgenv.c',
   'service/output.c',
   'service/proc.c',
+  'service/cred.c',
   'service/state.c',
   'service/stop-all.c',
   'service/stop-post.c',

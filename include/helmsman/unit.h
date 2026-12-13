@@ -140,6 +140,11 @@ struct hs_service_config {
     struct hs_cmdline cmd_reload;
     struct hs_cmdline cmd_stop;
     char *working_directory;
+    /* Who the forked program becomes before exec. NULL is the manager's own
+     * identity, which for PID 1 means root; naming them is the whole point of
+     * the keys, so "set to root" and "not set" stay distinguishable. */
+    char *exec_user;
+    char *exec_group;
     char *log_file;
     /* RuntimeDirectory= / StateDirectory=: directories the manager makes
      * before ExecStartPre= and, for the runtime ones, removes when the unit

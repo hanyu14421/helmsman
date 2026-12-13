@@ -21,6 +21,8 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->exec_reload = NULL;
     memset(&cfg->cmd_reload, 0, sizeof(cfg->cmd_reload));
     cfg->working_directory = NULL;
+    cfg->exec_user = NULL;
+    cfg->exec_group = NULL;
     cfg->log_file = NULL;
     cfg->type = HS_SVC_TYPE_SIMPLE;
     cfg->kind = HS_UNIT_SERVICE;
@@ -72,6 +74,8 @@ void hs_service_config_free(struct hs_service_config *cfg)
     cfg->cmd_stop.buf = NULL;
     cfg->cmd_stop.argc = 0;
     free(cfg->working_directory);
+    free(cfg->exec_user);
+    free(cfg->exec_group);
     free(cfg->log_file);
     free(cfg->unit);
     free(cfg->socket_user);

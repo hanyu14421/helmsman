@@ -185,6 +185,15 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "[Socket] keys belong in a .socket unit, not a .service",
                     NULL);
     }
+    /* User= is an identity for a process to run as. A trigger has no process
+     * of its own, so the key there is a promise to nobody. */
+    if ((cfg->exec_user || cfg->exec_group) &&
+        (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER))
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "User= and Group= have no effect here: this unit runs no "
+                    "process; put them in its .service",
+                    NULL);
+
     /* A stop signal the process cannot answer is a stop that waits out
      * TimeoutStopSec= every time. Both are legal -- an author may mean it --
      * but neither is what a hurried reader thinks it is. */

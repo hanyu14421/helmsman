@@ -1,4 +1,5 @@
 #include "helmsman/compat.h"
+#include "helmsman/cred.h"
 #include "helmsman/log.h"
 #include "helmsman/proc.h"
 #include "helmsman/unit.h"
@@ -159,11 +160,28 @@ static void child_env_extra(const char *extra, int err_fd)
     }
 }
 
-static void child_env(const struct hs_service_config *cfg,
+/* HOME=, USER= and LOGNAME= as the user the program will be: a service that
+ * reads $HOME to find its configuration must find the user's, not the
+ * manager's. Called after the manager's environment (which exports root's
+ * HOME to every child) and before Environment=, whose values win: what the
+ * unit writes is the last word. */
+static void child_cred_env(const struct hs_cred *cred, int err_fd)
+{
+    if (!cred || !cred->drop_user)
+        return;
+    if (setenv("HOME", cred->home, 1) != 0 ||
+        setenv("USER", cred->name, 1) != 0 ||
+        setenv("LOGNAME", cred->name, 1) != 0)
+        child_fail(err_fd, errno);
+}
+
+static void child_env(const struct hs_cred *cred,
+                      const struct hs_service_config *cfg,
                       const struct hs_strvec *manager_env, const char *extra,
                       int err_fd)
 {
     child_env_layer(manager_env, err_fd);
+    child_cred_env(cred, err_fd);
     child_env_layer(&cfg->environment, err_fd);
     child_env_extra(extra, err_fd);
 }
@@ -217,8 +235,18 @@ static int spawn_cmd(const struct hs_service_config *cfg,
     ssize_t got;
     int child_errno = 0;
 
+    struct hs_cred cred;
+    char cerr[200];
+
     if (!cfg || !line || !pid_out)
         return -EINVAL;
+    /* Resolved before the fork, where a bad name is a log line naming the
+     * unit instead of an errno from a child that has already lost its voice. */
+    if (hs_cred_resolve(cfg->exec_user, cfg->exec_group, &cred, cerr,
+                        sizeof(cerr)) != 0) {
+        hs_log(HS_LOG_ERR, "service %s: %s", name ? name : "?", cerr);
+        return -EINVAL;
+    }
 
     /* The loader splits the command line while it still has line numbers to
      * report against. A config built in code (tests, and any future caller)
@@ -311,7 +339,12 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         if (cfg->working_directory && cfg->working_directory[0] != '\0' &&
             chdir(cfg->working_directory) != 0)
             child_fail(err[1], errno);
-        child_env(cfg, manager_env, extra_env, err[1]);
+        /* After chdir(): the working directory is the manager's to enter,
+         * and a service that could not reach it would fail a start for a
+         * permission reason the unit file never mentioned. */
+        if (hs_cred_apply(&cred) != 0)
+            child_fail(err[1], errno);
+        child_env(&cred, cfg, manager_env, extra_env, err[1]);
         child_listen_fds(listen, nlisten, err[1]);
 
         execv(cmd->argv[0], cmd->argv);
