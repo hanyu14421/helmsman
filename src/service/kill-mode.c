@@ -5,22 +5,29 @@
 #include <errno.h>
 #include <signal.h>
 
-static int one(pid_t target, int sig)
+/* The errno is turned into a return value here, before anything else can
+ * overwrite it: the caller's decision ("is this ESRCH?") depends on it. */
+static int raw(pid_t target, int sig)
 {
-    if (kill(target, sig) != 0) {
-        if (errno == ESRCH)
-            return 0; /* nothing left to signal: not an error, a fact */
+    if (kill(target, sig) != 0)
         return -errno;
-    }
     return 0;
 }
 
-/* The process group, falling back to the process itself: setpgid() in the
- * child can lose a race with exec, and a stop must not silently reach nobody
- * because of it. */
+static int one(pid_t target, int sig)
+{
+    int rc = raw(target, sig);
+
+    return rc == -ESRCH ? 0 : rc; /* nothing left to signal: a fact */
+}
+
+/* The process group, falling back to the process itself: the group exists only
+ * if setpgid() succeeded, and a stop must not reach nobody because it did not.
+ * The fallback has to test the group with raw() -- going through one() would
+ * fold ESRCH into success and the branch would never be taken. */
 static int group(pid_t pid, int sig)
 {
-    int rc = one(-pid, sig);
+    int rc = raw(-pid, sig);
 
     if (rc == -ESRCH)
         return one(pid, sig);

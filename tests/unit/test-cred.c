@@ -59,10 +59,40 @@ static void resolve_a_numeric_user(void)
     HS_EQ_I64(hs_cred_resolve(id, NULL, &cred, err, sizeof(err)), 0);
     HS_CHECK(cred.drop_user);
     HS_EQ_U64(cred.uid, getuid());
-    /* A uid the passwd database knows gets its name; a bare number keeps the
-     * number as the name, which is all a log line can honestly say. */
+    /* A uid the passwd database knows gets its name, home and primary group. */
     HS_REQUIRE(pw != NULL && pw->pw_name != NULL);
     HS_EQ_STR(cred.name, pw->pw_name);
+    HS_EQ_STR(cred.home, pw->pw_dir ? pw->pw_dir : "/");
+}
+
+/* A number with no passwd entry is a bare number. The name must stay empty:
+ * initgroups() takes a *name*, and an account somewhere in NSS that happens to
+ * be called the same digits is a different account with its own groups. */
+static void resolve_a_bare_numeric_user(void)
+{
+    struct hs_cred cred;
+    char id[32];
+    char err[128];
+    unsigned candidate;
+    bool found = false;
+
+    for (candidate = 1000000; candidate < 1000200; candidate++) {
+        if (getpwuid((uid_t)candidate) == NULL) {
+            found = true;
+            break;
+        }
+    }
+    HS_REQUIRE(found);
+    (void)snprintf(id, sizeof(id), "%u", candidate);
+    HS_EQ_I64(hs_cred_resolve(id, NULL, &cred, err, sizeof(err)), 0);
+    HS_CHECK(cred.drop_user);
+    HS_EQ_U64(cred.uid, candidate);
+    /* The id is the group, the way useradd would have made it. */
+    HS_EQ_U64(cred.gid, candidate);
+    HS_EQ_STR(cred.name, "");
+    /* No entry means no home to read, and "/" is the only answer that is not
+     * an invented path. */
+    HS_EQ_STR(cred.home, "/");
 }
 
 static void reject_malformed(void)
@@ -160,6 +190,7 @@ int main(int argc, char **argv)
         { "resolve-nothing", resolve_nothing },
         { "resolve-running-user", resolve_the_running_user },
         { "resolve-numeric-user", resolve_a_numeric_user },
+        { "resolve-bare-numeric-user", resolve_a_bare_numeric_user },
         { "reject-malformed", reject_malformed },
         { "reject-unknown", reject_unknown },
         { "resolve-group-alone", resolve_a_group_alone },

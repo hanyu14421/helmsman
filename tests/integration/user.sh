@@ -67,6 +67,18 @@ StandardOutput=append:$wrk/override.log
 ExecStart=/bin/sh -c 'echo "HOME=\$HOME"; sleep 300'
 UNIT
 
+# A number with no passwd entry: the id is the identity, the environment says
+# so in digits, and the supplementary group list is cleared rather than looked
+# up -- an account somewhere in NSS named the same digits is not this service.
+cat >"$units/bare.service" <<UNIT
+[Service]
+Type=simple
+User=1000001
+TimeoutStopSec=5s
+StandardOutput=append:$wrk/bare.log
+ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; id -G; sleep 300'
+UNIT
+
 cat >"$units/ghost.service" <<UNIT
 [Service]
 Type=simple
@@ -113,6 +125,8 @@ grep -q "no such user" "$wrk/mgr.log" ||
     fail "starting private.service failed"
 "$ctl" --socket="$ctl_sock" start override.service >/dev/null 2>&1 ||
     fail "starting override.service failed"
+"$ctl" --socket="$ctl_sock" start bare.service >/dev/null 2>&1 ||
+    fail "starting bare.service failed"
 
 wait_state "who.service=started"
 i=0
@@ -149,6 +163,25 @@ done
 grep -qx "HOME=/declared" "$wrk/override.log" ||
     fail "Environment= did not win over the injected HOME: $(cat "$wrk/override.log")"
 
+wait_state "bare.service=started"
+i=0
+while [ ! -s "$wrk/bare.log" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "bare.service wrote nothing"
+    sleep 0.05
+done
+grep -qx "1000001" "$wrk/bare.log" ||
+    fail "the numeric user did not become that id: $(cat "$wrk/bare.log")"
+grep -qx "USER=1000001" "$wrk/bare.log" ||
+    fail "USER= was not the number when there is no name: $(cat "$wrk/bare.log")"
+grep -qx "HOME=/" "$wrk/bare.log" ||
+    fail "a bare id did not get HOME=/ : $(cat "$wrk/bare.log")"
+# id -G prints groups; with no entry the list must be exactly the primary one,
+# never a same-named account's.
+[ "$(grep -v '^[A-Za-z0-9_]*=' "$wrk/bare.log" | tail -n 1)" = "1000001" ] ||
+    fail "a bare id picked up supplementary groups: $(cat "$wrk/bare.log")"
+
+"$ctl" --socket="$ctl_sock" stop bare.service >/dev/null 2>&1 || true
 "$ctl" --socket="$ctl_sock" stop who.service >/dev/null 2>&1 || true
 "$ctl" --socket="$ctl_sock" stop private.service >/dev/null 2>&1 || true
 "$ctl" --socket="$ctl_sock" stop override.service >/dev/null 2>&1 || true

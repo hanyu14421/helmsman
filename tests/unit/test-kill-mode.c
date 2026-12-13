@@ -20,9 +20,11 @@
 #include <time.h>
 #include <unistd.h>
 
-/* A child in its own process group, waiting for a signal that would end it
- * unless the mode says otherwise. */
-static pid_t spawn_in_group(bool ignore_term)
+/* A child waiting for a signal that would end it unless the mode says
+ * otherwise. With own_group it leads a group of its own, the way a service
+ * with a group-reaching KillMode does; without, it stays in the test runner's
+ * group, which is the shape a failed setpgid() leaves behind. */
+static pid_t spawn_child(bool own_group, bool ignore_term)
 {
     int sync[2];
     pid_t pid;
@@ -33,7 +35,8 @@ static pid_t spawn_in_group(bool ignore_term)
     pid = fork();
     if (pid == 0) {
         (void)close(sync[0]);
-        (void)setpgid(0, 0);
+        if (own_group)
+            (void)setpgid(0, 0);
         if (ignore_term)
             (void)signal(SIGTERM, SIG_IGN);
         /* Say "ready" only once the disposition is in place: a test that
@@ -48,7 +51,8 @@ static pid_t spawn_in_group(bool ignore_term)
     }
     (void)close(sync[1]);
     if (pid > 0) {
-        (void)setpgid(pid, pid);
+        if (own_group)
+            (void)setpgid(pid, pid);
         /* Same rule as the write above: the parent must not proceed before
          * the child's signal disposition is in place. */
         if (read(sync[0], &byte, 1) != 1) {
@@ -151,7 +155,7 @@ static void rejects_an_unknown_mode(void)
 static void process_reaches_one(void)
 {
     struct hs_service svc;
-    pid_t pid = spawn_in_group(false);
+    pid_t pid = spawn_child(true, false);
 
     HS_REQUIRE(pid > 0);
     svc = service_with(HS_KILL_PROCESS, pid);
@@ -162,7 +166,7 @@ static void process_reaches_one(void)
 static void group_mode_reaches_the_group(void)
 {
     struct hs_service svc;
-    pid_t pid = spawn_in_group(false);
+    pid_t pid = spawn_child(true, false);
 
     HS_REQUIRE(pid > 0);
     svc = service_with(HS_KILL_CONTROL_GROUP, pid);
@@ -176,7 +180,7 @@ static void group_mode_reaches_the_group(void)
 static void mixed_is_gentle_first(void)
 {
     struct hs_service svc;
-    pid_t pid = spawn_in_group(true);
+    pid_t pid = spawn_child(true, true);
     int status = 0;
 
     HS_REQUIRE(pid > 0);
@@ -194,7 +198,7 @@ static void mixed_is_gentle_first(void)
 static void none_waits_for_the_deadline(void)
 {
     struct hs_service svc;
-    pid_t pid = spawn_in_group(true);
+    pid_t pid = spawn_child(true, true);
     int status = 0;
 
     HS_REQUIRE(pid > 0);
@@ -221,6 +225,21 @@ static void none_without_exec_stop_warns(void)
     hs_service_config_free(&cfg);
 }
 
+/* A service whose setpgid() failed is still in the manager's group, so there is
+ * no group -pid to signal and the fallback is the only thing between "stop"
+ * and a process nobody can reach. Taking the branch through one() would report
+ * success and leave the child alive. */
+static void group_mode_falls_back_to_the_process(void)
+{
+    struct hs_service svc;
+    pid_t pid = spawn_child(false, false);
+
+    HS_REQUIRE(pid > 0);
+    svc = service_with(HS_KILL_CONTROL_GROUP, pid);
+    HS_EQ_I64(hs_service_send_stop_signal(&svc, SIGTERM, false), 0);
+    HS_CHECK(gone(pid, NULL));
+}
+
 static void nothing_to_signal(void)
 {
     struct hs_service svc = service_with(HS_KILL_CONTROL_GROUP, -1);
@@ -241,6 +260,7 @@ int main(int argc, char **argv)
         { "mixed-is-gentle-first", mixed_is_gentle_first },
         { "none-waits-for-the-deadline", none_waits_for_the_deadline },
         { "none-without-exec-stop-warns", none_without_exec_stop_warns },
+        { "group-mode-falls-back", group_mode_falls_back_to_the_process },
         { "nothing-to-signal", nothing_to_signal },
     };
 

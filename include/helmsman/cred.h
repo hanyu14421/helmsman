@@ -20,9 +20,11 @@ struct hs_cred {
     bool drop_user;
     bool drop_group;
     /* For USER=, LOGNAME= and HOME=, and for initgroups(). Empty when the
-     * numeric uid has no passwd entry. */
-    char name[64];
-    char home[128];
+     * numeric uid has no passwd entry -- empty is the signal to clear the
+     * supplementary groups instead of looking up a name, because the digits of
+     * an id are not a user name even when some other account is called that. */
+    char name[256]; /* LOGIN_NAME_MAX on glibc and musl alike */
+    char home[1024];
 };
 
 /*

@@ -59,52 +59,151 @@ static void put_err(char *err, size_t cap, const char *what, const char *name)
         (void)snprintf(err, cap, "%s: %s", what, name);
 }
 
-static int find_user(const char *user, struct hs_cred *out, char *err,
-                     size_t cap)
+/* Copy, and refuse to pretend. A truncated user name handed to initgroups()
+ * is a *different* user's group list; a truncated HOME is a service running
+ * with a directory that does not exist. Both are reported instead. */
+static int copy_out(char *dst, size_t cap, const char *src, char *err,
+                    size_t errcap, const char *what, const char *value)
+{
+    if (!src || strlen(src) >= cap) {
+        put_err(err, errcap, what, value ? value : "");
+        return -ENAMETOOLONG;
+    }
+    memcpy(dst, src, strlen(src) + 1);
+    return 0;
+}
+
+/*
+ * NSS lookups take a caller buffer and report ERANGE when it was too small.
+ * A fixed 4096 is enough for /etc/passwd and not for an LDAP or SSSD entry,
+ * and the failure mode of a too-small buffer is a truncation nobody sees. So
+ * the buffer starts small and doubles, up to a bound that is a refusal rather
+ * than an allocation nobody asked for.
+ */
+#define NSS_BUF_MAX (64u * 1024u)
+
+static void *nss_grow(void *buf, size_t *cap)
+{
+    size_t want = *cap ? *cap * 2 : 1024;
+    void *grown;
+
+    if (want > NSS_BUF_MAX)
+        return NULL;
+    grown = realloc(buf, want);
+    if (!grown)
+        return NULL;
+    *cap = want;
+    return grown;
+}
+
+/* 0 found, -ENOENT no entry, -ENOMEM, -ENAMETOOLONG. */
+static int user_by_uid(uid_t id, struct hs_cred *out, char *err, size_t cap)
 {
     struct passwd pw;
     struct passwd *hit = NULL;
-    char buf[4096];
+    char *buf = NULL;
+    size_t len = 0;
+    int rc = -ENOMEM;
+
+    for (;;) {
+        void *grown = nss_grow(buf, &len);
+
+        if (!grown)
+            break;
+        buf = grown;
+        hit = NULL;
+        if (getpwuid_r(id, &pw, buf, len, &hit) != ERANGE)
+            break;
+    }
+    if (hit) {
+        out->gid = pw.pw_gid;
+        rc = copy_out(out->name, sizeof(out->name), pw.pw_name, err, cap,
+                      "user name too long", pw.pw_name);
+        if (rc == 0)
+            rc = copy_out(out->home, sizeof(out->home),
+                          pw.pw_dir ? pw.pw_dir : "/", err, cap,
+                          "home directory too long", pw.pw_name);
+    } else {
+        rc = -ENOENT;
+    }
+    free(buf);
+    return rc;
+}
+
+static int user_by_name(const char *user, struct hs_cred *out, char *err,
+                        size_t cap)
+{
+    struct passwd pw;
+    struct passwd *hit = NULL;
+    char *buf = NULL;
+    size_t len = 0;
+    int rc = -ENOMEM;
+
+    for (;;) {
+        void *grown = nss_grow(buf, &len);
+
+        if (!grown)
+            break;
+        buf = grown;
+        hit = NULL;
+        if (getpwnam_r(user, &pw, buf, len, &hit) != ERANGE)
+            break;
+    }
+    if (hit) {
+        out->uid = pw.pw_uid;
+        out->gid = pw.pw_gid;
+        rc = copy_out(out->name, sizeof(out->name), pw.pw_name, err, cap,
+                      "user name too long", user);
+        if (rc == 0)
+            rc = copy_out(out->home, sizeof(out->home),
+                          pw.pw_dir ? pw.pw_dir : "/", err, cap,
+                          "home directory too long", user);
+    } else {
+        rc = -ENOENT;
+    }
+    free(buf);
+    return rc;
+}
+
+static int find_user(const char *user, struct hs_cred *out, char *err,
+                     size_t cap)
+{
     unsigned long id;
+    int rc;
 
     if (!plausible(user)) {
         put_err(err, cap, "not a user name or id", user);
         return -EINVAL;
     }
-    if (decimal_id(user, &id)) {
-        if (id > UINT_MAX) {
-            put_err(err, cap, "user id out of range", user);
-            return -EINVAL;
-        }
-        /* A uid with an entry still gets its name, home and primary group;
-         * one without is a bare number, and the environment says so. */
-        if (getpwuid_r((uid_t)id, &pw, buf, sizeof(buf), &hit) != 0)
-            hit = NULL;
-        out->uid = (uid_t)id;
-        if (hit) {
-            out->gid = pw.pw_gid;
-            (void)snprintf(out->name, sizeof(out->name), "%s", pw.pw_name);
-            (void)snprintf(out->home, sizeof(out->home), "%s",
-                           pw.pw_dir ? pw.pw_dir : "/");
-        } else {
-            /* No entry: the id is the group too, which is the convention a
-             * useradd account follows anyway. */
-            out->gid = (gid_t)id;
-            (void)snprintf(out->name, sizeof(out->name), "%s", user);
-            (void)snprintf(out->home, sizeof(out->home), "%s", "/");
-        }
-        out->drop_user = true;
-        return 0;
+    if (!decimal_id(user, &id)) {
+        rc = user_by_name(user, out, err, cap);
+        if (rc == -ENOENT)
+            put_err(err, cap, "no such user", user);
+        out->drop_user = rc == 0;
+        return rc;
     }
-    if (getpwnam_r(user, &pw, buf, sizeof(buf), &hit) != 0 || !hit) {
-        put_err(err, cap, "no such user", user);
-        return -ENOENT;
+    if (id > UINT_MAX) {
+        put_err(err, cap, "user id out of range", user);
+        return -EINVAL;
     }
-    out->uid = pw.pw_uid;
-    out->gid = pw.pw_gid;
-    (void)snprintf(out->name, sizeof(out->name), "%s", pw.pw_name);
-    (void)snprintf(out->home, sizeof(out->home), "%s",
-                   pw.pw_dir ? pw.pw_dir : "/");
+    out->uid = (uid_t)id;
+    rc = user_by_uid((uid_t)id, out, err, cap);
+    if (rc == -ENOENT) {
+        /* A number with no passwd entry is a bare number: name stays empty so
+         * initgroups() is never asked to look it up. A system that happens to
+         * have an account *named* "1234" is a different account, and its
+         * supplementary groups are not this service's.
+         *
+         * The group is the id itself, which is the convention useradd follows,
+         * and HOME is "/" because there is no entry to read a home from. */
+        out->gid = (gid_t)id;
+        rc = copy_out(out->home, sizeof(out->home), "/", err, cap,
+                      "home directory too long", user);
+        if (rc != 0)
+            return rc;
+    }
+    if (rc != 0 && rc != -ENOENT)
+        return rc;
     out->drop_user = true;
     return 0;
 }
@@ -114,7 +213,8 @@ static int find_group(const char *group, struct hs_cred *out, char *err,
 {
     struct group gr;
     struct group *hit = NULL;
-    char buf[4096];
+    char *buf = NULL;
+    size_t len = 0;
     unsigned long id;
 
     if (!plausible(group)) {
@@ -132,11 +232,23 @@ static int find_group(const char *group, struct hs_cred *out, char *err,
         out->drop_group = true;
         return 0;
     }
-    if (getgrnam_r(group, &gr, buf, sizeof(buf), &hit) != 0 || !hit) {
+    for (;;) {
+        void *grown = nss_grow(buf, &len);
+
+        if (!grown)
+            break;
+        buf = grown;
+        hit = NULL;
+        if (getgrnam_r(group, &gr, buf, len, &hit) != ERANGE)
+            break;
+    }
+    if (!hit) {
+        free(buf);
         put_err(err, cap, "no such group", group);
         return -ENOENT;
     }
     out->gid = gr.gr_gid;
+    free(buf);
     out->drop_group = true;
     return 0;
 }
@@ -189,6 +301,10 @@ int hs_cred_apply(const struct hs_cred *cred)
      * group, then the user, each only while there is still privilege to give
      * away. After setuid() the later calls would fail with EPERM. */
     if (cred->drop_user) {
+        /* An empty name is a numeric id with no passwd entry. There is nothing
+         * to look up, so the list is cleared rather than guessed: initgroups()
+         * on the *string* of the id would find an account that happens to be
+         * named the same digits, and hand this service that account's groups. */
         if (cred->name[0] ? initgroups(cred->name, cred->gid) != 0
                           : setgroups(0, NULL) != 0)
             return -1;

@@ -170,11 +170,23 @@ static void child_env_extra(const char *extra, int err_fd)
  * unit writes is the last word. */
 static void child_cred_env(const struct hs_cred *cred, int err_fd)
 {
+    char numeric[16];
+    const char *who;
+
     if (!cred || !cred->drop_user)
         return;
-    if (setenv("HOME", cred->home, 1) != 0 ||
-        setenv("USER", cred->name, 1) != 0 ||
-        setenv("LOGNAME", cred->name, 1) != 0)
+    /* An empty name is a numeric id with no passwd entry. The environment
+     * still has to say something, and the digits are the only true answer --
+     * but they are used here and nowhere else, because USER= is a label while
+     * initgroups() is a lookup. */
+    if (cred->name[0]) {
+        who = cred->name;
+    } else {
+        (void)snprintf(numeric, sizeof(numeric), "%lu", (unsigned long)cred->uid);
+        who = numeric;
+    }
+    if (setenv("HOME", cred->home, 1) != 0 || setenv("USER", who, 1) != 0 ||
+        setenv("LOGNAME", who, 1) != 0)
         child_fail(err_fd, errno);
 }
 
