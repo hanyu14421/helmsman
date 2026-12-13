@@ -20,6 +20,14 @@ static const struct hs_field_choice service_types[] = {
     { NULL, 0 },
 };
 
+static const struct hs_field_choice kill_modes[] = {
+    { "process", HS_KILL_PROCESS },
+    { "control-group", HS_KILL_CONTROL_GROUP },
+    { "mixed", HS_KILL_MIXED },
+    { "none", HS_KILL_NONE },
+    { NULL, 0 },
+};
+
 static const struct hs_field_choice restart_policies[] = {
     { "no", HS_RESTART_NO },
     { "on-failure", HS_RESTART_ON_FAILURE },
@@ -106,6 +114,11 @@ const struct hs_field hs_service_fields[] = {
       "Directory the program starts in. Empty means /."),
     F("Service", "Environment", HS_FIELD_STRVEC, environment, NULL,
       "One KEY=value per line; may repeat. Inherited by the program."),
+    F("Service", "KillMode", HS_FIELD_ENUM, kill_mode, kill_modes,
+      "Which processes a stop reaches: process (default, only the one this "
+      "manager started), control-group (the process group it leads), mixed "
+      "(process first, group at the deadline), or none (nothing until the "
+      "deadline). The group is a process group, not a cgroup."),
     F("Service", "Restart", HS_FIELD_ENUM, restart, restart_policies,
       "Restart policy after the process exits."),
     F("Service", "RestartSec", HS_FIELD_DURATION, restart_delay_ms, NULL,

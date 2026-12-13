@@ -187,6 +187,15 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "[Socket] keys belong in a .socket unit, not a .service",
                     NULL);
     }
+    /* KillMode=none without a shutdown command means the only thing that will
+     * ever end the service is the SIGKILL at the deadline: a stop that always
+     * costs the full TimeoutStopSec=. */
+    if (cfg->kill_mode == HS_KILL_NONE && !cfg->exec_stop)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "KillMode=none without ExecStop= leaves the process to run "
+                    "until TimeoutStopSec= expires",
+                    "the stop will wait out the whole budget, then SIGKILL");
+
     /* A limit above the manager's own hard limit can only be set by a
      * privileged start; every other start will fail at setrlimit() with the
      * unit looking fine on paper. */

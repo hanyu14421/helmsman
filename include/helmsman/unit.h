@@ -104,6 +104,17 @@ struct hs_cmdline {
     size_t argc;
 };
 
+/* ---- kill mode -------------------------------------------------------- */
+
+/* `control-group` is the process group the service leads. It is not a cgroup:
+ * see kill-mode.h for why that distinction is not hidden. */
+enum hs_kill_mode {
+    HS_KILL_PROCESS = 0,   /* the main process only */
+    HS_KILL_CONTROL_GROUP, /* the whole process group, from the first signal */
+    HS_KILL_MIXED,         /* main process first, the group at the deadline */
+    HS_KILL_NONE,          /* nothing at the first step, the group at the end */
+};
+
 struct hs_service_config {
     /* [Unit] */
     char *description;
@@ -145,6 +156,10 @@ struct hs_service_config {
      * the keys, so "set to root" and "not set" stay distinguishable. */
     char *exec_user;
     char *exec_group;
+    /* KillMode=: which processes a stop reaches. `process` is dinit's
+     * behavior and this manager's default; `control-group` is systemd's
+     * default and means the process group the service leads. */
+    enum hs_kill_mode kill_mode;
     /* Limit*: both the soft and the hard limit. HS_LIMIT_UNSET means "leave
      * the manager's alone" and HS_LIMIT_INFINITY is the keys' own `infinity`;
      * zero is a real value (no core file at all is the common use of

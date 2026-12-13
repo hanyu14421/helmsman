@@ -20,6 +20,7 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
+#include "helmsman/kill-mode.h"
 #include "helmsman/loop.h"
 #include "helmsman/log.h"
 #include "helmsman/service.h"
@@ -139,7 +140,7 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
         /* Whatever the kill answers, the next exit of this pid is the one we
          * just ordered: "already gone" arrives as a reap too. */
         svc->start_timeout_reap = true;
-        if (kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
+        if (hs_service_send_stop_signal(svc, SIGKILL, true) != 0)
             hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
                          svc->name);
     } else if (svc->pre_pid > 0) {
@@ -215,8 +216,11 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
                svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
         (void)kill(svc->stop_pid, SIGKILL);
         if (svc->pid > 0) {
-            if (kill(svc->pid, svc->cfg.kill_signal) != 0 && errno != ESRCH)
-                hs_log_errno(HS_LOG_WARN, errno, "service %s: %s failed",
+            int rc = hs_service_send_stop_signal(svc, svc->cfg.kill_signal,
+                                                 false);
+
+            if (rc < 0)
+                hs_log_errno(HS_LOG_WARN, -rc, "service %s: %s failed",
                              svc->name,
                              hs_signal_name(svc->cfg.kill_signal));
             /* The command just ate the budget; the process gets what is left
@@ -238,7 +242,7 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
                svc->name, hs_signal_name(svc->cfg.kill_signal),
                (unsigned long long)svc->cfg.stop_timeout_ms);
         if (svc->pid > 0)
-            (void)kill(svc->pid, SIGKILL);
+            (void)hs_service_send_stop_signal(svc, SIGKILL, true);
         (void)hs_state_apply(&svc->rt, HS_EV_STOP_TIMEOUT, NULL);
         hs_service_deadline_kill_wait(svc);
         return;

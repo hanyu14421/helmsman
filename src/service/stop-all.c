@@ -6,6 +6,7 @@
  * more of them, and every row of it is a rule about that decision.
  */
 #include "helmsman/compat.h"
+#include "helmsman/kill-mode.h"
 #include "helmsman/log.h"
 #include "helmsman/supervise.h"
 
@@ -101,7 +102,8 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
          * admits to sending and files the unit as failed on the way down. */
         if (svc->pid > 0 && svc->rt.state == HS_SVC_STOPPING)
             svc->rt.stop_escalated = true;
-        if (svc->pid > 0 && kill(svc->pid, SIGKILL) != 0 && errno != ESRCH)
+        if (svc->pid > 0 &&
+            hs_service_send_stop_signal(svc, SIGKILL, true) != 0)
             hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
                          svc->name);
         /* Nothing was ever spawned (queued behind a dependency, or an

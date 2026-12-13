@@ -10,6 +10,7 @@
  */
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
+#include "helmsman/kill-mode.h"
 #include "helmsman/log.h"
 #include "helmsman/supervise.h"
 
@@ -45,9 +46,13 @@ static void on_stop_command_done(struct hs_service *svc, int status)
         hs_service_after_stop(svc);
         return;
     }
-    if (kill(svc->pid, svc->cfg.kill_signal) != 0 && errno != ESRCH)
-        hs_log_errno(HS_LOG_WARN, errno, "service %s: %s failed", svc->name,
-                     hs_signal_name(svc->cfg.kill_signal));
+    {
+        int rc = hs_service_send_stop_signal(svc, svc->cfg.kill_signal, false);
+
+        if (rc < 0)
+            hs_log_errno(HS_LOG_WARN, -rc, "service %s: %s failed", svc->name,
+                         hs_signal_name(svc->cfg.kill_signal));
+    }
     hs_service_deadline_stop(svc);
 }
 

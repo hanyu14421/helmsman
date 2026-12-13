@@ -256,6 +256,11 @@ test('user',
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60, suite: 'integration')
 
+test('kill-mode',
+  find_program('integration/kill-mode.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60, suite: 'integration')
+
 test('kill-signal',
   find_program('integration/kill-signal.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],

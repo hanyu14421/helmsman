@@ -32,6 +32,9 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->restart_interval_ms = 60000;
     cfg->start_timeout_ms = 90000;
     cfg->kill_signal = SIGTERM;
+    /* dinit's behavior, not systemd's: a stop reaches the process it started
+     * and nothing else, unless the unit asks for the group. */
+    cfg->kill_mode = HS_KILL_PROCESS;
     /* No Limit* named: -1, not 0, because 0 is a legal limit (LimitCORE=0). */
     cfg->limit_nofile = HS_LIMIT_UNSET;
     cfg->limit_nproc = HS_LIMIT_UNSET;

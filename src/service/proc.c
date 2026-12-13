@@ -305,6 +305,11 @@ static int spawn_cmd(const struct hs_service_config *cfg,
          */
         (void)close(err[0]);
         child_signals();
+        /* A stop that reaches the group needs a group of its own: without
+         * this the service would share the manager's, and -pid would signal
+         * the manager itself. Only the modes that use it pay for it. */
+        if (cfg->kill_mode != HS_KILL_PROCESS && setpgid(0, 0) != 0)
+            child_fail(err[1], errno);
         /* The pipe wins over StandardOutput=: child_redirect() is what would
          * otherwise point stdout at /dev/null for HS_LOG_PIPE, so it runs
          * first and the dup2 below replaces the result. */
@@ -357,6 +362,12 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         child_fail(err[1], errno);
         _exit(127); /* not reached */
     }
+
+    /* The child sets its own group a few instructions after the fork; doing
+     * it here too closes the window where a stop could still see the
+     * manager's group. EACCES means the exec won that race, which is fine. */
+    if (cfg->kill_mode != HS_KILL_PROCESS)
+        (void)setpgid(pid, pid);
 
     (void)close(err[1]);
     if (want_pipe)
