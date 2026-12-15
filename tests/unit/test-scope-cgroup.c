@@ -49,6 +49,17 @@ struct fake_table {
     bool stay_populated;
 };
 
+/* The fixture's processes, kept clear of the one pid that is not ours to pick:
+ * this test's own. hs_scope_pids() drops our pid by design, so a literal like
+ * 903 works everywhere except the machine -- or the container -- that hands 903
+ * to the test itself. Then the subtree reads as empty, nothing is signalled,
+ * and the failure looks like the sweep declining to act rather than like a
+ * fixture that named itself. */
+static pid_t fp(pid_t id)
+{
+    return id == getpid() ? (pid_t)(id + 100000) : id;
+}
+
 static void scope_sync(struct fake_table *t);
 
 static int fake_list(pid_t **pids, size_t *n, void *user)
@@ -240,6 +251,16 @@ static void scope_file(const char *dir, const char *name, const char *text)
     (void)fclose(f);
 }
 
+/* The same list, for one pid: written the way the kernel writes it, so the
+ * reader is exercised on the exact shape it will see on a real machine. */
+static void scope_list_file(const char *dir, pid_t pid)
+{
+    char text[32];
+
+    (void)snprintf(text, sizeof(text), "%ld\n", (long)pid);
+    scope_file(dir, "cgroup.procs", text);
+}
+
 static void drop_scope(const char *dir)
 {
     char cmd[500];
@@ -267,9 +288,9 @@ static void test_scope_boundary(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put_in_scope(&t, 101, true, true);
-    put_in_scope(&t, 102, true, true);
-    put(&t, 103, true, true); /* alive, signallable, and not ours */
+    put_in_scope(&t, fp(101), true, true);
+    put_in_scope(&t, fp(102), true, true);
+    put(&t, fp(103), true, true); /* alive, signallable, and not ours */
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
@@ -283,9 +304,9 @@ static void test_scope_boundary(void)
     HS_CHECK(!rep.cg_killed);
     HS_EQ_U64(rep.found, 2); /* the subtree, not the machine */
     HS_EQ_U64(rep.termed, 2);
-    HS_EQ_I64(fake_find(&t, 101)->terms, 1);
-    HS_EQ_I64(fake_find(&t, 103)->terms, 0); /* never asked */
-    HS_EQ_I64(fake_find(&t, 103)->kills, 0);
+    HS_EQ_I64(fake_find(&t, fp(101))->terms, 1);
+    HS_EQ_I64(fake_find(&t, fp(103))->terms, 0); /* never asked */
+    HS_EQ_I64(fake_find(&t, fp(103))->kills, 0);
     HS_EQ_U64(rep.outside, 1);
     HS_EQ_U64(rep.swept, 0);
     HS_EQ_U64(rep.survived, 0);
@@ -317,7 +338,7 @@ static void test_scope_kill(void)
     (void)memset(&t, 0, sizeof(t));
     /* Ignores SIGTERM and SIGKILL, and the subtree keeps reporting it: the one
      * shape a per-process pass cannot finish. */
-    put_in_scope(&t, 201, false, false);
+    put_in_scope(&t, fp(201), false, false);
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
@@ -335,7 +356,7 @@ static void test_scope_kill(void)
     HS_EQ_U64(rep.termed, 1);
     HS_EQ_U64(rep.swept, 0); /* it was in the list; nothing new appeared */
     HS_EQ_U64(rep.survived, 0);
-    HS_EQ_I64(fake_find(&t, 201)->kills, 1);
+    HS_EQ_I64(fake_find(&t, fp(201))->kills, 1);
     HS_CHECK(t.reaps > 0);
     /* The pass really did try to go one at a time before reaching for the
      * write: it spent its budget polling, it did not write immediately. */
@@ -378,9 +399,9 @@ static void test_scope_kill_missing(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put_in_scope(&t, 301, false, true);
+    put_in_scope(&t, fp(301), false, true);
     HS_REQUIRE(mkdtemp(dir) != NULL);
-    scope_file(dir, "cgroup.procs", "301\n");
+    scope_list_file(dir, fp(301));
     scope_file(dir, "cgroup.events", "populated 1\n");
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
     HS_CHECK(!sc.have_kill);
@@ -389,7 +410,7 @@ static void test_scope_kill_missing(void)
     HS_CHECK(rep.by_cgroup);
     HS_CHECK(!rep.cg_killed);
     HS_EQ_U64(rep.killed, 1);
-    HS_EQ_I64(fake_find(&t, 301)->kills, 1);
+    HS_EQ_I64(fake_find(&t, fp(301))->kills, 1);
     HS_EQ_U64(rep.survived, 0);
     drop_scope(dir);
 }
@@ -416,8 +437,8 @@ static void test_scope_escape(void)
     FILE *f;
 
     (void)memset(&t, 0, sizeof(t));
-    put_in_scope(&t, 501, true, true); /* leaves on SIGTERM */
-    t.appears_later = 502;             /* forked while we were waiting */
+    put_in_scope(&t, fp(501), true, true); /* leaves on SIGTERM */
+    t.appears_later = fp(502);             /* forked while we were waiting */
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
@@ -435,7 +456,7 @@ static void test_scope_escape(void)
     /* …and the child still went, one process at a time. */
     HS_EQ_U64(rep.swept, 1);
     HS_CHECK(t.appeared);
-    HS_EQ_I64(fake_find(&t, 502)->terms, 1);
+    HS_EQ_I64(fake_find(&t, fp(502))->terms, 1);
     HS_CHECK(!rep.cg_killed); /* the blunt write was never reached */
     HS_CHECK(!rep.scope_populated);
     HS_EQ_U64(rep.survived, 0);
@@ -464,8 +485,8 @@ static void test_scope_escape_without_kill(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put_in_scope(&t, 601, true, true);
-    t.appears_later = 602;
+    put_in_scope(&t, fp(601), true, true);
+    t.appears_later = fp(602);
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
@@ -477,7 +498,7 @@ static void test_scope_escape_without_kill(void)
 
     HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 200, &rep), 0);
     HS_EQ_U64(rep.swept, 1);
-    HS_EQ_I64(fake_find(&t, 602)->terms, 1);
+    HS_EQ_I64(fake_find(&t, fp(602))->terms, 1);
     HS_CHECK(!rep.cg_killed);
     HS_CHECK(!rep.scope_populated);
     HS_EQ_U64(rep.survived, 0);
@@ -496,7 +517,7 @@ static void test_scope_still_populated(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put_in_scope(&t, 701, true, true);
+    put_in_scope(&t, fp(701), true, true);
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
@@ -534,8 +555,8 @@ static void test_scope_unreadable(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 901, true, true);
-    put_in_scope(&t, 902, true, true);
+    put(&t, fp(901), true, true);
+    put_in_scope(&t, fp(902), true, true);
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
@@ -547,8 +568,8 @@ static void test_scope_unreadable(void)
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
 
     HS_CHECK(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep) < 0);
-    HS_EQ_I64(fake_find(&t, 901)->terms, 0); /* /proc was not reached for */
-    HS_EQ_I64(fake_find(&t, 902)->terms, 0);
+    HS_EQ_I64(fake_find(&t, fp(901))->terms, 0); /* /proc was not reached for */
+    HS_EQ_I64(fake_find(&t, fp(902))->terms, 0);
     drop_scope(root);
 }
 
@@ -567,7 +588,7 @@ static void test_scope_cannot_leave(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put_in_scope(&t, 903, false, true); /* needs the escalation */
+    put_in_scope(&t, fp(903), false, true); /* needs the escalation */
     HS_REQUIRE(mkdtemp(root) != NULL);
     (void)snprintf(dir, sizeof(dir), "%s/scope", root);
     HS_REQUIRE(mkdir(dir, 0755) == 0);
@@ -576,12 +597,12 @@ static void test_scope_cannot_leave(void)
     HS_REQUIRE(hs_scope_open(&sc, dir) == 1);
     /* Only our own pid is in the subtree after 903 is gone, which is what a
      * PID 1 that could not leave sees. */
-    scope_file(dir, "cgroup.procs", "903\n");
+    scope_list_file(dir, fp(903));
 
     HS_EQ_I64(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep), 0);
     HS_CHECK(rep.by_cgroup);
-    HS_EQ_I64(fake_find(&t, 903)->terms, 1); /* still ended, by pid */
-    HS_EQ_I64(fake_find(&t, 903)->kills, 1);
+    HS_EQ_I64(fake_find(&t, fp(903))->terms, 1); /* still ended, by pid */
+    HS_EQ_I64(fake_find(&t, fp(903))->kills, 1);
     HS_CHECK(!rep.cg_killed); /* the subtree-wide write needs us outside */
     HS_EQ_U64(rep.survived, 0);
     drop_scope(root);
@@ -596,12 +617,12 @@ static void test_scope_absent(void)
     struct hs_leftover_report rep;
 
     (void)memset(&t, 0, sizeof(t));
-    put(&t, 401, true, true);
+    put(&t, fp(401), true, true);
     HS_EQ_I64(hs_scope_open(&sc, "/nonexistent/hs-scope"), 0);
     /* A scope that was not opened is a scope we cannot read, and that is not
      * the same thing as no scope: the pass refuses rather than widening. */
     HS_CHECK(hs_leftover_scope_end(&sc, &fake_ops, &t, 100, 100, &rep) < 0);
-    HS_EQ_I64(fake_find(&t, 401)->terms, 0);
+    HS_EQ_I64(fake_find(&t, fp(401))->terms, 0);
     /* NULL is the ladder, which is what hs_leftover_end() passes. */
     HS_EQ_I64(hs_leftover_scope_end(NULL, &fake_ops, &t, 100, 100, &rep), 0);
     HS_CHECK(!rep.by_cgroup);
