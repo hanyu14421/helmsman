@@ -202,6 +202,14 @@ const char *hs_graph_edge_kind_name(enum hs_edge_kind kind)
  * `order` are caller-supplied arrays of `count` entries. Returns the number of
  * nodes placed; fewer than count means a cycle.
  */
+/*
+ * `queue` is as long as the graph has nodes, and that is exactly enough: a node
+ * enters it once, at the moment its in-degree reaches zero, and each incoming
+ * edge decrements that count once. The two guards below state that invariant
+ * instead of relying on it -- an optimization that enqueued a node early would
+ * otherwise write past the end of a heap buffer, which is the kind of defect
+ * that shows up as a corrupted order rather than as a crash.
+ */
 static size_t kahn(const struct hs_graph *g, size_t *deg, size_t *queue,
                    size_t *order)
 {
@@ -211,7 +219,7 @@ static size_t kahn(const struct hs_graph *g, size_t *deg, size_t *queue,
     size_t i;
 
     for (i = 0; i < g->count; i++) {
-        if (deg[i] == 0)
+        if (deg[i] == 0 && tail < g->count)
             queue[tail++] = i;
     }
     while (head < tail) {
@@ -223,7 +231,7 @@ static size_t kahn(const struct hs_graph *g, size_t *deg, size_t *queue,
 
             if (e->from != v)
                 continue;
-            if (--deg[e->to] == 0)
+            if (--deg[e->to] == 0 && tail < g->count)
                 queue[tail++] = e->to;
         }
     }

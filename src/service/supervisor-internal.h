@@ -195,6 +195,16 @@ size_t hs_capture_tail(struct hs_service *svc, char *buf, size_t cap);
  * start). */
 int hs_notify_open(struct hs_service *svc);
 bool hs_notify_peer_ok(bool have_cred, pid_t peer, pid_t want);
+
+/* One line out of a datagram. False when *off has reached len.
+ *
+ * The advance and the line length are two different numbers, and that is the
+ * whole point of this function: a trailing \r is stripped from the line but
+ * is still consumed. Computing the advance from the stripped length walks the
+ * offset back by one on a datagram that ends in \r without a newline, and
+ * the caller's loop then never terminates -- inside PID 1's event loop. */
+bool hs_notify_next_line(const char *buf, size_t len, size_t *off,
+                         const char **line, size_t *line_len);
 int hs_notify_watch(struct hs_service *svc);
 void hs_notify_close(struct hs_service *svc);
 

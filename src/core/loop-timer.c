@@ -144,6 +144,14 @@ int hs_timer_next_timeout(const struct hs_loop *loop)
     return (int)delta;
 }
 
+/*
+ * Runs the timers that are due now, up to a batch, and returns how many ran.
+ *
+ * A full batch is not a delay. What is left has a deadline in the past, so the
+ * next hs_timer_next_timeout() answers 0 and the event loop returns here
+ * immediately: the batch is a yield that lets the descriptors be served, not a
+ * sleep. Nothing is lost and no timer waits for the next clock tick.
+ */
 unsigned hs_timer_run_expired(struct hs_loop *loop)
 {
     unsigned fired = 0;

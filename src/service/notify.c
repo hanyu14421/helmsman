@@ -113,13 +113,46 @@ static void handle_line(struct hs_service *svc, const char *line, size_t len)
      * do is still a correct client. */
 }
 
+/* How many datagrams one readiness callback reads before going back to the
+ * event loop. A service is free to write as fast as it likes; without a
+ * budget, one that never stops writing keeps PID 1 in this loop and every
+ * other unit waits. The descriptor is level-triggered, so stopping early
+ * costs one more pass of epoll_wait and loses nothing. */
+#define HS_NOTIFY_DRAIN_MAX 64
+
+bool hs_notify_next_line(const char *buf, size_t len, size_t *off,
+                         const char **line, size_t *line_len)
+{
+    size_t start = *off;
+    size_t seg;
+    const char *nl;
+
+    if (start >= len)
+        return false;
+    nl = memchr(buf + start, '\n', len - start);
+    /* Consumed: the segment and its newline, if it has one. */
+    seg = nl ? (size_t)(nl - (buf + start)) + 1 : len - start;
+    *line = buf + start;
+    *line_len = nl ? seg - 1 : seg;
+    /* A \r before the newline is part of the line ending, not of the line. */
+    if (*line_len > 0 && (*line)[*line_len - 1] == '\r')
+        (*line_len)--;
+    /* The advance counts what was consumed, which includes the \r: the two
+     * numbers are equal only when there was nothing to strip. */
+    *off = start + seg;
+    return true;
+}
+
 static void on_notify(struct hs_loop *loop, int fd, uint32_t events, void *user)
 {
     struct hs_service *svc = user;
+    unsigned budget = HS_NOTIFY_DRAIN_MAX;
 
     (void)loop;
     (void)events;
     for (;;) {
+        if (budget-- == 0)
+            return;
         char buf[HS_NOTIFY_MAX + 1];
         char cbuf[CMSG_SPACE(sizeof(struct hs_ucred))];
         struct iovec iov;
@@ -179,16 +212,14 @@ static void on_notify(struct hs_loop *loop, int fd, uint32_t events, void *user)
             continue;
         }
 
-        while (off < (size_t)got) {
-            const char *start = buf + off;
-            const char *nl = memchr(start, '\n', (size_t)got - off);
-            size_t len = nl ? (size_t)(nl - start) : (size_t)got - off;
+        for (;;) {
+            const char *start;
+            size_t len;
 
-            if (len > 0 && start[len - 1] == '\r')
-                len--;
+            if (!hs_notify_next_line(buf, (size_t)got, &off, &start, &len))
+                break;
             if (len > 0)
                 handle_line(svc, start, len);
-            off += len + (nl ? 1 : 0);
         }
     }
 }

@@ -90,7 +90,15 @@ void hs_service_after_stop(struct hs_service *svc)
 
     /* A run that outlived the burst window has earned a clean slate: without
      * this the counter is a lifetime total, and a machine that has been up for
-     * a week gives up on the sixth crash of the year. */
+     * a week gives up on the sixth crash of the year.
+     *
+     * That is uptime, deliberately, and not systemd's window around the
+     * failures: RestartLimitInterval= is our own key and field.c says so. The
+     * two rules differ only where a service lives almost as long as the window
+     * -- crash, run 59s, crash -- and there the uptime rule is the stricter of
+     * the two (systemd's sliding window forgets a failure that old). Turning
+     * this into a window would mean keeping the timestamps of the last N
+     * failures, and buying a slower answer to a question nobody asked. */
     if (svc->rt.restarts > 0 && svc->cfg.restart_interval_ms > 0 &&
         svc->started_ms != 0 &&
         hs_clock_monotonic_msec() - svc->started_ms >=
