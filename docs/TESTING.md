@@ -117,7 +117,7 @@ namespace（root 走 `CLONE_NEWNS`；非 root 先 `CLONE_NEWUSER` 并把 uid/gid
 
 ### 夹具里的 pid 不能是"我们自己"
 
-`hs_scope_pids()` 按设计丢掉本进程的 pid（没人有权结束 PID 1 或它自己）。于是夹具里写死一个假 pid（`903`）就有一个必然踩中的窗口：容器里 **测试进程自己的 pid 恰好是 903** 时，整张子树的列表读出来是空的，没人被信号，而失败信息长得像"清扫没动手"，不像"夹具点名了自己"。`test-scope-cgroup` 的 `fp()` 就是这条规则的写法——假 pid 与 `getpid()` 相同时挪开 100000，写进 `cgroup.procs` 的那份用同一个函数，断言里也是它。CI 的 alpine 容器里连中两次（`scope_cannot_leave` 的 `terms`/`kills` 都是 0），本机永远复现不了，因为本机的 903 是别的进程。
+`hs_scope_pids()` 按设计丢掉本进程的 pid（没人有权结束 PID 1 或它自己）。于是夹具里写死一个假 pid（`903`）就有一个必然踩中的窗口：容器里 **测试进程自己的 pid 恰好是 903** 时，整张子树的列表读出来是空的，没人被信号，而失败信息长得像"清扫没动手"，不像"夹具点名了自己"。`test-scope-cgroup` 的 `fp()` 就是这条规则的写法——假 pid 与 `getpid()` 相同时挪开 100000，写进 `cgroup.procs` 的那份用同一个函数，断言里也是它。CI 的 alpine 容器里连中两次（`scope_cannot_leave` 的 `terms`/`kills` 都是 0）。这条不是靠推理定的：把测试进程推到 pid 903 再 exec——`unshare(CLONE_NEWUSER)` 写 uid/gid 映射，再 `unshare(CLONE_NEWPID|CLONE_NEWNS)`，在命名空间里先 fork 901 个短命子进程把 pid 烧到 902，最后一个 exec 测试——旧二进制就在同两行上红，新二进制九例全过。本机直接跑永远复现不了，因为本机的 903 是别的进程。
 
 ## 模糊测试
 
