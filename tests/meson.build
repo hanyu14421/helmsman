@@ -128,6 +128,7 @@ test_sources = files(
   'unit/test-sections.c',
   'unit/test-mount-unit-runtime.c',
   'unit/test-announce.c',
+  'unit/test-deps-limits.c',
   'unit/test-watchdog.c',
 )
 

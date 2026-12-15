@@ -17,6 +17,9 @@ unit_tests = {
   # Shares the supervisor fixture: the event stream is what a subscriber sees.
   'announce': {'src': files('test-announce.c'),
                'inc': include_directories('../../src/service')},
+  # The ceilings and refusals of the same layer, where one cannot be recorded.
+  'deps-limits': {'src': files('test-deps-limits.c'),
+                  'inc': include_directories('../../src/service')},
   'clone': {'src': files('test-clone.c')},
   'accept': {'src': files('test-accept.c')},
   'remain': {'src': files('test-remain.c')},

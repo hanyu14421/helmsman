@@ -401,6 +401,13 @@ static int wait_for(struct hs_supervisor *sup, struct hs_service *dep,
         /* -EBUSY: it is stopping and will be started again by the queued
          * request; -EAGAIN: its own gate parked it. Either way we keep
          * waiting. */
+        /* The start can also end in the same call: exec fails on the spot, and
+         * the requirement is already at rest with a failure. Waiting for a
+         * notification that has nobody to send it -- this gate is the caller
+         * that would have asked -- would park the dependent forever on a
+         * requirement that will never move again. */
+        if (hs_state_is_failed(&dep->rt))
+            return -HS_EDEPFAILED;
     }
     if (!dep_satisfied(dep))
         *waiting = true;
