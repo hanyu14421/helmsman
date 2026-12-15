@@ -5,6 +5,8 @@
 #include "helmsman/compat.h"
 #include "helmsman/control.h"
 #include "helmsman/event.h"
+#include "helmsman/mount.h"
+#include "helmsman/supervise.h"
 
 #include "framework/hs_test.h"
 
@@ -17,6 +19,44 @@ static int parse(const char *text, struct hs_ctl_request *req)
     char err[96];
 
     return hs_ctl_parse(text, strlen(text), req, err, sizeof(err));
+}
+
+/* The line `status <unit>` answers with. Two shapes, because a file system is
+ * not a process: it has no pid to signal and no restart count to read, and
+ * printing -1 and 0 for them says "not running" in the wrong vocabulary. */
+static void test_unit_line(void)
+{
+    struct hs_service svc;
+    char line[256];
+
+    memset(&svc, 0, sizeof(svc));
+    (void)snprintf(svc.name, sizeof(svc.name), "%s", "app.service");
+    svc.cfg.kind = HS_UNIT_SERVICE;
+    svc.rt.state = HS_SVC_STARTED;
+    svc.rt.reason = HS_STOP_NORMAL;
+    svc.pid = 42;
+    svc.rt.restarts = 3;
+    hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
+    HS_EQ_STR(line, "app.service started normal pid=42 restarts=3 install=enabled");
+    /* A unit whose install state could not be read is "unknown", not an empty
+     * field that reads as "not installed". */
+    hs_ctl_unit_line(&svc, NULL, line, sizeof(line));
+    HS_EQ_STR(line, "app.service started normal pid=42 restarts=3 install=unknown");
+
+    memset(&svc, 0, sizeof(svc));
+    (void)snprintf(svc.name, sizeof(svc.name), "%s", "tmp-x.mount");
+    svc.cfg.kind = HS_UNIT_MOUNT;
+    svc.rt.state = HS_SVC_STARTED;
+    svc.mount_reason = HS_MOUNT_EPERM;
+    hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
+    HS_EQ_STR(line, "tmp-x.mount mounted eperm install=enabled");
+
+    /* A failed mount is still "failed", and the reason says it was the kernel
+     * saying no rather than a process dying. */
+    svc.rt.state = HS_SVC_STOPPED;
+    svc.rt.reason = HS_STOP_EXECFAILED;
+    hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
+    HS_EQ_STR(line, "tmp-x.mount failed eperm install=enabled");
 }
 
 static void test_hello(void)
@@ -408,6 +448,7 @@ int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "hello", test_hello },
+        { "unit-line", test_unit_line },
         { "commands", test_commands },
         { "status-optional-arg", test_status_optional_arg },
         { "two-fields", test_two_fields },

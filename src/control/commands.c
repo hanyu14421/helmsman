@@ -45,6 +45,27 @@ static const char *state_word(const struct hs_service *svc)
     return hs_unit_state_name(svc->cfg.kind, svc->rt.state);
 }
 
+/* The one line `status` answers with for a single unit. A file system has no
+ * pid and no restart count, so printing them as -1 and 0 says "not running"
+ * in the words of a process -- which is the one thing a mount is not. Kept as
+ * a function of the unit rather than of the connection so the two shapes can
+ * be read side by side in a test. */
+void hs_ctl_unit_line(const struct hs_service *svc, const char *install,
+                      char *buf, size_t cap)
+{
+    if (svc->cfg.kind == HS_UNIT_MOUNT) {
+        (void)snprintf(buf, cap, "%s %s %s install=%s", svc->name,
+                       state_word(svc),
+                       hs_mount_reason_name(svc->mount_reason),
+                       install ? install : "unknown");
+        return;
+    }
+    (void)snprintf(buf, cap, "%s %s %s pid=%ld restarts=%u install=%s",
+                   svc->name, state_word(svc),
+                   hs_stop_reason_name(svc->rt.reason), (long)svc->pid,
+                   svc->rt.restarts, install ? install : "unknown");
+}
+
 /* Appends without ever writing past the end; returns false when full. */
 static bool append(char *buf, size_t cap, size_t *used, const char *text)
 {
@@ -272,14 +293,9 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
 
         hs_unit_install_state(&ctl->dirs, svc->name, install, sizeof(install));
         /* For a .mount the question "why is it not up" is answered by an
-         * errno from mount(2), not by the way a process ended. */
-        (void)snprintf(payload, sizeof(payload),
-                       "%s %s %s pid=%ld restarts=%u install=%s", svc->name,
-                       state_word(svc),
-                       svc->cfg.kind == HS_UNIT_MOUNT
-                           ? hs_mount_reason_name(svc->mount_reason)
-                           : hs_stop_reason_name(svc->rt.reason),
-                       (long)svc->pid, svc->rt.restarts, install);
+         * errno from mount(2), not by the way a process ended -- which is why
+         * the line for one carries a reason and no process fields at all. */
+        hs_ctl_unit_line(svc, install, payload, sizeof(payload));
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;
     }

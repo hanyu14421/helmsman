@@ -29,6 +29,11 @@
 #include "helmsman/compat.h"
 #include "helmsman/final.h"
 
+/* The unit a command names, and the supervisor that holds them: this header
+ * talks about both without owning either. */
+struct hs_service;
+struct hs_supervisor;
+
 #define HS_CTL_PROTOCOL 1u
 #define HS_CTL_LINE_MAX 512
 #define HS_CTL_ARG_MAX 64
@@ -94,6 +99,12 @@ int hs_ctl_signal_number(const char *name);
  * mid-line silently: a reply that does not fit is reported as too long. */
 int hs_ctl_reply_hello(char *buf, size_t cap);
 int hs_ctl_reply_done(char *buf, size_t cap, unsigned long id, const char *payload);
+
+/* The line `status <unit>` answers with, without the reply framing: the state
+ * word, why, and how the unit is installed. A .mount says its reason and no
+ * pid -- a file system is not a process. */
+void hs_ctl_unit_line(const struct hs_service *svc, const char *install,
+                      char *buf, size_t cap);
 int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *reason);
 
 /*

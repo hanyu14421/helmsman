@@ -905,7 +905,9 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 **关机时不看 `LazyUnmount=`**：`hs_mount_unit_stop()` 的第二个参数是关机覆盖（`hs_service_mount_stop()` 在 `shutting_down` 时置真），`EBUSY` 上一律允许 `MNT_DETACH`。理由在 §11.4：写 `no` 的单元不能让整台机器卡在 EBUSY 上，而那时已经没人能改配置。走了懒路径的记为 `detached`，不是 `ok`——报告里"卸掉了"和"先脱开、引用消失后内核收尾"不是同一句话。
 
-**socket 和日志读的是挂载的词**：`hs_unit_state_name()` 把转移表的四个状态按 kind 读出来——`.mount`/`.swap` 是 `unmounted`/`mounting`/`mounted`/`unmounting`，其它 kind 仍旧是 `stopped`/`starting`/`started`/`stopping`。`status`、`list`、事件行和日志都走它，所以"日志说同一句话"这条还成立；转移表本身没动，这是读法，不是第二张表。`HS_MOUNT_OK` 的 reason 名是 `ok` 而不是 `mounted`：状态词已经说了 `mounted`，reason 再说一遍等于没说。busy 的 umount 是 `unmounted` 加 `reason=ebusy`，**不是第五个状态**——"它还在挂着"和"我们说它不挂着"的区别由 reason 承担，多一个状态只会让每个读状态的地方多一个分支。
+**socket 和日志读的是挂载的词**：`hs_unit_state_name()` 把转移表的四个状态按 kind 读出来——`.mount`/`.swap` 是 `unmounted`/`mounting`/`mounted`/`unmounting`，其它 kind 仍旧是 `stopped`/`starting`/`started`/`stopping`。`status`、`list`、事件行和日志都走它，所以"日志说同一句话"这条还成立；转移表本身没动，这是读法，不是第二张表。`HS_MOUNT_OK` 的 reason 名是 `ok` 而不是 `mounted`：状态词已经说了 `mounted`，reason 再说一遍等于没说。`status <unit>` 这一行对 `.mount` 也就没有 `pid=`/`restarts=`：一个文件系统没有可 signal 的进程，也没有重启计数，把 `-1` 和 `0` 打出来是拿进程的词说"没在跑"，而它恰恰不是一个进程。行里留 `state`、`reason`、`install=` 三项，形状由 `hs_ctl_unit_line()` 一处决定（`test-control` 的 `unit-line` 两种形状并排钉住）。
+
+busy 的 umount 是 `unmounted` 加 `reason=ebusy`，**不是第五个状态**——"它还在挂着"和"我们说它不挂着"的区别由 reason 承担，多一个状态只会让每个读状态的地方多一个分支。
 
 本节是契约：实现按它来，写歪了是代码错。
 
