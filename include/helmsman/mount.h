@@ -73,4 +73,35 @@ int hs_mount_where_ok(const char *path);
 unsigned long hs_mount_flags(const char *options, char *data, size_t cap,
                              bool *unknown);
 
+/* Why a mount unit's last start or stop ended the way it did. The names are
+ * what `status` shows; the errno mapping is deliberately coarse, because a
+ * longer list of numbers does not tell anyone what to change. */
+enum hs_mount_reason {
+    HS_MOUNT_OK = 0,   /* mounted, or unmounted: nothing to add */
+    HS_MOUNT_ALREADY,  /* already there when the start asked: adopted */
+    HS_MOUNT_DRIFT,    /* there, but not as the unit describes it */
+    HS_MOUNT_BADOPT,   /* an option mount(2) does not know, SloppyOptions= off */
+    HS_MOUNT_ENOENT,
+    HS_MOUNT_EBUSY,
+    HS_MOUNT_EPERM,
+    HS_MOUNT_EBADTYPE,
+    HS_MOUNT_ENOTSUP,
+    HS_MOUNT_SYMLINK,
+    HS_MOUNT_NOTMOUNTED,
+    HS_MOUNT_EIO,
+};
+
+const char *hs_mount_reason_name(enum hs_mount_reason r);
+
+struct hs_service;
+
+/* Start or stop the mount this unit calls for, and set svc->mount_reason.
+ *
+ * Both are synchronous: mount(2) blocks, and DeviceWait= is a bounded sleep in
+ * the same call. 0 means the unit is now mounted (start) or unmounted (stop);
+ * -errno means it is not, and the reason says which step refused. A .swap unit
+ * goes through swapon(2)/swapoff(2) instead. */
+int hs_mount_unit_start(struct hs_service *svc);
+int hs_mount_unit_stop(struct hs_service *svc);
+
 #endif

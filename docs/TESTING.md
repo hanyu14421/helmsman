@@ -137,6 +137,30 @@ namespace（root 走 `CLONE_NEWNS`；非 root 先 `CLONE_NEWUSER` 并把 uid/gid
 | `device-wait-needs-device` | `What=` 是 fs 名时 `DeviceWait=` 没有可等的东西，WARN |
 | `kind-from-suffix` | `.mount`/`.swap` 都是 `HS_UNIT_MOUNT`；`.mount` 单独不是名字 |
 
+### 运行期：`test-mount-unit-runtime`（需要内核）
+
+这一节把前两条接起来：拿一个只填了 `name`、`kind` 和 `[Mount]` 键的 `struct hs_service`
+调用 `hs_mount_unit_start/stop`，看内核怎么说。每个用例都在自己建的 mount namespace
+里跑（`CLONE_NEWNS`，不行就先 `CLONE_NEWUSER` 再 `CLONE_NEWNS`，与 `test-mount-point`
+同一段准备代码），所以本机上的挂载表不会被碰；拿不到命名空间时整例 `HS_SKIP`，
+**不 stub**——假内核会把"挂上了没有"用自己的记账回答回来，而这一节问的正是内核。
+
+| 用例 | 断言 |
+|---|---|
+| `start-stop-tmpfs` | start 返回 0 且 `hs_mount_point` = 1、reason = `ok`；再 start 是 adopt（reason = `already`，不挂第二层）；stop 后判据 = 0；再 stop 也是 0 且 reason = `notmounted` |
+| `start-makes-point` | `Where=` 的最后一级不存在时被建出来并挂上；父目录不存在不是 `-p`（下一例） |
+| `start-missing-parent` | 父不存在 → 非 0 返回、reason = `enoent`、判据不成立；不做 `mkdir -p`，否则 `What=` 写错会先在 `/etc` 里长出一棵树 |
+| `start-bind-file` | `Options=bind` 且 `What=` 是文件 → 挂载点建的是**文件**；bind 的 mountinfo 里 `what` 是底下的文件系统，因此不回问 drift |
+| `start-bad-option` | `Options=nosuchoption` 且 `SloppyOptions=no` → `-EINVAL`、reason = `badopt`、没挂上；`SloppyOptions=yes` 时不由我们拒（reason 不是 `badopt`），选项仍转给文件系统，"`discard`"和错字形态相同，只有 `mount(2)` 分得开 |
+| `start-adopts-and-drifts` | 手动挂一个 tmpfs 后再 start：同 `what`/`fstype` → `already`；换 `Type=` → 仍启动但 reason = `drift`，且**不 remount** |
+| `stop-plain-dir` | 普通目录上 stop 返回 0、reason = `notmounted`（"已经没了"就是我们要的结果） |
+| `swap-needs-a-device` | `HS_SKIP`：swap 要真的块设备或带签名的 swap 文件，命名空间里没有 |
+| `reason-names` | 12 个 reason 每个都有非空名字、且两两不同（`status` 打印这些，同一个"失败"两种拼法是等着被报的 bug） |
+
+两个变异确认过这组能红：把 adopt 分支短路（`if (false)`）→ `start-adopts-and-drifts` 红；
+让 `make_point()` 直接返回 0 → `start-missing-parent` 仍绿，但 `start-makes-point` 红
+（说明第二个断言真的在测"建出来"这一步，而不是测 `mount(2)` 会失败）。
+
 还有一条**故意没进自动化**：`Where=` 指向一个已存在的符号链接时拒载（`reason=symlink`）。
 它需要真的建一个链接，而 `test-mount-point` 的 `where-ok` 已经把
 `hs_mount_where_ok()` 的 `-ELOOP` 钉住了，加载期只是把它接上去——重复造一个同样

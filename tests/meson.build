@@ -126,6 +126,7 @@ test_sources = files(
   'unit/test-umask.c',
   'unit/test-units.c',
   'unit/test-sections.c',
+  'unit/test-mount-unit-runtime.c',
   'unit/test-watchdog.c',
 )
 

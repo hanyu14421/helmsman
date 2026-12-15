@@ -21,6 +21,7 @@
 #include "helmsman/env.h"
 #include "helmsman/event.h"
 #include "helmsman/loop.h"
+#include "helmsman/mount.h"
 #include "helmsman/service.h"
 #include "helmsman/scope.h"
 #include "helmsman/unit.h"
@@ -128,6 +129,10 @@ struct hs_service {
     /* A stop arrived while ExecStartPre= was still running: the child was
      * killed and its exit must not move the start on. */
     bool pre_abandoned;
+    /* .mount / .swap: why the last start or stop ended as it did. Zero means
+     * "nothing to add" -- a clean mount, a clean unmount, or a unit that never
+     * mounted anything. */
+    enum hs_mount_reason mount_reason;
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
     struct hs_supervisor *sup;

@@ -177,6 +177,15 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup,
 /* Defined in after-stop.c: the exit path, after the child is reaped. */
 void hs_service_after_stop(struct hs_service *svc);
 
+/* The signalfd reader: reaps every child and reads each exit into an event. */
+void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
+                        void *user);
+
+/* .mount units: start or stop the mount and move the unit's state with it.
+ * Both are synchronous (DESIGN 10.5). */
+int hs_service_mount_start(struct hs_service *svc);
+int hs_service_mount_stop(struct hs_service *svc);
+
 /* Defined in timer.c. */
 void hs_timer_arm(struct hs_service *svc);
 bool hs_timer_unit_stop(struct hs_service *svc);

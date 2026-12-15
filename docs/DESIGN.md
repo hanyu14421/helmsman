@@ -895,9 +895,11 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 ### 10.5 第四种单元：`.mount`（含 swap）
 
-已经落地的两层：**原语**（`src/mount/mp.c` 的 `hs_mount_point` / `hs_mount_point_fallback` / `hs_mount_info` / `hs_mount_where_ok`，`src/mount/opt.c` 的 `hs_mount_flags`）与**加载层**（`[Mount]` 的九个键进了 `src/unit/field.c`；`.mount`/`.swap` 两个后缀都判成 `HS_UNIT_MOUNT`；`src/unit/mount-kind.c` 做"What= 与 Where= 是否成立、名字是否是这条路径、别的 kind 的键有没有混进来"；`src/unit/escape.c` 的 `hs_unit_name_escape()` 是命名转义的唯一实现，cgroup 的 leaf name 已改用它）。
+已经落地的三层：**原语**（`src/mount/mp.c` 的 `hs_mount_point` / `hs_mount_point_fallback` / `hs_mount_info` / `hs_mount_where_ok`，`src/mount/opt.c` 的 `hs_mount_flags`）、**加载层**（`[Mount]` 的九个键进了 `src/unit/field.c`；`.mount`/`.swap` 两个后缀都判成 `HS_UNIT_MOUNT`；`src/unit/mount-kind.c` 做"What= 与 Where= 是否成立、名字是否是这条路径、别的 kind 的键有没有混进来"；`src/unit/escape.c` 的 `hs_unit_name_escape()` 是命名转义的唯一实现，cgroup 的 leaf name 已改用它）。
 
-还没接的一层：**运行期**——四态与 `reason`、start/stop/reload 接线、`DirectoryMode=` 建挂载点、`LazyUnmount=`/`ForceUnmount=`/`SloppyOptions=`/`DeviceWait=` 的行为、关机路径（§11.4）。本节是契约：剩下的实现按它来，写歪了是代码错。
+与**运行期**（`src/mount/unit.c` 的 `hs_mount_unit_start/stop`，接在 `src/service/mount-unit.c`：建挂载点、adopt 比 `what`/`fstype`、`DirectoryMode=`、`LazyUnmount=`/`ForceUnmount=`/`SloppyOptions=`/`DeviceWait=`、`Type=swap` 走 `swapon(2)`/`swapoff(2)`、挂完回问 statx 加 mountinfo）。
+
+还没接的两层：**reload 的 `remount`** 与**关机路径（§11.4）**。两块都后置，理由不是难度，而是"`remount` 只有 reload 一个来源"这条约定要先有个"reload 来了"的时机才谈得上实现。本节是契约：剩下的实现按它来，写歪了是代码错。
 
 **`statx` 的结构体是我们自己写的**（`src/mount/mp.c` 的 `struct hs_statx`，`hs_static_assert` 钉住 256 字节）。理由和 `syscall(2)` 一样：glibc 把 `statx`、`STATX_*` 和 `STATX_ATTR_MOUNT_ROOT` 全藏在 `_GNU_SOURCE` 后面，而本树只取 `_POSIX_C_SOURCE`（§3.2）。它是 `include/uapi/linux/stat.h` 的布局，字段只增不改，所以断言大小是这里正确的检查方式；换成 "include 不到就退回设备号" 会把"这台机器答不了"和"这里没挂"合成同一个答案。
 
@@ -1002,6 +1004,10 @@ Type = swap
 - **`options=remount` 只有 reload 一个来源**：reload 走 remount，`options=` 里写 `remount` 丢弃并打 WARN。systemd 是无条件 `strprepend(&opts, "remount,")`，于是 `Options=remount` 会拼出 `remount,remount`——它靠 `mount(8)` 容忍。我们不走 helper，容忍不是我们能借的，所以必须自己定来源。
 
 **四态 + reason，不加第五态**：`unmounted → mounting → mounted | failed`，stop 走 `mounted → unmounting → unmounted`。`reason` 取 `already`/`symlink`/`badtype`/`enoent`/`ebusy`/`eperm`/`eio`/`badopt`/`notmounted`/`enotsup`。`failed` 必须带 reason：挂载失败的信息量在 errno 和"卡在哪一步"上，不在"失败"两个字上。
+
+**四态落在哪里**：`.mount` 不往状态机里加状态，四态是既有状态机的读法——`unmounted` 是 `stopped`，`mounting` 是 `starting`，`mounted` 是 `started`，`failed` 是 `stopped` 带一个非 `ok` 的 reason。reason 单独一个枚举（`enum hs_mount_reason`，`include/helmsman/mount.h`）而不是塞进 `hs_stop_reason`："挂载失败在哪个 errno 上"和"服务为什么停"是两个问题，混成一个枚举会让两边都得容纳对方的取值。`hs_service_announce()` 因此对 `.mount` 发挂载的 reason，事件流里 `failed(busy)` 的括号里就是它。
+
+**同步调用是这里唯一的偏离**：start/stop 在调用方栈上一次做完，`mounting`/`unmounting` 的持续时间是一次系统调用，观察不到，所以没有为它们造让出点。代价写在明处：`DeviceWait=` 的等待期间事件循环不转（等待本身有上限）；替代做法是起子进程加状态管道，那要在 PID 1 里多一个所有者（§10.0.3），在没有需要之前不加。
 
 **出处**（只借形状）：S5 那三段 `ro → fsck → rw` 的次序、`rshared`、`-O no_netdev` 的过滤来自 Artix 的 `dinit-rc` 单元图，它自己的 `fsck` 脚本头标着来自 Chimera Linux（q66）；`statx(MOUNT_ROOT)` 判据的三个标志、`chase_and_open_parent` + 只建最后一级 + 按 bind 源建目录或文件、`LazyUnmount=`/`ForceUnmount=` 的语义来自 systemd 262（`src/basic/mountpoint-util.c` 的 `is_mount_point_at()`、`src/core/mount.c` 的 `mount_enter_mounting()`）；选项表的形状来自 libmount 的 `MNT_LINUX_MAP`（`src/shared/mount-util.c` 的 `mount_option_mangle()`）；fstab 导入、`x-systemd.*` 忽略、`DeviceWait=` 与 shutdown 时的 EBUSY 兜底来自 faro；`prepare` 的三个动作（remount / 成 `ro,rshared`，然后 proc/sys/dev/pts/shm）与 `mnt try|is|umount` 的动词划分来自 Chimera 的 `early/helpers/mnt.cc`。**两处明确偏离 systemd**：不 exec `mount(8)`/`umount(8)` 而是直接系统调用（理由见上），以及 `remount` 只留 reload 一个来源。代码是新写的。
 

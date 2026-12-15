@@ -93,12 +93,20 @@ void hs_service_after_stop(struct hs_service *svc)
      * a week gives up on the sixth crash of the year.
      *
      * That is uptime, deliberately, and not systemd's window around the
-     * failures: RestartLimitInterval= is our own key and field.c says so. The
-     * two rules differ only where a service lives almost as long as the window
-     * -- crash, run 59s, crash -- and there the uptime rule is the stricter of
-     * the two (systemd's sliding window forgets a failure that old). Turning
-     * this into a window would mean keeping the timestamps of the last N
-     * failures, and buying a slower answer to a question nobody asked. */
+     * failures: RestartLimitInterval= is our own key and field.c says so.
+     *
+     * The two count different things, so they do not part company at one edge
+     * case -- they answer differently in general. Ours counts consecutive runs
+     * that all ended soon; systemd's counts failures seen in the last
+     * interval. Crash every 10s with a 60s interval and RestartLimit=10: each
+     * run is 1s, so this counter climbs to ten and the restarts stop. A
+     * sliding window never holds more than six failures at that rate, so it
+     * never reaches ten, and that service restarts forever. Dense crashes are
+     * the case the window catches and this rule also catches; sparse ones are
+     * where the window can be argued out of ever giving up.
+     *
+     * Turning this into a window would mean keeping the timestamps of the last
+     * N failures and losing that bound, which is a trade nobody asked for. */
     if (svc->rt.restarts > 0 && svc->cfg.restart_interval_ms > 0 &&
         svc->started_ms != 0 &&
         hs_clock_monotonic_msec() - svc->started_ms >=

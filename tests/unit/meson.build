@@ -11,6 +11,9 @@ unit_tests = {
   'ini': {'src': files('test-ini.c')},
   'load': {'src': files('test-load.c')},
   'sections': {'src': files('test-sections.c')},
+  # Real mounts, in a namespace of the test's own; skips where mounting is
+  # forbidden rather than stubbing the kernel's answer.
+  'mount-unit-runtime': {'src': files('test-mount-unit-runtime.c')},
   'clone': {'src': files('test-clone.c')},
   'accept': {'src': files('test-accept.c')},
   'remain': {'src': files('test-remain.c')},
