@@ -40,10 +40,11 @@ int hs_exec_pre_step(struct hs_service *svc)
         const char *line = svc->cfg.exec_start_pre.items[svc->pre_done];
         pid_t pid = -1;
         int rc;
+        const char *scope = svc->cg_on ? svc->cg.dir : NULL;
 
         svc->pre_done++;
         rc = hs_proc_spawn_pre(&svc->cfg, line, svc->name, &svc->sup->env,
-                               &pid);
+                               &pid, scope);
         if (rc != 0)
             return rc;
         svc->pre_pid = pid;

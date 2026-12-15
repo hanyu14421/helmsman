@@ -87,7 +87,7 @@ int hs_scope_open(struct hs_scope *s, const char *dir)
     return 1;
 }
 
-int hs_scope_create(struct hs_scope *s, const char *dir)
+int hs_scope_mkdir(struct hs_scope *s, const char *dir)
 {
     char path[HS_SCOPE_PATH_MAX];
     int rc;
@@ -99,6 +99,18 @@ int hs_scope_create(struct hs_scope *s, const char *dir)
     rc = hs_scope_open(s, dir);
     if (rc <= 0)
         return rc == 0 ? -ENOENT : rc;
+    (void)join_path(path, sizeof(path), dir, "cgroup.kill");
+    s->have_kill = access(path, W_OK) == 0;
+    return 0;
+}
+
+int hs_scope_create(struct hs_scope *s, const char *dir)
+{
+    char path[HS_SCOPE_PATH_MAX];
+    int rc = hs_scope_mkdir(s, dir);
+
+    if (rc < 0)
+        return rc;
     rc = hs_scope_join(s);
     if (rc < 0)
         return rc;
@@ -106,6 +118,28 @@ int hs_scope_create(struct hs_scope *s, const char *dir)
      * appears once the kernel has a subtree to end. */
     (void)join_path(path, sizeof(path), dir, "cgroup.kill");
     s->have_kill = access(path, W_OK) == 0;
+    return 0;
+}
+
+int hs_scope_join_path(const char *dir)
+{
+    char path[HS_SCOPE_PATH_MAX];
+    char pid[32];
+
+    if (!dir)
+        return -EINVAL;
+    if (join_path(path, sizeof(path), dir, "cgroup.procs") != 0)
+        return -ENAMETOOLONG;
+    (void)snprintf(pid, sizeof(pid), "%ld\n", (long)getpid());
+    return write_text(path, pid);
+}
+
+int hs_scope_remove(const struct hs_scope *s)
+{
+    if (!s || s->dir[0] == '\0')
+        return -EINVAL;
+    if (rmdir(s->dir) != 0)
+        return -errno;
     return 0;
 }
 

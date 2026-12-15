@@ -8,6 +8,7 @@
  * moment the fork returns.
  */
 #include "helmsman/compat.h"
+#include "helmsman/cgroup.h"
 #include "helmsman/clock.h"
 #include "helmsman/log.h"
 #include "helmsman/proc.h"
@@ -29,6 +30,11 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
     struct hs_supervisor *sup = svc->sup;
     int rc;
 
+    /* One scope per generation, made before the fork so the directory exists
+     * by the time there is a process to put in it. The previous generation's
+     * was released when it stopped, so this is a fresh one and cannot inherit
+     * stragglers it would later be blamed for. */
+    (void)hs_cgroup_unit_setup(svc);
     /* The readiness channel has to exist before the fork: its path is part of
      * the child's environment, and a service that starts without one would be
      * STARTING forever with nothing to be ready on. */
@@ -53,6 +59,7 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
         size_t nlisten;
         pid_t pid = -1;
         int capture = -1;
+        const char *scope = svc->cg_on ? svc->cg.dir : NULL;
 
         /* An instance already has its descriptor: the accepted connection.
          * Inheriting the listener too would hand it a second, unrelated
@@ -67,10 +74,10 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
         }
         if (svc->is_instance) {
             rc = hs_proc_spawn_conn(&svc->cfg, svc->name, &sup->env, extra,
-                                    svc->conn_fd, &pid, &capture);
+                                    svc->conn_fd, &pid, &capture, scope);
         } else {
             rc = hs_proc_spawn_fd(&svc->cfg, svc->name, &sup->env, extra,
-                                  listen, nlisten, &pid, &capture);
+                                  listen, nlisten, &pid, &capture, scope);
         }
         /* The child has its own copy now; the manager's end is only a way to
          * start it, and holding it would keep the connection open after the

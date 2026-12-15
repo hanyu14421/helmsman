@@ -37,7 +37,10 @@ test_sources = files(
   'unit/test-sys.c',
   'unit/test-fstab.c',
   'unit/test-bootutil.c',
+  'integration/cgroup-scope.sh',
   'integration/fstab.sh',
+  'integration/notify-replacement.sh',
+  'integration/notify-user.sh',
   'integration/notify-twice.sh',
   'integration/accept-yes.sh',
   'integration/activation-deps.sh',
@@ -46,6 +49,7 @@ test_sources = files(
   'integration/catlog.sh',
   'integration/check.sh',
   'integration/cli.sh',
+  'integration/control-cleanup.sh',
   'integration/control.sh',
   'integration/dep-failure.sh',
   'integration/dirs.sh',
@@ -61,6 +65,7 @@ test_sources = files(
   'integration/remain.sh',
   'integration/run-until-signal.sh',
   'integration/socket-activation.sh',
+  'integration/socket-exec-failure.sh',
   'integration/start-post.sh',
   'integration/stop-post.sh',
   'integration/stop-restart.sh',
@@ -69,11 +74,13 @@ test_sources = files(
   'integration/supervise.sh',
   'integration/timer-activation.sh',
   'integration/timer-clock.sh',
+  'integration/timer-overdue.sh',
   'integration/timer-persistent.sh',
   'integration/tune.sh',
   'integration/umask.sh',
   'integration/units-dir.sh',
   'integration/user.sh',
+  'integration/wants-gate.sh',
   'integration/watchdog.sh',
   'fuzz/fuzz-clock.c',
   'fuzz/fuzz-log-fields.c',
@@ -195,12 +202,28 @@ test('aux-pids',
   timeout: 120,
   suite: 'integration')
 
+test('wants-gate',
+  find_program('integration/wants-gate.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60, suite: 'integration')
+
 test('watchdog',
   find_program('integration/watchdog.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path(),
          watchdog_ping_helper.full_path()],
   timeout: 120,
   suite: 'integration')
+
+test('notify-user',
+  find_program('integration/notify-user.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path(),
+         notify_ready_helper.full_path()],
+  timeout: 60, suite: 'integration')
+
+test('notify-replacement',
+  find_program('integration/notify-replacement.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60, suite: 'integration')
 
 test('notify-twice',
   find_program('integration/notify-twice.sh'),
@@ -214,6 +237,11 @@ test('supervise',
   args: [helmsman.full_path(), ignore_term_helper.full_path()],
   timeout: 120,
   suite: 'integration')
+
+test('control-cleanup',
+  find_program('integration/control-cleanup.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60, suite: 'integration')
 
 test('control',
   find_program('integration/control.sh'),
@@ -301,6 +329,11 @@ test('catlog',
   timeout: 60,
   suite: 'integration')
 
+test('socket-exec-failure',
+  find_program('integration/socket-exec-failure.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 90, suite: 'integration')
+
 test('socket-activation',
   find_program('integration/socket-activation.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
@@ -318,6 +351,11 @@ test('timer-clock',
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
   suite: 'integration')
+
+test('timer-overdue',
+  find_program('integration/timer-overdue.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60, suite: 'integration')
 
 test('timer-persistent',
   find_program('integration/timer-persistent.sh'),
@@ -350,6 +388,11 @@ test('limit',
 
 test('user',
   find_program('integration/user.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60, suite: 'integration')
+
+test('cgroup-scope',
+  find_program('integration/cgroup-scope.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60, suite: 'integration')
 

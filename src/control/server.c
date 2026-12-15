@@ -490,6 +490,7 @@ here is a kernel that cannot make a socket, not a case the code can create. */
         free(ctl);
         return rc;
     }
+    ctl->bound = made;
     /* GCOVR_EXCL_STOP */
     /* Only the manager's owner may command it. Group access is a deployment
      * decision, not a default. */
@@ -529,7 +530,9 @@ void hs_control_close(struct hs_control *ctl)
         drop_conn(ctl, ctl->conns[ctl->nconns - 1]);
     if (ctl->listen_fd >= 0) {
         (void)close(ctl->listen_fd);
-        (void)unlink(ctl->path);
+        /* By identity, like every other removal here: a replacement under the
+         * name is not this manager's file to delete. */
+        discard_bound_socket(ctl->path, &ctl->bound);
     }
     free(ctl);
 }

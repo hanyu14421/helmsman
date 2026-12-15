@@ -56,6 +56,19 @@ int hs_scope_create(struct hs_scope *s, const char *dir);
  * which is the whole point: no per-child race, no moving children one by one. */
 int hs_scope_join(const struct hs_scope *s);
 
+/* mkdir + open, without joining. A per-service scope is joined by the service's
+ * own child, so the manager must be able to hand out a directory it is not in:
+ * were it inside, cgroup.kill would end the manager too. */
+int hs_scope_mkdir(struct hs_scope *s, const char *dir);
+
+/* Join a scope by path, for the child between fork and exec: it has the path
+ * and must not build (or share) anything else. */
+int hs_scope_join_path(const char *dir);
+
+/* rmdir. Refused while the kernel still counts a process, which is what makes
+ * it safe to call this on every stop without looking first. */
+int hs_scope_remove(const struct hs_scope *s);
+
 /* Put one more process into the scope. Used once, at S5.4, for what the boot
  * chain had already started: those are children of PID 1 and therefore ours,
  * but they were forked before this directory existed, so they inherited the

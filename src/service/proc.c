@@ -2,6 +2,7 @@
 #include "helmsman/cred.h"
 #include "helmsman/log.h"
 #include "helmsman/proc.h"
+#include "helmsman/scope.h"
 #include "helmsman/rlimit.h"
 #include "helmsman/tune.h"
 #include "helmsman/unit.h"
@@ -239,7 +240,7 @@ static int spawn_cmd(const struct hs_service_config *cfg,
                      const char *name, const struct hs_strvec *manager_env,
                      const char *extra_env, const int *listen,
                      size_t nlisten, pid_t *pid_out, int *capture_fd,
-                     int conn_fd)
+                     int conn_fd, const char *cgroup)
 {
     struct hs_cmdline local;
     const struct hs_cmdline *cmd;
@@ -319,6 +320,15 @@ static int spawn_cmd(const struct hs_service_config *cfg,
          */
         (void)close(err[0]);
         child_signals();
+        /* First thing after the fork, before anything else can fork in turn
+         * and before the credential drop: joining a scope is one write of our
+         * own pid, it needs the privilege the child is about to give away, and
+         * everything born later inherits the membership without being told.
+         * A failure is left alone on purpose -- the directory is then empty for
+         * this unit, the stop has nothing to miss, and anything that did escape
+         * is named at release time. */
+        if (cgroup != NULL && cgroup[0] != '\0')
+            (void)hs_scope_join_path(cgroup);
         /* A stop that reaches the group needs a group of its own: without
          * this the service would share the manager's, and -pid would signal
          * the manager itself. Only the modes that use it pay for it. */
@@ -441,13 +451,14 @@ static int spawn_cmd(const struct hs_service_config *cfg,
 int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
                      const struct hs_strvec *manager_env,
                      const char *extra_env, const int *listen, size_t nlisten,
-                     pid_t *pid_out, int *capture_fd)
+                     pid_t *pid_out, int *capture_fd, const char *cgroup)
 {
     if (!cfg || !capture_fd)
         return -EINVAL;
     *capture_fd = -1;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
-                     extra_env, listen, nlisten, pid_out, capture_fd, -1);
+                     extra_env, listen, nlisten, pid_out, capture_fd, -1,
+                     cgroup);
 }
 
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
@@ -456,16 +467,19 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
     if (!cfg)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env, NULL,
-                     NULL, 0, pid_out, NULL, -1);
+                     NULL, 0, pid_out, NULL, -1, NULL);
 }
 
+/* ExecStop= and ExecReload= run outside the unit's scope on purpose: they are
+ * the manager's own hands, and a scope that is about to be killed must not
+ * hold them. */
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
                        const struct hs_strvec *manager_env, pid_t *pid_out)
 {
     if (!cfg || !cfg->exec_stop)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd_stop, cfg->exec_stop, name, manager_env,
-                     NULL, NULL, 0, pid_out, NULL, -1);
+                     NULL, NULL, 0, pid_out, NULL, -1, NULL);
 }
 
 int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
@@ -474,7 +488,7 @@ int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
     if (!cfg || !cfg->exec_reload)
         return -EINVAL;
     return spawn_cmd(cfg, &cfg->cmd_reload, cfg->exec_reload, name, manager_env,
-                     NULL, NULL, 0, pid_out, NULL, -1);
+                     NULL, NULL, 0, pid_out, NULL, -1, NULL);
 }
 
 /*
@@ -487,28 +501,28 @@ int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
 int hs_proc_spawn_conn(const struct hs_service_config *cfg, const char *name,
                        const struct hs_strvec *manager_env,
                        const char *extra_env, int conn_fd, pid_t *pid_out,
-                       int *capture_fd)
+                       int *capture_fd, const char *cgroup)
 {
     if (!cfg || !capture_fd || conn_fd < 0)
         return -EINVAL;
     *capture_fd = -1;
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
-                     extra_env, NULL, 0, pid_out, capture_fd, conn_fd);
+                     extra_env, NULL, 0, pid_out, capture_fd, conn_fd, cgroup);
 }
 
 int hs_proc_spawn_line(const struct hs_service_config *cfg, const char *line,
                        const char *name, const struct hs_strvec *manager_env,
-                       pid_t *pid_out)
+                       pid_t *pid_out, const char *cgroup)
 {
     if (!cfg || !line)
         return -EINVAL;
     return spawn_cmd(cfg, NULL, line, name, manager_env, NULL, NULL, 0,
-                     pid_out, NULL, -1);
+                     pid_out, NULL, -1, cgroup);
 }
 
 int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
                       const char *name, const struct hs_strvec *manager_env,
-                      pid_t *pid_out)
+                      pid_t *pid_out, const char *cgroup)
 {
-    return hs_proc_spawn_line(cfg, line, name, manager_env, pid_out);
+    return hs_proc_spawn_line(cfg, line, name, manager_env, pid_out, cgroup);
 }

@@ -48,5 +48,52 @@ esac
 # The field list is the single source of truth and must be printable.
 "$check" --fields | grep -q "ExecStart" || fail "--fields does not list ExecStart"
 
+# KillMode= wider than `process` is a claim about the machine, not about the
+# file: without a delegated cgroup the stop only reaches the process group, and
+# a service that calls setsid() leaves it. helmsman-check says so where a person
+# is looking, and still exits 0 -- the unit runs, it just does not get what it
+# asked for.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/wide.service" <<UNIT
+[Service]
+Type=simple
+KillMode=control-group
+ExecStart=/bin/true
+UNIT
+cat >"$tmp/narrow.service" <<UNIT
+[Service]
+Type=simple
+ExecStart=/bin/true
+UNIT
+
+out=$(HELMSMAN_CGROUP_ROOT="$tmp/no-such-cg" "$check" "$tmp/wide.service" 2>&1) ||
+    fail "a unit asking for more than the machine can give must still load"
+case "$out" in
+    *"warning: KillMode=control-group"*"no cgroup"*) ;;
+    *) echo "$out" >&2; fail "the cgroup warning is missing or unshaped" ;;
+esac
+case "$out" in
+    *:0:*) echo "$out" >&2; fail "a file-level warning claimed a line number" ;;
+esac
+
+# With a scope to be had, the same file is silent: the warning is about the
+# machine and must disappear when the machine changes.
+mkdir -p "$tmp/cg"
+HELMSMAN_CGROUP_ROOT="$tmp/cg" "$check" "$tmp/wide.service" >"$tmp/out" 2>&1 ||
+    fail "the same unit failed once a cgroup existed"
+grep -q "warning" "$tmp/out" && {
+    cat "$tmp/out" >&2
+    fail "a warning survived the machine gaining a cgroup"
+}
+
+# And the default mode never asks, whatever the machine can do.
+HELMSMAN_CGROUP_ROOT="$tmp/no-such-cg" "$check" "$tmp/narrow.service" >"$tmp/out" 2>&1 ||
+    fail "a plain unit failed on a machine without cgroups"
+grep -q "warning" "$tmp/out" && {
+    cat "$tmp/out" >&2
+    fail "KillMode=process was warned about cgroups it never asks for"
+}
+
 "$check" /nonexistent.service >/dev/null 2>&1 && fail "a missing file must fail"
 echo "check: ok"

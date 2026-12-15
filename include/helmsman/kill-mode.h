@@ -1,11 +1,12 @@
 /*
  * KillMode=: which processes a stop reaches, and when.
  *
- * The control group here is the process group the service leads, not a cgroup:
- * this manager does not put each service in one, and a stop that pretended
- * otherwise would be claiming isolation it does not have. A service that
- * escapes its process group (setsid) escapes this mode too, which is the
- * honest limit of the mechanism.
+ * "Control group" reaches the service's own cgroup when the machine delegated
+ * the hierarchy, and the process group it leads when it did not. The difference
+ * is not hidden because it decides whether the promise can be kept: a service
+ * that calls setsid() leaves its process group and is still in its cgroup, so
+ * with a cgroup the mode means what it says. cgroup.h owns that half; this file
+ * only decides when a signal is sent.
  */
 #ifndef HELMSMAN_KILL_MODE_H
 #define HELMSMAN_KILL_MODE_H

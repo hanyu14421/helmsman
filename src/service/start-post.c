@@ -34,10 +34,11 @@ int hs_start_post_step(struct hs_service *svc)
         const char *line = svc->cfg.exec_start_post.items[svc->start_post_done];
         pid_t pid = -1;
         int rc;
+        const char *scope = svc->cg_on ? svc->cg.dir : NULL;
 
         svc->start_post_done++;
         rc = hs_proc_spawn_line(&svc->cfg, line, svc->name, &svc->sup->env,
-                                &pid);
+                                &pid, scope);
         if (rc != 0)
             return rc;
         svc->start_post_pid = pid;

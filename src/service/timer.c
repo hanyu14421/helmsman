@@ -230,12 +230,19 @@ static bool starts(const struct hs_service *timer, const char *name)
     return strcmp(target, name) == 0;
 }
 
-/* The earliest candidate strictly in the future, or UINT64_MAX. */
+/* The earliest candidate, or UINT64_MAX when there is none.
+ *
+ * A deadline that has already passed is not a candidate that expired, it is a
+ * trigger that is owed: clamping it to now fires it on the next pass of the
+ * loop. Both shapes that reach this are ordinary -- `OnBootSec=` whose instant
+ * came before the timer was armed, and `OnActiveSec=0`, which is how "as soon
+ * as it is active" is spelled. Dropping them made the first never run and the
+ * second never arm at all, and nothing armed it later. */
 static uint64_t consider(uint64_t best, uint64_t cand, uint64_t now)
 {
-    if (cand > now && cand < best)
-        return cand;
-    return best;
+    if (cand < now)
+        cand = now;
+    return cand < best ? cand : best;
 }
 
 /* Monotonic milliseconds never approach the top of the type, but a deadline

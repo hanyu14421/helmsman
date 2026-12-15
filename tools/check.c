@@ -5,6 +5,7 @@
  * usage or I/O problem. The same loader runs in PID 1, so a unit that passes
  * here is accepted there.
  */
+#include "helmsman/cgroup.h"
 #include "helmsman/compat.h"
 #include "helmsman/file.h"
 #include "helmsman/unit.h"
@@ -15,6 +16,22 @@
 #include <string.h>
 
 #define MAX_UNIT_BYTES (1024 * 1024)
+
+/* The name the unit wrote, so the message quotes it back instead of a number. */
+static const char *kill_mode_name(enum hs_kill_mode mode)
+{
+    switch (mode) {
+    case HS_KILL_CONTROL_GROUP:
+        return "control-group";
+    case HS_KILL_MIXED:
+        return "mixed";
+    case HS_KILL_NONE:
+        return "none";
+    case HS_KILL_PROCESS:
+        break;
+    }
+    return "process";
+}
 
 static void print_fields(void)
 {
@@ -97,15 +114,38 @@ static int check_one(const char *path)
         return 2;
     }
     hs_unit_name_from_path(path, name, sizeof(name));
+    /* A KillMode= wider than the main process is a claim about the machine,
+     * and the file cannot answer it: without a delegated cgroup the stop
+     * reaches the process group, which a service that calls setsid() leaves.
+     * Said here, where a person is reading the answer, rather than as a line
+     * of boot log nobody asked for. A warning, not an error -- the unit runs,
+     * it just does not get what it asked for. */
+    if (rc == 0 && cfg.kill_mode != HS_KILL_PROCESS && !hs_cgroup_available()) {
+        char message[160];
+
+        (void)snprintf(message, sizeof(message),
+                       "KillMode=%s cannot reach the whole service here",
+                       kill_mode_name(cfg.kill_mode));
+        hs_diag_add(&diags, 0, HS_DIAG_WARN, message,
+                    "no cgroup on this machine: the stop reaches the process "
+                    "group");
+    }
     errors = 0;
     for (i = 0; i < diags.count; i++) {
         const struct hs_diag *d = &diags.items[i];
 
         if (d->severity == HS_DIAG_ERROR)
             errors++;
-        printf("%s:%u: %s: %s", name, d->lineno,
-               d->severity == HS_DIAG_ERROR ? "error" : "warning",
-               d->message);
+        /* A diagnostic about the file as a whole has no line to point at,
+         * and printing ":0:" would pretend it had. */
+        if (d->lineno == 0)
+            printf("%s: %s: %s", name,
+                   d->severity == HS_DIAG_ERROR ? "error" : "warning",
+                   d->message);
+        else
+            printf("%s:%u: %s: %s", name, d->lineno,
+                   d->severity == HS_DIAG_ERROR ? "error" : "warning",
+                   d->message);
         if (d->hint[0] != '\0')
             printf(" (%s)", d->hint);
         printf("\n");

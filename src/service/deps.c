@@ -321,7 +321,7 @@ static int wait_for(struct hs_supervisor *sup, struct hs_service *dep,
     return 0;
 }
 
-int hs_deps_gate(struct hs_supervisor *sup, struct hs_service *svc)
+static int gate_body(struct hs_supervisor *sup, struct hs_service *svc)
 {
     bool waiting = false;
     size_t i;
@@ -341,18 +341,41 @@ int hs_deps_gate(struct hs_supervisor *sup, struct hs_service *svc)
         if (rc < 0)
             return rc;
     }
-    /* Wants= is attempted, never awaited: fire and forget. */
+    /* Wants= is attempted, never awaited: fire and forget. But "attempted"
+     * means attempted the way anybody attempts it -- through the gate -- or a
+     * wanted unit whose own Requires= cannot be met comes up anyway, in a
+     * state that says running about a service that has no ground under it.
+     * The return value is still ignored: not waiting is the whole of what
+     * Wants= means. */
     for (i = 0; i < svc->nwant; i++) {
         struct hs_service *w = svc->want[i];
 
         if (w->rt.state == HS_SVC_STOPPED && !hs_state_is_failed(&w->rt))
-            (void)hs_supervisor_start(sup, w);
+            (void)hs_supervisor_start_with_deps(sup, w);
     }
     if (waiting) {
         svc->waiting_deps = true;
         return -EAGAIN;
     }
     return 0;
+}
+
+int hs_deps_gate(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    int rc;
+
+    if (!sup || !svc)
+        return -EINVAL;
+    /* Deciding this unit's gate again while it is being decided is not a
+     * second question, it is the same one: answer it where it is already
+     * being answered. Refusing instead of re-entering is what keeps a ring of
+     * Wants= from being an unbounded recursion. */
+    if (svc->gating)
+        return -EAGAIN;
+    svc->gating = true;
+    rc = gate_body(sup, svc);
+    svc->gating = false;
+    return rc;
 }
 
 void hs_deps_notify(struct hs_supervisor *sup)

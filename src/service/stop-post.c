@@ -35,7 +35,7 @@ int hs_stop_post_step(struct hs_service *svc)
 
         svc->stop_post_done++;
         rc = hs_proc_spawn_line(&svc->cfg, line, svc->name, &svc->sup->env,
-                                &pid);
+                                &pid, NULL);
         if (rc != 0)
             return rc;
         svc->stop_post_pid = pid;

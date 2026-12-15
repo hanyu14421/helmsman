@@ -22,6 +22,7 @@
 #include "helmsman/event.h"
 #include "helmsman/loop.h"
 #include "helmsman/service.h"
+#include "helmsman/scope.h"
 #include "helmsman/unit.h"
 
 #include <sys/types.h>
@@ -62,6 +63,12 @@ struct hs_service {
     struct hs_service_config cfg;
     struct hs_svc_runtime rt;
     pid_t pid;      /* -1 when nothing is running */
+    /* The unit's own cgroup, when the machine delegated one. This is what makes
+     * KillMode=control-group mean the subtree: a service that calls setsid()
+     * leaves the process group and stays in here. cg_on false means there is
+     * no scope and every stop is the process group, exactly as before. */
+    struct hs_scope cg;
+    bool cg_on;
     /* Accept=yes: the connection this instance answers on. Given to the child
      * as stdin and stdout, then closed here -- the instance is its process,
      * not the descriptor. -1 for everything else. */
@@ -71,6 +78,12 @@ struct hs_service {
      * template to go back to when they stop. */
     bool is_instance;
     pid_t stop_pid; /* -1, or the ExecStop= child we are waiting for */
+    /* Socket activation health, on a .socket unit: the target failed in exec,
+     * which leaves the listener readable, so re-arming at once is a loop. See
+     * hs_socket_rearm(). */
+    unsigned act_failures;
+    uint32_t act_backoff_ms;
+    struct hs_loop_timer *act_timer;
     /* ExecStartPre= runs one child at a time before the main process: pre_pid
      * is the one alive now (or -1), pre_done how many of the list are spent. */
     pid_t pre_pid;
@@ -124,6 +137,10 @@ struct hs_service {
     int notify_fd;
     struct hs_loop_source *notify_src;
     char notify_path[HS_NOTIFY_PATH_MAX];
+    /* The inode this generation bound. The name can be replaced while the unit
+     * runs, and closing must take away only what it created. */
+    dev_t notify_dev;
+    ino_t notify_ino;
     /* WatchdogSec=: the one timer that asks whether the service still
      * answers, and the monotonic millisecond of its last WATCHDOG=1. */
     struct hs_loop_timer *watchdog;
@@ -173,6 +190,11 @@ struct hs_service {
     uint64_t other_due_ms;
     uint64_t other_jitter_ms;
     bool waiting_deps;  /* start is queued behind a dependency */
+    /* This unit's gate is being evaluated right now, one frame up the stack.
+     * Wants= starts its target the way anybody does, so a Wants= ring would
+     * otherwise re-enter the gate without end -- the load-time cycle check
+     * covers the hard edges and milestones, not the soft ones. */
+    bool gating;
     bool dep_missing;   /* a Requires= named a unit that does not exist */
     bool from_dirs;     /* loaded by a directory scan, not by `load <file>` */
 

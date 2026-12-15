@@ -216,6 +216,9 @@ struct hs_socket_opts {
 
 /* socket-file.c: the file an AF_UNIX address names, by identity. */
 int hs_socket_file_clear(const char *path);
+/* The same, for a file that may also belong to `owner` -- the identity the
+ * name is about to be handed to. */
+int hs_socket_file_clear_owned(const char *path, uid_t owner);
 int hs_socket_file_identify(const char *path, dev_t *dev, ino_t *ino);
 void hs_socket_file_remove(const char *path, dev_t dev, ino_t ino);
 void hs_socket_file_warn_foreign(const char *path);
@@ -226,7 +229,10 @@ int hs_socket_bind(const char *spec, bool stream,
 int hs_socket_open(struct hs_service *svc);
 void hs_socket_close(struct hs_service *svc);
 void hs_socket_disarm(struct hs_service *svc);
+/* socket-activate.c: whether to arm, when, and when to stop asking. */
 void hs_socket_rearm(struct hs_service *svc);
+void hs_listen_arm(struct hs_service *sock, struct hs_listen *l);
+bool hs_socket_serves(const struct hs_service *sock, const char *name);
 bool hs_socket_unit_stop(struct hs_service *svc);
 size_t hs_socket_inherit(struct hs_supervisor *sup, const char *service_name,
                          int *fds, size_t max);

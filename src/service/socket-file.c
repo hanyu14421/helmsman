@@ -66,6 +66,11 @@ static int open_parent(const char *path, const char **base)
 /* Before bind: make the name free, or refuse to take it. */
 int hs_socket_file_clear(const char *path)
 {
+    return hs_socket_file_clear_owned(path, geteuid());
+}
+
+int hs_socket_file_clear_owned(const char *path, uid_t owner)
+{
     const char *base = NULL;
     struct stat st;
     int dirfd;
@@ -80,10 +85,14 @@ int hs_socket_file_clear(const char *path)
     }
     if (fstatat(dirfd, base, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         rc = errno == ENOENT ? 0 : -errno;
-    } else if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
+    } else if (!S_ISSOCK(st.st_mode) ||
+               (st.st_uid != geteuid() && st.st_uid != owner)) {
         /* A regular file, a symlink, a directory, or a socket of someone
          * else: deleting it to get our way would destroy a file this manager
-         * never made. */
+         * never made. `owner` is the third party who may legitimately hold
+         * one of these: the identity a notify socket was handed to, so that
+         * the second start of a User= unit finds its own leftover rather
+         * than a stranger. */
         rc = -EEXIST;
     } else if (unlinkat(dirfd, base, 0) != 0) {
         rc = -errno;

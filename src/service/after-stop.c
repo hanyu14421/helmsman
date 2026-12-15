@@ -7,6 +7,7 @@
  * touches the child.
  */
 #include "helmsman/compat.h"
+#include "helmsman/cgroup.h"
 #include "helmsman/clock.h"
 #include "helmsman/loop.h"
 #include "helmsman/log.h"
@@ -46,6 +47,12 @@ void hs_service_after_stop(struct hs_service *svc)
 
     /* Whatever ended it, the question "does it still answer" is over. */
     hs_service_watchdog_clear(svc);
+
+    /* And the unit's scope is settled here, before any decision to bring it
+     * back: a restart gets a new directory, and the old one is where anything
+     * that outlived this generation would otherwise have stayed -- invisible to
+     * the next generation's stop. */
+    hs_cgroup_unit_release(svc);
 
     /* A crash comes with no stop of ours in front of it, so the window for
      * getting rid of this unit starts now. A requested stop already has one,

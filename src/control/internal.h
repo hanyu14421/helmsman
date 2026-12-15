@@ -12,6 +12,8 @@
 #include "helmsman/install.h"
 #include "helmsman/loop.h"
 
+#include <sys/stat.h>
+
 #define HS_CTL_MAX_CONNS 8
 
 /* One accepted connection; defined in server.c. */
@@ -24,6 +26,9 @@ struct hs_control {
     struct conn *conns[HS_CTL_MAX_CONNS];
     size_t nconns;
     char path[108];
+    /* What bind() created. The name can be replaced while the manager runs,
+     * and taking the control plane down must remove only this object. */
+    struct stat bound;
     struct hs_unit_dirs dirs;
     /* The early boot's verdict, handed over at open: `status` without a unit
      * is the only place it is needed, and nothing else can answer for it. */

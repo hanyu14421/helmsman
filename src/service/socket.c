@@ -152,7 +152,7 @@ static bool starts(const struct hs_service *sock, const char *name)
 
 /* Does this socket serve that unit -- including an instance of the template
  * it names? `foo@3.service` is served by the socket that names `foo@.service`. */
-static bool serves(const struct hs_service *sock, const char *name)
+bool hs_socket_serves(const struct hs_service *sock, const char *name)
 {
     char tmpl[HS_SERVICE_NAME_MAX];
 
@@ -415,7 +415,7 @@ static void on_listenable(struct hs_loop *loop, int fd, uint32_t events,
 static void on_acceptable(struct hs_loop *loop, int fd, uint32_t events,
                           void *user);
 
-static void arm_one(struct hs_service *svc, struct hs_listen *l)
+void hs_listen_arm(struct hs_service *svc, struct hs_listen *l)
 {
     if (l->fd < 0)
         return;
@@ -524,26 +524,16 @@ void hs_socket_disarm(struct hs_service *svc)
     }
 }
 
-void hs_socket_rearm(struct hs_service *svc)
-{
-    struct hs_supervisor *sup = svc->sup;
-    size_t n;
-
-    for (n = 0; n < sup->count; n++) {
-        struct hs_service *sock = sup->services[n];
-        size_t i;
-
-        if (!serves(sock, svc->name) || sock->nlisten == 0)
-            continue;
-        for (i = 0; i < sock->nlisten; i++)
-            arm_one(sock, &sock->listen[i]);
-    }
-}
-
 static void close_all(struct hs_service *svc)
 {
     size_t i;
 
+    /* A pending rearm would put the watch back on a descriptor that is about
+     * to be closed. */
+    if (svc->act_timer) {
+        hs_loop_timer_del(svc->act_timer);
+        svc->act_timer = NULL;
+    }
     for (i = 0; i < svc->nlisten; i++) {
         if (svc->listen[i].src) {
             hs_loop_del_fd(svc->listen[i].src);
@@ -608,7 +598,7 @@ int hs_socket_open(struct hs_service *svc)
         return rc;
     }
     for (i = 0; i < svc->nlisten; i++)
-        arm_one(svc, &svc->listen[i]);
+        hs_listen_arm(svc, &svc->listen[i]);
     return 0;
 }
 

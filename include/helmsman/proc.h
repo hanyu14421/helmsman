@@ -46,7 +46,8 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
 int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
                      const struct hs_strvec *manager_env,
                      const char *extra_env, const int *listen, size_t nlisten,
-                     pid_t *pid_out, int *capture_fd);
+                     pid_t *pid_out, int *capture_fd,
+                     const char *cgroup);
 
 /*
  * The Accept=yes instance: the same spawn, but the accepted connection is the
@@ -55,7 +56,8 @@ int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
  */
 int hs_proc_spawn_conn(const struct hs_service_config *cfg, const char *name,
                        const struct hs_strvec *manager_env, const char *extra_env,
-                       int conn_fd, pid_t *pid_out, int *capture_fd);
+                       int conn_fd, pid_t *pid_out, int *capture_fd,
+                       const char *cgroup);
 
 /*
  * Same contract for the unit's ExecStop= command. The environment, working
@@ -78,7 +80,7 @@ int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
  */
 int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
                       const char *name, const struct hs_strvec *manager_env,
-                      pid_t *pid_out);
+                      pid_t *pid_out, const char *cgroup);
 
 /*
  * Any single line that is not the service: ExecStartPre=, ExecStopPost=. Same
@@ -87,5 +89,5 @@ int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
  */
 int hs_proc_spawn_line(const struct hs_service_config *cfg, const char *line,
                        const char *name, const struct hs_strvec *manager_env,
-                       pid_t *pid_out);
+                       pid_t *pid_out, const char *cgroup);
 #endif /* HELMSMAN_PROC_H */

@@ -273,6 +273,8 @@ static inline bool is_failure(stopped_reason_t r) {
 }
 ```
 
+**判决者只有这一张表。** 每一次转移都问 `hs_state_apply()`，非法格由它返回 `-EPERM`/`-EALREADY` 并自己记日志；调用方不得在问表之前用 `if (state != X) return` 自行短路——短路一次，表里那一格就永远问不到，"这一格是什么"也永远测不到。同一个缺陷已经出现过两次（`hs_supervisor_start()` 对 STARTED 的重启、`report_ready()` 对重复 `READY=1` 的幂等），所以它是一条规则而不是一次教训：副作用（清标志、解除定时器、关 fd）只能排在转移**之后**，`-EALREADY` 必须是静默的成功而不是一条警告。
+
 好处：转换矩阵只有 4×4，可穷举测试；`failed` 永远不需要"往哪儿转"。
 
 失败类原因**带着它的事实一起落下**：`exec-failed` 记住 `ExecStartPre=` 的真实退出码或信号（fork 都没成功时才是空的），`timed-out` 记住它是启动预算还是停止预算用完。原因词说"哪一类失败"，`rt.last` 说"哪一次"——只留前者等于把最有用的一半丢掉。
@@ -318,6 +320,7 @@ static inline bool is_failure(stopped_reason_t r) {
 - **闸门递归**：拉起一个 `Requires=` 目标本身也过闸门，它的 `Requires=` 同样要满足，否则 A 会架在一个自己都没落地的东西上。递归终止靠环检测（见下条）与 `-EAGAIN` 停靠：目标在等它自己的依赖时，本服务也只置 `waiting_deps`，等 `hs_deps_notify()` 一起唤醒。
 - **启动边上的环是加载期结论**：`link_deps()` 末尾用三色 DFS 走一遍硬边与里程碑边，成环时把环上一次边写成 `a -> b` 记一条 ERR，并把环上的服务标 `dep_missing`——它们和"点名了一个不存在的目标"是同一种不可满足，`start` 因此返回 `-HS_EDEPFAILED`、记 `dependency-failed`，递归也就没有下一步可走。
 - **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 对象、没有转换队列。
+- **`Wants=` 也是走闸门，只是不等结果**：`hs_deps_gate()` 对被 `Wants=` 指向的单元调 `hs_supervisor_start_with_deps()`，返回值照样丢掉。绕开闸门（直接 `hs_supervisor_start()`）会让一个自身 `Requires=` 缺失的单元以 `started` 出现，而它下面什么都没有——之后每一条 `Requires=`/`PartOf=` 结论都建立在这个假状态上。代价是闸门可以被重入：加载期环检测只覆盖硬边与里程碑，`A Wants= B`、`B Wants= A` 是合法图。所以每条服务带一个 `gating` 位，闸门发现自己已经在被判定时返回 `-EAGAIN`（"上面那一帧正在回答"），环就此收敛；`tests/integration/wants-gate.sh` 两个场景各断言一次——缺依赖的不许起来、互相 `Wants=` 的必须都起来且管理器还在应答。
 - **缺 `Requires=` 目标**不是加载错误（文件可能只是没装），但服务被标 `dep_missing`，`start` 返回 `-HS_EDEPFAILED` 并记 `dependency-failed`。缺 `Wants=` 只警告。
 - **停止边只有一套，就是 `BindsTo=` / `PartOf=`**，存在 `svc->rdep` 里：
   - 显式停 B：先停 B 的停止边对端（子在父之前，递归），再停 B。
@@ -361,7 +364,19 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 
 ### 8.0 落地的触发源（现状）
 
-已经能触发的只有第 3 条的"显式请求"：控制面 `start`/`restart`、`enable` 生成的 `Wants=` 边、以及开机扫描时 `AutoStart=yes` 的单元。socket/timer 两种被动激活、RT 信号入口都还没有代码。`WantedBy=` 的消费在 §5.4。
+已经能触发的：控制面 `start`/`restart`、`enable` 生成的 `Wants=` 边、开机扫描时 `AutoStart=yes` 的单元（第 3 条），socket 单元上的可读事件与 timer 单元的到期（第 1、2 条）。RT 信号入口（第 4 条）还没有代码。`WantedBy=` 的消费在 §5.4。
+
+`Wants=` 也走这条路，不是旁路：它和显式请求共用 `hs_supervisor_start_with_deps()`。`Wants=` 是软边，加载期的环检测只覆盖硬边与里程碑，所以 `A Wants= B` 配 `B Wants= A` 会无限递归——`hs_deps_gate()` 因此带一个 `gating` 位，发现自己已经在被判定中时返回 `-EAGAIN`。ARM 上少这一位会撞穿线程栈，而不是报一个错。
+
+### 8.1 socket 激活失败：退避，然后放手
+
+监听 fd 上来了连接、目标服务却 `EXECFAILED`（ExecStart 不存在、路径不可执行）时，fd 仍然可读，于是每一次唤醒都会再拉起一次——审计里实测 **50ms 内 337 轮**，全是 fork/exec 失败。fd 不能丢（连接还在），只能限制"多久再试一次"。
+
+策略单独成模块 `src/service/socket-activate.c`：首次 `100ms`，每次翻倍，封顶 `5s`，第 `6` 次失败后放弃并在日志里留**一条** ERROR，之后这个监听不再自动拉起服务——连接留着，人可以 `helmsmanctl start` 手动再试。
+
+退避只在失败原因是 `EXECFAILED` 时生效：进程起来了、自己退出（`Restart=` 该管这件事），或者管理器这边根本没到 fork 就失败，都立刻清零重新武装。判据放在"停止原因"上而不是"放过几次"，因为这两类失败的恢复方式完全相反——一类是配置坏了，需要人；一类是运行时抖动，需要快。
+
+`tests/integration/socket-exec-failure.sh` 盯三件事：1.2 秒内尝试次数落在 2–8（既退避了、也没退到像坏了），放弃只报一条，放弃后不再尝试，且管理器仍在应答。
 
 ---
 
@@ -432,6 +447,7 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 
 `sd_booted()` 依赖的 `/run/systemd/system` **默认不创建**，提供显式开关。
 
+- **通道属于单元的身份，不属于管理器。** `NOTIFY_SOCKET` 是管理器建的：`chmod 0600` 之后只有 root 能写，于是 `Type=notify` 配 `User=` 的单元永远发不出 `READY=1`——每条都被内核回 `EACCES`，服务卡在 STARTING 直到 `TimeoutStartSec=` 把它杀掉，而单元文件里没有任何一个键能修好这件事。现在 bind 之后按单元的 `User=`/`Group=` 用 `hs_cred_resolve()` 解析出 uid/gid，root 管理器下 `chown()` 给它们（只有一侧要降权时另一侧传 `-1`），最后仍然 `chmod 0600`。名字解析不了时不在这里报错——那是启动该报的错，通道此时保持 root 所有就是它诚实的中间状态。`tests/integration/notify-user.sh` 需要 root（没有 setuid 就没有第二个身份），非 root 跳过。
 - **没有凭据就没有就绪。** 这个 socket 上设了 `SO_PASSCRED`，内核给每条消息附带发送者的 pid/uid/gid，所以"消息说自己就绪"和"内核说这条消息来自服务的 pid"是两件事。原先只拒绝"有凭据且 pid 不符"，`have_cred == false` 时照样解析——那条路正常不会走到（内核必附凭据），但它是唯一能绕过 pid 校验的路。现在没有凭据直接丢弃，非正 pid 也丢弃；判定单独成 `hs_notify_peer_ok()`，这样"哪种发送者算服务"可以脱离事件循环测（`test-notify`）。
 
 ### 9.3 事件订阅
@@ -473,6 +489,8 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **控制 socket 的接管规则**：启动前 `lstat` 目标路径。不存在就建；存在、是 socket、且属主是本进程 uid，才当作上次启动留下的，`unlink` 后重建；其他情况（普通文件、目录、符号链接、别人的 socket）回 `-EEXIST` 并在日志里说明——为了让自己的路径可用而删掉别人的文件，是比启动失败更坏的结果。`bind()` 之后 `lstat` 记下 `st_dev`/`st_ino`，之后任何清理（`chmod` 失败、`hs_loop_add_fd()` 失败）只删与这个身份相同的对象。
 - **`FD_CLOEXEC` 不是"设一下"**：`SOCK_CLOEXEC` 建 socket 是意图，`fcntl(fd, F_GETFD)` 确认它真的置上了，失败就关 fd 返回——一个漏进服务子进程的监听 fd，等于让服务能对管理器说话。
 - **`chmod(path, 0600)` 的失败是启动失败**，不是警告：权限没设上就是"别人也能下命令"，这件事不能带着继续跑。
+- **关闭路径与打开路径用同一条规则**：`hs_control_close()` 原先 `unlink(path)`，删除的是"名字"——运行期把那个路径换成别人的文件，退出时就会顺手删掉它。现在 `hs_control_open()` 在 `chmod` 成功后记下 `ctl->bound`（`bind()` 返回的那个 `lstat` 结果），关闭时走同一个 `discard_bound_socket(path, &bound)`，身份不匹配就不动。`tests/integration/control-cleanup.sh` 用一个替换成普通文件的控制 socket 验证：管理器退出后那个文件必须还在、内容不变。
+- **`Type=notify` 的通道同样两头都按身份**：bind 前要求"不存在，或属于本进程/即将接手该 socket 的那个身份"（否则 `User=` 单元二次启动会把自己上次的残留当成外来文件而拒绝启动），bind 后记下 `dev`/`ino`，关闭时只删身份匹配的那个。`tests/integration/notify-replacement.sh` 两条路径各钉一次：运行中换成普通文件 → 停止后必须存活；预置普通文件 → 启动必须失败且报 `refusing to replace it`。
 - **`.socket` 单元同理**：监听路径上已有普通文件、符号链接或别人的 socket 时 `bind` 回 `-EEXIST`，不再先 `unlink`；每个监听器记住自己创建对象的 `dev`/`ino`，`close_all()` 只删身份仍然匹配的那个。
 - 抽象命名空间没有文件，上述校验整体跳过（`spec[0] != '/'`）。
 
@@ -565,7 +583,17 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 `KillSignal=` 决定停止第一步发哪个信号（默认 `SIGTERM`）。它不是"更礼貌的 SIGKILL"：升级到 `SIGKILL` 的那一步永远不可配置，否则一个写错的值就能让 `stop` 变成一次无限等待。信号名与前面两个集合共用同一个解析器，`SIGQUIT` 与 `QUIT`、`RTMIN+3` 都可以。`stop_event()` 认的信号也换成它——被单元自己选定的停止信号杀死，仍然是"停止按它说的做到了"，记录里不该出现 `terminated-by-signal`。`KillSignal=SIGKILL` 与 `SIGSTOP` 合法但各给一条 WARN：前者让进程没有收尾机会，后者根本不会退出，每次停止都要走完 `TimeoutStopSec=`。
 
-`KillMode=` 决定一次 stop 打到谁：`process`（默认，dinit 的语义，只打本管理器起的那个进程）、`control-group`（打它领着的进程组）、`mixed`（第一步只打主进程，到点才整组）、`none`（第一步什么都不发，到点才整组）。这里的 control group 是**进程组**，不是 cgroup：这个管理器没有为每个服务建 cgroup，所以不假装有；一个 `setsid()` 出去的进程也就逃出了这个模式，这是机制的诚实边界。只有非 `process` 的单元才 `setpgid`，因此默认行为一字未改；父子两边各设一次，把 exec 之前的那个窗口也关掉。`KillMode=none` 又没有 `ExecStop=` 时给一条 WARN：那样的停止每次都要花完 `TimeoutStopSec=` 才落到 SIGKILL。
+`KillMode=` 决定一次 stop 打到谁：`process`（默认，dinit 的语义，只打本管理器起的那个进程）、`control-group`（打它领着的进程组）、`mixed`（第一步只打主进程，到点才整组）、`none`（第一步什么都不发，到点才整组）。这里的 control group 有两层，取决于机器给不给：给了 cgroup 就是**这个服务的 cgroup**（子树），没给就是**它领着的进程组**。差别不藏——`setsid()` 能逃出进程组、逃不出 cgroup，所以只有前一种情况这句承诺是完整的；后一种是机制的诚实边界，不是假装。只有非 `process` 的单元才 `setpgid`，因此默认行为一字未改；父子两边各设一次，把 exec 之前的那个窗口也关掉。`KillMode=none` 又没有 `ExecStop=` 时给一条 WARN：那样的停止每次都要花完 `TimeoutStopSec=` 才落到 SIGKILL。
+
+**每个服务一个 cgroup**（`src/service/cgroup.c`，路径 `/sys/fs/cgroup/helmsman.slice/<unit>`）：`hs_scope` 早就有建目录、写 `cgroup.procs`、`cgroup.kill`、读 `cgroup.events` 的原语（S5.4 的 `helmsman.scope` 用的就是它），这里加的是策略，不是第二套机制。
+
+加入点在**子进程 fork 之后的第一件事**：`hs_scope_join_path()` 写自己的 pid。三个理由，每一个都要求它排在最前——它需要的是子进程正要交出的那份特权（`User=` 之后写就 `EPERM`）；此后的 fork 自动继承，所以没有"搬之前它已经 fork 了"的窗口；而 `chdir`、重定向、`setgroups` 都还没有发生，失败也不会留下半截状态。写失败**不**让启动失败：目录里没人，停止时确实没什么可漏，真漏了会在释放时被点名。
+
+释放只有一个口：`hs_service_after_stop()` 里的 `hs_cgroup_unit_release()`。它绕不过去——干净退出、崩溃、启动失败、被请求停止，四条路都到这里；重启也一样，旧目录先清、新一代再建，所以两代进程不会共用一个目录。先按本单元的 `KillMode=` 收尸（`control-group`/`mixed` 优先用 `cgroup.kill`，没有它才逐个 pid），再 `rmdir`；**收不干净就留着目录并 WARN**，报出还剩几个、留在哪——把目录删掉等于把证据删掉。`KillMode=process`/`none` 的单元不强杀（那是单元自己说的"外面这些是我的事"），只报告。
+
+`ExecStop=` 与 `ExecReload=` 不进这个 cgroup：它们是管理器自己的手，一个马上要被 `cgroup.kill` 清空的目录里不该握着停止命令。`ExecStartPre=` 与 `ExecStartPost=` 进，与主进程同命。
+
+不可用时**整条链路退化成进程组**，一行 NOTICE 说明，不报错也不影响任何单元：容器没委派就是 `EROFS`，老内核没有 `cgroup.kill`（`have_kill` 为假，降级成 pid 列表），父目录不存在就是"这台机器没有这个能力"。集成测试 `cgroup-scope.sh` 用 `HELMSMAN_CGROUP_ROOT` 指到一个普通目录来跑管理器的这一半（建目录、子进程写入自己的 pid、释放时读 `cgroup.events` 再决定删不删）；内核那一半——写 `cgroup.procs` 真的搬动进程——本机 `/sys/fs/cgroup` 是只读挂载，做不了，也不在这条测试的宣称范围里。
 
 组信号有一条回退：`setpgid()` 没成功时那个组根本不存在，`kill(-pid)` 得到 `ESRCH`，于是退回只打主进程。这条回退的判断必须先看 `ESRCH` 原值——早期实现里 `one()` 已经把 `ESRCH` 折成"成功"，回退分支永远走不到，`control-group` 的单元会在一次失败的 `setpgid` 之后变成"停止什么都没发生"。单测用**没有**自己建组的孩子覆盖这条路径：它和测试进程同组，`-pid` 不存在，只有回退能把它杀掉。
 
@@ -832,6 +860,7 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 - **`Persistent=` 的起点**：激活时从 stamp 取标记（没有记录视为从未跑过，同样补一次）；不 Persistent 则从"现在"开始，只认未来的点。
 - **一次性与重复的区分**：`OnBootSec=`/`OnActiveSec=` 在触发后标记为已用；`OnCalendar=` 与两个 `OnUnit*Sec=` 每次都重算，所以它们会周期触发。一个只响一次就沉默的定时器看起来"测试通过"，在生产里是无用的。
 - **每个一次性触发器各自消费，一次触发不会同时作废另一个**：判定用的是"**该触发器自己的原始截止时刻是否已过**"，不是"这次唤醒是谁负责的"——唤醒可以被 `AccuracySec=` 合并，被消费的是真的到期了的那几个。早先两个标志在同一次触发里一起置位，`OnBootSec=10s` 加 `OnActiveSec=30s` 会只剩 10 秒那一跳。原始截止时刻用未取整、未加抖动的那一个：窗口只推迟唤醒，不改变问了什么。
+- **已经过期的截止时刻按"现在"算，不往后推一个周期**：`consider()` 拿到早于当前水位的候选时把它钳到 `now`（`if (cand < now) cand = now;`）。早先的写法是"候选已过 → 取下一个周期"，对一次性触发器等于把这一跳静默吃掉：`OnBootSec=` 在关机很久之后启动时只剩最后一跳，而 `OnActiveSec=0` / `OnUnitInactiveSec=0` 这类"立刻"根本没响。它们本来就是一次性语义，正确答案是"现在"，不是"下辈子"。`tests/integration/timer-overdue.sh` 把三种都钉了一遍，各自断言 started 且只触发一次。
 - **没有可启动的服务也继续计时**：找不到目标服务只在每次触发时记一条警告，之后照样按重复触发器重算。早先这里 `return`，于是一个 `OnCalendar=` 的 timer 在目标服务缺失后第一次触发就永久沉默——这个 bug 一次触发就自我固化了。
 - **stop timer 只拆定时器**，不碰服务：与 socket 同一个理由，触发器和被触发者各有自己的生命周期。
 - **`Persistent=` 的判断从"上次触发"往后看，不是从"现在"往前看**。启动定时器时读 `/var/lib/helmsman/timers/stamp-<unit>` 里记录的时刻作为上次触发时刻；若 `hs_calendar_next(上次触发)` 已经早于现在，说明中间至少错过一次，立刻补跑一次。反过来用"现在"判断会得到恒真的结论——`next(now)` 永远在未来——那样每次开机都会多跑一次。没有 stamp 文件视为从未跑过，也补一次（systemd 同此）。补跑触发后立刻把 stamp 写成现在，所以同一天内重启 timer 单元不会再补。

@@ -16,6 +16,7 @@
  * actually happens: a stale or confused process, not an attacker.
  */
 #include "helmsman/compat.h"
+#include "helmsman/cred.h"
 #include "helmsman/loop.h"
 #include "helmsman/log.h"
 #include "helmsman/service.h"
@@ -192,12 +193,69 @@ static void on_notify(struct hs_loop *loop, int fd, uint32_t events, void *user)
     }
 }
 
+/*
+ * Who may write to the channel. `Type=notify` with `User=` used to be a
+ * guaranteed start timeout: the socket was root-owned 0600, the service ran as
+ * somebody else, and every READY=1 was refused with EACCES until the budget
+ * ran out. The socket says "this pid is up", so it belongs to the pid's
+ * identity, not to root's.
+ *
+ * Resolution happens here, in the parent, for the same reason cred.c resolves
+ * there: a name that does not exist has to be a log line and a failed start,
+ * not an errno nobody reads.
+ */
+static int notify_owner(struct hs_service *svc)
+{
+    struct hs_cred cred;
+    char err[128];
+    uid_t uid = (uid_t)-1;
+    gid_t gid = (gid_t)-1;
+    int rc;
+
+    if (svc->cfg.exec_user || svc->cfg.exec_group) {
+        err[0] = '\0';
+        rc = hs_cred_resolve(svc->cfg.exec_user, svc->cfg.exec_group, &cred,
+                             err, sizeof(err));
+        if (rc == 0) {
+            if (cred.drop_user)
+                uid = cred.uid;
+            if (cred.drop_group)
+                gid = cred.gid;
+            if (geteuid() == 0 && (uid != (uid_t)-1 || gid != (gid_t)-1) &&
+                chown(svc->notify_path, uid, gid) != 0)
+                return -errno;
+        }
+        /* A name that does not resolve fails this start later, with the name
+         * in the message. The channel staying root-owned is the honest state
+         * until then. */
+    }
+    if (chmod(svc->notify_path, 0600) != 0)
+        return -errno;
+    return 0;
+}
+
+/* The stale file under this name may also be one this manager handed to the
+ * unit's identity on a previous start; that one is still ours to replace. */
+static int hs_notify_clear(struct hs_service *svc)
+{
+    struct hs_cred cred;
+    char err[128];
+
+    if ((svc->cfg.exec_user || svc->cfg.exec_group) &&
+        hs_cred_resolve(svc->cfg.exec_user, svc->cfg.exec_group, &cred, err,
+                        sizeof(err)) == 0 &&
+        cred.drop_user)
+        return hs_socket_file_clear_owned(svc->notify_path, cred.uid);
+    return hs_socket_file_clear(svc->notify_path);
+}
+
 int hs_notify_open(struct hs_service *svc)
 {
     struct sockaddr_un addr;
     size_t path_len;
     int one = 1;
     int fd;
+    int rc;
 
     if (!svc)
         return -EINVAL;
@@ -212,8 +270,20 @@ int hs_notify_open(struct hs_service *svc)
         return -ENAMETOOLONG;
     /* A path left by a previous generation is ours to reuse: it cannot be
      * bound twice, and refusing to start over a stale socket would make the
-     * first crash permanent. */
-    (void)unlink(svc->notify_path);
+     * first crash permanent. Ours means a socket owned by this manager -- the
+     * same rule the listener files already follow, and for the same reason: a
+     * regular file, a directory or someone else's socket under this name is a
+     * collision to report, not a thing for PID 1 to delete. */
+    rc = hs_notify_clear(svc);
+    if (rc == -EEXIST) {
+        hs_log(HS_LOG_ERR,
+               "service %s: %s is not a socket this manager owns, refusing "
+               "to replace it",
+               svc->name, svc->notify_path);
+        return rc;
+    }
+    if (rc < 0)
+        return rc;
 
     fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
@@ -233,9 +303,24 @@ int hs_notify_open(struct hs_service *svc)
         (void)close(fd);
         return -err_save;
     }
-    /* The channel is a root-only door: the service runs as root and so does
-     * the manager, and the socket conveys "this pid is up". */
-    (void)chmod(svc->notify_path, 0600);
+    /* Who may write here is decided by User=: the socket is created root-owned
+     * and then handed to the unit's own identity, or the service could not
+     * reach the door that tells the manager it is up. */
+    rc = notify_owner(svc);
+    if (rc != 0) {
+        (void)close(fd);
+        (void)hs_socket_file_clear(svc->notify_path);
+        return rc;
+    }
+    /* What this run created, kept for the close: the name can be replaced
+     * while the unit runs, and removing the replacement would delete a file
+     * that was never ours. */
+    rc = hs_socket_file_identify(svc->notify_path, &svc->notify_dev,
+                                 &svc->notify_ino);
+    if (rc != 0) {
+        (void)close(fd);
+        return rc;
+    }
     svc->notify_fd = fd;
     return 0;
 }
@@ -261,7 +346,10 @@ void hs_notify_close(struct hs_service *svc)
         svc->notify_fd = -1;
     }
     if (svc->notify_path[0] != '\0') {
-        (void)unlink(svc->notify_path);
+        /* Only while the name still means the socket this generation bound:
+         * anything else under it belongs to somebody who put it there. */
+        hs_socket_file_remove(svc->notify_path, svc->notify_dev,
+                              svc->notify_ino);
         svc->notify_path[0] = '\0';
     }
 }
