@@ -63,12 +63,18 @@ bool hs_notify_peer_ok(bool have_cred, pid_t peer, pid_t want)
 
 static void report_ready(struct hs_service *svc)
 {
-    if (svc->rt.state != HS_SVC_STARTING) {
+    int rc = hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+
+    /* Let the table decide, so "already ready" is not read here as "wrong":
+     * a daemon that notifies twice is behaving normally, and a warning for it
+     * is the log learning to lie about the state machine. */
+    if (rc == -EALREADY)
+        return;
+    if (rc != 0) {
         hs_log(HS_LOG_WARN, "service %s: READY=1 while %s, ignored", svc->name,
                hs_state_name(svc->rt.state));
         return;
     }
-    (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
     hs_log(HS_LOG_NOTICE, "service %s: ready", svc->name);
     /* Ready is the moment the start-up commands have something to talk to. */
     if (hs_start_post_begin(svc) < 0)

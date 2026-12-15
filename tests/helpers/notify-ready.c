@@ -54,6 +54,13 @@ int main(int argc, char **argv)
         (void)close(fd);
         return 5;
     }
+    /* NOTIFY_TWICE: the same message again. A daemon that notifies twice is
+     * behaving normally, so the manager is expected to stay quiet. */
+    if (getenv("NOTIFY_TWICE") != NULL &&
+        sendto(fd, msg, len, 0, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        (void)close(fd);
+        return 5;
+    }
     (void)close(fd);
     for (;;)
         pause();
