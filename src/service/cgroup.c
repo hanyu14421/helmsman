@@ -226,8 +226,17 @@ int hs_cgroup_unit_setup(struct hs_service *svc)
  * tasks leave when they are next scheduled. Asking cgroup.events on the next
  * line answers "populated 1" for a subtree whose every member is already
  * dying, and the release then reports stragglers that do not exist and gives
- * up a directory it could have removed. 5ms a try, 20 tries: long enough for a
- * task to get through the scheduler, short enough not to hold the loop.
+ * up a directory it could have removed. 5ms a try, 20 tries.
+ *
+ * That wait is synchronous and runs in the loop: it holds the loop for up to
+ * 100ms per released scope, and services stopped together queue behind one
+ * another. Said plainly because an earlier version of this comment claimed the
+ * opposite. The trade is still the one made: the stop that got here has just
+ * spent up to TimeoutStopSec= waiting for a service that did not want to go,
+ * so 100ms is not the delay anyone feels, and the honest alternative -- a timer
+ * that retries the release, or a poll on cgroup.events -- buys that latency
+ * back by putting a state machine on the release path, where a mistake leaves
+ * a directory that nobody is looking at.
  */
 #define HS_REAP_TRIES 20
 #define HS_REAP_NS 5000000L

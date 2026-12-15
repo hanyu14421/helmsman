@@ -601,7 +601,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 释放只有一个口：`hs_service_after_stop()` 里的 `hs_cgroup_unit_release()`。它绕不过去——干净退出、崩溃、启动失败、被请求停止，四条路都到这里；重启也一样，旧目录先清、新一代再建，所以两代进程不会共用一个目录。先按本单元的 `KillMode=` 收尸（`control-group`/`mixed` 优先用 `cgroup.kill`，没有它才逐个 pid），再 `rmdir`；**收不干净就留着目录并 WARN**，报出还剩几个、留在哪——把目录删掉等于把证据删掉。
 
-`cgroup.kill` 是投递，不是事实：写进去只是把 SIGKILL 交给内核，任务要等到下一次被调度才离开，紧跟着读 `cgroup.events` 会得到 `populated 1`——那是一个正在死掉的子树，不是留下来的进程。所以杀掉之后有界地等：5 ms 一次、20 次，等到它空下来再判。而"读不到列表"是第三种答案，不是"还剩一个"：早先把 `hs_scope_pids()` 的失败折成 `return 1`，日志就会打出 `1 process(es) outlived the stop`——一个由 errno 编出来的数字，把读日志的人指错方向。现在三条答案分开：0 干净、`n` 还剩几个、-1 读不到（WARN 说"读不到，目录留着，停止可能没到齐"）。`KillMode=process`/`none` 的单元不强杀（那是单元自己说的"外面这些是我的事"），只报告。
+`cgroup.kill` 是投递，不是事实：写进去只是把 SIGKILL 交给内核，任务要等到下一次被调度才离开，紧跟着读 `cgroup.events` 会得到 `populated 1`——那是一个正在死掉的子树，不是留下来的进程。所以杀掉之后有界地等：5 ms 一次、20 次，等到它空下来再判。这个等待是同步的、在主循环里：每个被释放的作用域最多挡住循环 100 ms，多个服务同时停止会依次排队。取舍认了——走到这里的停止刚才已经花掉最多 `TimeoutStopSec=` 等一个不肯走的服务，100 ms 不是能感觉到的延迟；而"不等"或"挪到循环外等"（定时器重试释放、`cgroup.events` 的 poll）要把状态机搬到释放路径上，那里的一个错误会留下一个没人再看一眼的目录。而"读不到列表"是第三种答案，不是"还剩一个"：早先把 `hs_scope_pids()` 的失败折成 `return 1`，日志就会打出 `1 process(es) outlived the stop`——一个由 errno 编出来的数字，把读日志的人指错方向。现在三条答案分开：0 干净、`n` 还剩几个、-1 读不到（WARN 说"读不到，目录留着，停止可能没到齐"）。`KillMode=process`/`none` 的单元不强杀（那是单元自己说的"外面这些是我的事"），只报告。
 
 `ExecStop=` 与 `ExecReload=` 不进这个 cgroup：它们是管理器自己的手，一个马上要被 `cgroup.kill` 清空的目录里不该握着停止命令。`ExecStartPre=` 与 `ExecStartPost=` 进，与主进程同命。
 

@@ -100,6 +100,15 @@ static int whole(struct hs_service *svc, int sig)
     if (svc->cg_miss)
         return group(svc->pid, sig);
 
+    /* SIGKILL goes through cgroup.kill when the kernel has it: one write, and
+     * the kernel walks the subtree itself. Reading the list and signalling
+     * each pid is not the same act -- between the read and the last signal the
+     * service can fork again, and a child forked there is never named. That is
+     * the one thing this file exists to prevent, so the atomic path is used
+     * for the signal where it matters and nothing else is substituted for it. */
+    if (sig == SIGKILL && svc->cg.have_kill)
+        return hs_scope_kill(&svc->cg);
+
     if (hs_scope_pids(&svc->cg, &pids, &n) != 0)
         return group(svc->pid, sig);
     /* The kernel lists the subtree in creation order; a parent that goes first

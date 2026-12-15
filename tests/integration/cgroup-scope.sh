@@ -64,6 +64,13 @@ stub patient.service 0
 # Says it is populated and then makes its process list unreadable.
 stub unreadable.service 0
 stub done.service 0
+# Has cgroup.kill, and ignores SIGTERM: the only way to end it is the upgrade.
+# The file is made with the stub because have_kill is read when the manager
+# loads the unit, before the first start -- a scope its own setup makes. Can a
+# fake file lie here? It can: writing "1" ends nothing. That is why the
+# assertion is about the write, not about the process going away.
+stub hardcase.service 0
+: >"$cg/hardcase.service/cgroup.kill"
 # Two names that one lossy transliteration would have merged into one.
 stub 'a%3ab.service' 0
 stub a_b.service 0
@@ -114,6 +121,14 @@ cat >"$units/done.service" <<UNIT
 Type=oneshot
 RemainAfterExit=no
 ExecStart=/bin/true
+UNIT
+
+cat >"$units/hardcase.service" <<UNIT
+[Service]
+Type=simple
+KillMode=control-group
+TimeoutStopSec=200ms
+ExecStart=/bin/sh -c 'echo \$\$ > $wrk/hardcase.pid; trap "" TERM; while :; do sleep 0.05; done'
 UNIT
 
 cat >"$units/a:b.service" <<UNIT
@@ -251,6 +266,29 @@ done
 sleep 0.3
 grep -q "done.service: .*does not hold this process" "$wrk/mgr.log" &&
     fail "a oneshot that finished was reported as a scope that does not hold it"
+
+# --- SIGKILL goes through cgroup.kill, not a walk over a list ------------
+# A list is read and then signalled pid by pid; anything forked in between is
+# never named. cgroup.kill is one write and the kernel does the walking, so the
+# upgrade must use it -- a unit that ignores SIGTERM is the case that can tell
+# the two apart, because only one of them leaves the file written.
+start hardcase.service
+i=0
+while [ ! -f "$wrk/hardcase.pid" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "the hard case never ran"
+    sleep 0.05
+done
+hard=$(cat "$wrk/hardcase.pid")
+echo "$hard" >>"$cg/hardcase.service/cgroup.procs"
+"$ctl" --socket="$ctl_sock" stop hardcase.service >/dev/null 2>&1 &
+sleep 0.8
+[ "$(cat "$cg/hardcase.service/cgroup.kill")" = "1" ] ||
+    fail "the SIGKILL upgrade walked a pid list instead of writing cgroup.kill"
+# The stub does not end anything when that file is written, so the process is
+# taken out by hand; the assertion above was the whole point of this case.
+kill -9 "$hard" 2>/dev/null || true
+sleep 0.2
 
 # --- a stop that is over is waited for, not declared over ---------------
 start patient.service
