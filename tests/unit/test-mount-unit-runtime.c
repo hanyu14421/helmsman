@@ -27,6 +27,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/statvfs.h>
 
 /* unshare() and CLONE_NEWNS sit behind _GNU_SOURCE, which this tree does not
  * take; the same treatment as pidfd in src/boot/leftover-proc.c. */
@@ -136,6 +137,8 @@ static char tmpfs[] = "tmpfs";
 static char ramfs[] = "ramfs";
 static char bind_opt[] = "bind";
 static char bad_opt[] = "nosuchoption";
+static char ro[] = "ro";
+static char rw[] = "rw";
 
 /* One unit, nothing else: name, kind and the [Mount] keys. */
 static void unit(struct hs_service *svc, char *where, char *what, char *type)
@@ -171,11 +174,11 @@ static void test_start_stop_tmpfs(void)
     HS_EQ_I64(hs_mount_unit_start(&svc), 0);
     HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_ALREADY);
 
-    HS_EQ_I64(hs_mount_unit_stop(&svc), 0);
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
     HS_EQ_I64(hs_mount_point(at), 0);
 
     /* Stopping what is not mounted is the answer we wanted, not an error. */
-    HS_EQ_I64(hs_mount_unit_stop(&svc), 0);
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
     HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_NOTMOUNTED);
 }
 
@@ -195,7 +198,7 @@ static void test_start_makes_point(void)
 
     HS_EQ_I64(hs_mount_unit_start(&svc), 0);
     HS_EQ_I64(hs_mount_point(at), 1);
-    HS_EQ_I64(hs_mount_unit_stop(&svc), 0);
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
 }
 
 static void test_start_missing_parent(void)
@@ -234,7 +237,7 @@ static void test_start_bind_file(void)
     /* The bind's mountinfo entry names the filesystem underneath, not the
      * bound path, and that is not a drift. */
     HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_OK);
-    HS_EQ_I64(hs_mount_unit_stop(&svc), 0);
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
 }
 
 static void test_start_bad_option(void)
@@ -287,7 +290,7 @@ static void test_start_adopts_and_drifts(void)
     HS_EQ_I64(hs_mount_unit_start(&svc), 0);
     HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_DRIFT);
 
-    HS_EQ_I64(hs_mount_unit_stop(&svc), 0);
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
     HS_EQ_I64(hs_mount_point(at), 0);
 }
 
@@ -301,8 +304,105 @@ static void test_stop_plain_dir(void)
     make_dir(at);
     unit(&svc, at, none, tmpfs);
 
-    HS_EQ_I64(hs_mount_unit_stop(&svc), 0);
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
     HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_NOTMOUNTED);
+}
+
+static void test_reload_remounts(void)
+{
+    struct hs_service svc;
+    struct statvfs fs;
+    char at[320];
+
+    NEED_NS();
+    path(at, sizeof(at), "reload");
+    make_dir(at);
+    unit(&svc, at, none, tmpfs);
+    HS_EQ_I64(hs_mount_unit_start(&svc), 0);
+    HS_CHECK(statvfs(at, &fs) == 0);
+    HS_CHECK((fs.f_flag & ST_RDONLY) == 0);
+
+    /* Reload is the remount: the superblock stays and its options change,
+     * which is exactly what a reloaded unit file can ask for. */
+    svc.cfg.mount_options = ro;
+    HS_EQ_I64(hs_mount_unit_reload(&svc), 0);
+    HS_CHECK(statvfs(at, &fs) == 0);
+    HS_CHECK_MSG((fs.f_flag & ST_RDONLY) != 0, "still writable after ro");
+
+    svc.cfg.mount_options = rw;
+    HS_EQ_I64(hs_mount_unit_reload(&svc), 0);
+    HS_CHECK(statvfs(at, &fs) == 0);
+    HS_CHECK_MSG((fs.f_flag & ST_RDONLY) == 0, "still read-only after rw");
+
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
+}
+
+static void test_reload_needs_a_mount(void)
+{
+    struct hs_service svc;
+    char at[320];
+
+    NEED_NS();
+    path(at, sizeof(at), "unmounted");
+    make_dir(at);
+    unit(&svc, at, none, tmpfs);
+
+    /* Nothing is mounted there: a remount would be a mount with extra steps,
+     * and starting is the start's business. */
+    HS_EQ_I64(hs_mount_unit_reload(&svc), -ENOENT);
+    HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_NOTMOUNTED);
+}
+
+static void test_reload_cannot_change_type(void)
+{
+    struct hs_service svc;
+    char at[320];
+
+    NEED_NS();
+    path(at, sizeof(at), "retype");
+    make_dir(at);
+    unit(&svc, at, none, tmpfs);
+    HS_EQ_I64(hs_mount_unit_start(&svc), 0);
+
+    /* A remount keeps the superblock, so a changed Type= is not something a
+     * reload can honour. It is reported, not refused: the unit is as mounted
+     * as it was, and a type change needs a stop and a start. */
+    svc.cfg.mount_type = ramfs;
+    HS_EQ_I64(hs_mount_unit_reload(&svc), 0);
+    HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_DRIFT);
+    HS_EQ_I64(hs_mount_point(at), 1);
+
+    svc.cfg.mount_type = tmpfs;
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), 0);
+}
+
+static void test_stop_detaches_when_shutdown(void)
+{
+    struct hs_service svc;
+    char at[320];
+    char held[360];
+    int fd;
+
+    NEED_NS();
+    path(at, sizeof(at), "busy");
+    make_dir(at);
+    unit(&svc, at, none, tmpfs);
+    HS_EQ_I64(hs_mount_unit_start(&svc), 0);
+    (void)snprintf(held, sizeof(held), "%s/held", at);
+    fd = open(held, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+    HS_CHECK_MSG(fd >= 0, "%s", held);
+
+    /* A file held open inside it is what EBUSY is made of. Outside shutdown
+     * the key decides, and it says no. */
+    HS_EQ_I64(hs_mount_unit_stop(&svc, false), -EBUSY);
+    HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_EBUSY);
+
+    /* During shutdown the unit is not allowed to keep the machine up: the
+     * detach is the fallback DESIGN 11.4 gives every mount. */
+    HS_EQ_I64(hs_mount_unit_stop(&svc, true), 0);
+    HS_EQ_I64((int)svc.mount_reason, (int)HS_MOUNT_DETACHED);
+    if (fd >= 0)
+        (void)close(fd);
 }
 
 static void test_swap_needs_a_device(void)
@@ -342,6 +442,10 @@ static const struct hs_test_case cases[] = {
     {"start-bad-option", test_start_bad_option},
     {"start-adopts-and-drifts", test_start_adopts_and_drifts},
     {"stop-plain-dir", test_stop_plain_dir},
+    {"reload-remounts", test_reload_remounts},
+    {"reload-needs-a-mount", test_reload_needs_a_mount},
+    {"reload-cannot-change-type", test_reload_cannot_change_type},
+    {"stop-detaches-when-shutdown", test_stop_detaches_when_shutdown},
     {"swap-needs-a-device", test_swap_needs_a_device},
     {"reason-names", test_reason_names},
 };

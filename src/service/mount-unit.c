@@ -30,7 +30,11 @@ int hs_service_mount_start(struct hs_service *svc)
 
 int hs_service_mount_stop(struct hs_service *svc)
 {
-    (void)hs_mount_unit_stop(svc);
+    /* During shutdown the key is not consulted: the machine has to be able to
+     * go down even if a unit wrote LazyUnmount=no (DESIGN 11.4). */
+    bool detach_ok = svc->sup && svc->sup->shutting_down;
+
+    (void)hs_mount_unit_stop(svc, detach_ok);
     /* Either way the unit is no longer mounted by us, so the state is stopped;
      * a busy umount is recorded in mount_reason, where `status` reads it,
      * rather than invented as a fifth state. */

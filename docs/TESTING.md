@@ -154,12 +154,18 @@ namespace（root 走 `CLONE_NEWNS`；非 root 先 `CLONE_NEWUSER` 并把 uid/gid
 | `start-bad-option` | `Options=nosuchoption` 且 `SloppyOptions=no` → `-EINVAL`、reason = `badopt`、没挂上；`SloppyOptions=yes` 时不由我们拒（reason 不是 `badopt`），选项仍转给文件系统，"`discard`"和错字形态相同，只有 `mount(2)` 分得开 |
 | `start-adopts-and-drifts` | 手动挂一个 tmpfs 后再 start：同 `what`/`fstype` → `already`；换 `Type=` → 仍启动但 reason = `drift`，且**不 remount** |
 | `stop-plain-dir` | 普通目录上 stop 返回 0、reason = `notmounted`（"已经没了"就是我们要的结果） |
+| `reload-remounts` | reload 时把 `Options=` 改成 `ro`：`statvfs` 的 `ST_RDONLY` 上来；再 `rw` 又下去（钉住 `MS_REMOUNT` 真的在位，去掉它是红的） |
+| `reload-needs-a-mount` | 没挂在那儿时 reload 是 `-ENOENT` + `notmounted`：remount 不该顺手变成一次 mount |
+| `reload-cannot-change-type` | `Type=` 从 tmpfs 改成 ramfs → 返回 0、reason = `drift`、仍然挂着（超级块不换，留给 stop 加 start） |
+| `stop-detaches-when-shutdown` | 打开挂载点里的文件造 `EBUSY`：`detach_ok=false` 时失败且 reason = `ebusy`；`=true`（关机）时成功且 reason = `detached` |
 | `swap-needs-a-device` | `HS_SKIP`：swap 要真的块设备或带签名的 swap 文件，命名空间里没有 |
 | `reason-names` | 12 个 reason 每个都有非空名字、且两两不同（`status` 打印这些，同一个"失败"两种拼法是等着被报的 bug） |
 
-两个变异确认过这组能红：把 adopt 分支短路（`if (false)`）→ `start-adopts-and-drifts` 红；
+四个变异确认过这组能红：把 adopt 分支短路（`if (false)`）→ `start-adopts-and-drifts` 红；
 让 `make_point()` 直接返回 0 → `start-missing-parent` 仍绿，但 `start-makes-point` 红
-（说明第二个断言真的在测"建出来"这一步，而不是测 `mount(2)` 会失败）。
+（说明第二个断言真的在测"建出来"这一步，而不是测 `mount(2)` 会失败）；
+`MS_REMOUNT` 从 remount 的 flags 里拿掉 → `reload-remounts` 红；
+把关机覆盖从 `EBUSY` 分支里删掉 → `stop-detaches-when-shutdown` 红。
 
 还有一条**故意没进自动化**：`Where=` 指向一个已存在的符号链接时拒载（`reason=symlink`）。
 它需要真的建一个链接，而 `test-mount-point` 的 `where-ok` 已经把

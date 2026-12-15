@@ -88,6 +88,7 @@ enum hs_mount_reason {
     HS_MOUNT_ENOTSUP,
     HS_MOUNT_SYMLINK,
     HS_MOUNT_NOTMOUNTED,
+    HS_MOUNT_DETACHED, /* busy, and the lazy fallback took the last layer */
     HS_MOUNT_EIO,
 };
 
@@ -102,6 +103,18 @@ struct hs_service;
  * -errno means it is not, and the reason says which step refused. A .swap unit
  * goes through swapon(2)/swapoff(2) instead. */
 int hs_mount_unit_start(struct hs_service *svc);
-int hs_mount_unit_stop(struct hs_service *svc);
+
+/* `detach_ok` is the shutdown override: during shutdown LazyUnmount= is not
+ * consulted, so a unit that wrote `no` cannot leave the machine stuck on
+ * EBUSY (DESIGN 11.4). Outside shutdown it is false and the key decides. */
+int hs_mount_unit_stop(struct hs_service *svc, bool detach_ok);
+
+/* Reload is the remount, and the only place this tree sets MS_REMOUNT: the
+ * loader drops `remount` from Options= for exactly that reason. What= and
+ * Type= are NULL in the call -- the options of what is already mounted are
+ * being changed, not a new mount made. A changed Type= is not a remount (the
+ * superblock stays), so it is reported and left for a stop and a start.
+ * -EOPNOTSUPP for swap, -ENOENT when it is not mounted. */
+int hs_mount_unit_reload(struct hs_service *svc);
 
 #endif

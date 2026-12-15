@@ -31,6 +31,14 @@ int hs_supervisor_reload_unit(struct hs_supervisor *sup,
 
     if (!sup || !svc)
         return -EINVAL;
+    if (svc->cfg.kind == HS_UNIT_MOUNT) {
+        /* A mount has no command to ask: reload is the remount, and the only
+         * place MS_REMOUNT appears in this tree. Nothing changes state -- a
+         * failed remount leaves the unit as mounted as it was. */
+        if (svc->rt.state != HS_SVC_STARTED)
+            return -EBUSY;
+        return hs_mount_unit_reload(svc);
+    }
     if (!svc->cfg.exec_reload)
         return -EOPNOTSUPP;
     /* Reloading a unit that is not up has no meaning: there is no process to

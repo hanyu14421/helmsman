@@ -90,6 +90,8 @@ const char *hs_mount_reason_name(enum hs_mount_reason r)
         return "symlink";
     case HS_MOUNT_NOTMOUNTED:
         return "notmounted";
+    case HS_MOUNT_DETACHED:
+        return "detached";
     case HS_MOUNT_EIO:
         break;
     }
@@ -333,7 +335,63 @@ int hs_mount_unit_start(struct hs_service *svc)
     return verify_after_mount(svc);
 }
 
-int hs_mount_unit_stop(struct hs_service *svc)
+int hs_mount_unit_reload(struct hs_service *svc)
+{
+    const struct hs_service_config *cfg;
+    struct hs_mount_info mi;
+    char data[HS_MOUNT_DATA_MAX];
+    unsigned long flags;
+    bool unknown = false;
+    int rc;
+
+    if (!svc)
+        return -EINVAL;
+    cfg = &svc->cfg;
+    svc->mount_reason = HS_MOUNT_OK;
+
+    if (is_swap(cfg)) {
+        /* A swap area has no mount table entry to re-read, and swapon(2) takes
+         * no options: nothing about it can be changed by reloading. */
+        return -EOPNOTSUPP;
+    }
+    if (hs_mount_point(cfg->mount_where) != 1) {
+        svc->mount_reason = HS_MOUNT_NOTMOUNTED;
+        return -ENOENT;
+    }
+    /* A remount keeps the superblock, so it cannot turn one filesystem into
+     * another; a unit whose Type= changed needs a stop and a start. Reported
+     * rather than refused: the unit is as mounted as it was, and reload is not
+     * where a type change was ever going to happen. */
+    if (hs_mount_info(cfg->mount_where, &mi) == 1 && cfg->mount_type &&
+        cfg->mount_type[0] && strcmp(mi.fstype, cfg->mount_type) != 0) {
+        svc->mount_reason = HS_MOUNT_DRIFT;
+        hs_log(HS_LOG_WARN,
+               "mount unit %s: reload cannot turn %s into %s; stop and start "
+               "it", svc->name, mi.fstype, cfg->mount_type);
+        return 0;
+    }
+    flags = hs_mount_flags(cfg->mount_options, data, sizeof(data), &unknown);
+    if (unknown && !cfg->mount_sloppy) {
+        svc->mount_reason = HS_MOUNT_BADOPT;
+        hs_log(HS_LOG_ERR,
+               "mount unit %s: Options= names something mount(2) does not "
+               "know; SloppyOptions= would keep it", svc->name);
+        return -EINVAL;
+    }
+    rc = mount(NULL, cfg->mount_where, NULL, MS_REMOUNT | flags,
+               data[0] ? data : NULL);
+    if (rc != 0) {
+        svc->mount_reason = reason_of(errno);
+        hs_log_errno(HS_LOG_ERR, errno, "mount unit %s: remount %s",
+                     svc->name, cfg->mount_where);
+        return -errno;
+    }
+    hs_log(HS_LOG_NOTICE, "mount unit %s: remounted %s", svc->name,
+           cfg->mount_where);
+    return 0;
+}
+
+int hs_mount_unit_stop(struct hs_service *svc, bool detach_ok)
 {
     const struct hs_service_config *cfg;
     int mounted;
@@ -370,11 +428,17 @@ int hs_mount_unit_stop(struct hs_service *svc)
     if (cfg->mount_force_unmount)
         flags |= MNT_FORCE;
     if (umount2(cfg->mount_where, flags) != 0) {
-        if (errno == EBUSY && cfg->mount_lazy_unmount) {
-            /* Asked for in advance, so it is not a failure: detach and let the
-             * users keep their handles. */
-            if (umount2(cfg->mount_where, flags | MNT_DETACH) == 0)
+        if (errno == EBUSY && (cfg->mount_lazy_unmount || detach_ok)) {
+            /* Asked for in advance -- by the unit, or by the shutdown that
+             * cannot wait -- so it is not a failure: detach and let the users
+             * keep their handles until they close them. */
+            if (umount2(cfg->mount_where, flags | MNT_DETACH) == 0) {
+                svc->mount_reason = HS_MOUNT_DETACHED;
+                hs_log(HS_LOG_NOTICE,
+                       "mount unit %s: %s was busy, detached", svc->name,
+                       cfg->mount_where);
                 return 0;
+            }
         }
         svc->mount_reason = reason_of(errno);
         /* Who is holding it is not answerable here: each process's mountinfo is

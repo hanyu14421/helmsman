@@ -899,7 +899,11 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 与**运行期**（`src/mount/unit.c` 的 `hs_mount_unit_start/stop`，接在 `src/service/mount-unit.c`：建挂载点、adopt 比 `what`/`fstype`、`DirectoryMode=`、`LazyUnmount=`/`ForceUnmount=`/`SloppyOptions=`/`DeviceWait=`、`Type=swap` 走 `swapon(2)`/`swapoff(2)`、挂完回问 statx 加 mountinfo）。
 
-还没接的两层：**reload 的 `remount`** 与**关机路径（§11.4）**。两块都后置，理由不是难度，而是"`remount` 只有 reload 一个来源"这条约定要先有个"reload 来了"的时机才谈得上实现。本节是契约：剩下的实现按它来，写歪了是代码错。
+**reload 就是 remount**：`hs_mount_unit_reload()` 用 `mount(NULL, where, NULL, MS_REMOUNT | flags, data)`——`What=`/`Type=` 传 `NULL`，改的是已经挂上的那个超级块的选项，不是再挂一个。所以 `Type=` 变了不是 reload 能兑现的事（超级块不会换），报 `drift` 加一行 WARN，留给 stop 加 start；`remount` 在 `Options=` 里被丢弃（加载层已经这么做），MS_REMOUNT 在这棵树里只有这一个来源。reload 失败不改状态：一个 remount 没成的 `.mount` 和 reload 之前一样是挂着的。
+
+**关机时不看 `LazyUnmount=`**：`hs_mount_unit_stop()` 的第二个参数是关机覆盖（`hs_service_mount_stop()` 在 `shutting_down` 时置真），`EBUSY` 上一律允许 `MNT_DETACH`。理由在 §11.4：写 `no` 的单元不能让整台机器卡在 EBUSY 上，而那时已经没人能改配置。走了懒路径的记为 `detached`，不是 `ok`——报告里"卸掉了"和"先脱开、引用消失后内核收尾"不是同一句话。
+
+本节是契约：实现按它来，写歪了是代码错。
 
 **`statx` 的结构体是我们自己写的**（`src/mount/mp.c` 的 `struct hs_statx`，`hs_static_assert` 钉住 256 字节）。理由和 `syscall(2)` 一样：glibc 把 `statx`、`STATX_*` 和 `STATX_ATTR_MOUNT_ROOT` 全藏在 `_GNU_SOURCE` 后面，而本树只取 `_POSIX_C_SOURCE`（§3.2）。它是 `include/uapi/linux/stat.h` 的布局，字段只增不改，所以断言大小是这里正确的检查方式；换成 "include 不到就退回设备号" 会把"这台机器答不了"和"这里没挂"合成同一个答案。
 
@@ -1003,7 +1007,7 @@ Type = swap
 - **认不出的选项要拒载，不要静默丢**：`nosymfollow` 在 5.10 以下不存在，静默丢掉等于给了运维一个比他要求的更宽的挂载。不带 `=` 的未知选项一律 `failed(badopt)`；带 `=` 的才当数据交给内核。
 - **`options=remount` 只有 reload 一个来源**：reload 走 remount，`options=` 里写 `remount` 丢弃并打 WARN。systemd 是无条件 `strprepend(&opts, "remount,")`，于是 `Options=remount` 会拼出 `remount,remount`——它靠 `mount(8)` 容忍。我们不走 helper，容忍不是我们能借的，所以必须自己定来源。
 
-**四态 + reason，不加第五态**：`unmounted → mounting → mounted | failed`，stop 走 `mounted → unmounting → unmounted`。`reason` 取 `already`/`symlink`/`badtype`/`enoent`/`ebusy`/`eperm`/`eio`/`badopt`/`notmounted`/`enotsup`。`failed` 必须带 reason：挂载失败的信息量在 errno 和"卡在哪一步"上，不在"失败"两个字上。
+**四态 + reason，不加第五态**：`unmounted → mounting → mounted | failed`，stop 走 `mounted → unmounting → unmounted`。`reason` 取 `already`/`symlink`/`badtype`/`enoent`/`ebusy`/`eperm`/`eio`/`badopt`/`notmounted`/`enotsup`/`detached`。`failed` 必须带 reason：挂载失败的信息量在 errno 和"卡在哪一步"上，不在"失败"两个字上。
 
 **四态落在哪里**：`.mount` 不往状态机里加状态，四态是既有状态机的读法——`unmounted` 是 `stopped`，`mounting` 是 `starting`，`mounted` 是 `started`，`failed` 是 `stopped` 带一个非 `ok` 的 reason。reason 单独一个枚举（`enum hs_mount_reason`，`include/helmsman/mount.h`）而不是塞进 `hs_stop_reason`："挂载失败在哪个 errno 上"和"服务为什么停"是两个问题，混成一个枚举会让两边都得容纳对方的取值。`hs_service_announce()` 因此对 `.mount` 发挂载的 reason，事件流里 `failed(busy)` 的括号里就是它。
 
