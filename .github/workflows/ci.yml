@@ -47,9 +47,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-13 clang meson ninja-build pkg-config python3
+          bash .github/scripts/apt-install.sh gcc-13 clang meson ninja-build pkg-config python3
 
       - name: Verify architecture and record environment
         shell: bash
@@ -215,10 +213,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc libc6-dev meson ninja-build pkg-config python3 \
-            e2fsprogs curl tar gzip qemu-system-x86
+          bash .github/scripts/apt-install.sh gcc libc6-dev meson ninja-build pkg-config python3 e2fsprogs curl tar gzip qemu-system-x86
 
       - name: Boot as PID 1 on a real kernel
         shell: bash
@@ -250,9 +245,7 @@ jobs:
       - name: Install Clang fuzzing toolchain
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang llvm lld meson ninja-build pkg-config python3
+          bash .github/scripts/apt-install.sh clang llvm lld meson ninja-build pkg-config python3
 
       # Fuzzing itself runs on demand (.github/workflows/fuzz.yml). This job
       # only keeps the targets from rotting between those runs.
@@ -299,9 +292,7 @@ jobs:
       - name: Install Clang sanitizer toolchain
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang llvm lld meson ninja-build pkg-config python3
+          bash .github/scripts/apt-install.sh clang llvm lld meson ninja-build pkg-config python3
 
       - name: Enable unprivileged user namespaces
         run: bash .github/scripts/enable-userns.sh
@@ -359,9 +350,7 @@ jobs:
       - name: Install GCC analysis toolchain
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-13 meson ninja-build pkg-config python3
+          bash .github/scripts/apt-install.sh gcc-13 meson ninja-build pkg-config python3
 
       - name: Configure and build with GCC analyzer
         shell: bash
@@ -404,10 +393,7 @@ jobs:
       - name: Install Clang analysis tools
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang clang-tools clang-tidy lld llvm \
-            meson ninja-build pkg-config python3
+          bash .github/scripts/apt-install.sh clang clang-tools clang-tidy lld llvm meson ninja-build pkg-config python3
 
       - name: Configure Clang analysis build
         shell: bash
@@ -463,9 +449,7 @@ jobs:
       - name: Install coverage toolchain
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-13 gcovr meson ninja-build pkg-config python3
+          bash .github/scripts/apt-install.sh gcc-13 gcovr meson ninja-build pkg-config python3
 
       - name: Enable unprivileged user namespaces
         run: bash .github/scripts/enable-userns.sh
