@@ -13,6 +13,7 @@
  * no job objects, no queues of transitions.
  */
 #include "helmsman/compat.h"
+#include "helmsman/install.h"
 #include "helmsman/log.h"
 #include "helmsman/service.h"
 #include "helmsman/supervise.h"
@@ -110,6 +111,85 @@ static bool has_service(struct hs_service **list, size_t n,
             return true;
     }
     return false;
+}
+
+/* RequiresMountsFor= names paths, and a path is not a unit: what the unit
+ * needs is whoever mounts that path, or any of its parents, because opening
+ * /srv/data walks through /srv. The name for a path is exactly what a mount
+ * unit's own name would be (hs_unit_mount_name: the escaped Where=), so the
+ * resolution is the one Requires= already does once the translation is made.
+ *
+ * A path with no unit behind it is skipped, not refused: systemd ignores it
+ * too, and a tree whose fstab does not mount half the paths a unit mentions
+ * would otherwise refuse to load the unit at all. A relative path is a
+ * warning for the same reason it is a warning in systemd -- it cannot name a
+ * mount point, so there is nothing to resolve. */
+static int link_mounts_for(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    const struct hs_strvec *paths = &svc->cfg.requires_mounts_for;
+    size_t i;
+    int rc = 0;
+
+    for (i = 0; i < paths->len; i++) {
+        char dir[512];
+        const char *path = paths->items[i];
+
+        if (path[0] != '/') {
+            hs_log(HS_LOG_WARN,
+                   "service %s: RequiresMountsFor= wants an absolute path, "
+                   "ignoring %s",
+                   svc->name, path);
+            continue;
+        }
+        if (strlen(path) >= sizeof(dir)) {
+            hs_log(HS_LOG_WARN,
+                   "service %s: RequiresMountsFor= path too long, ignoring %s",
+                   svc->name, path);
+            continue;
+        }
+        (void)snprintf(dir, sizeof(dir), "%s", path);
+        for (;;) {
+            char esc[HS_UNIT_NAME_MAX];
+            char name[HS_UNIT_NAME_MAX + 8];
+            struct hs_service *dep;
+
+            /* "/" has no name of its own: the root is mounted by definition
+             * and there is no unit to depend on. */
+            if (strcmp(dir, "/") == 0 || dir[1] == '\0')
+                break;
+            if (!hs_unit_name_escape(dir, esc, sizeof(esc))) {
+                hs_log(HS_LOG_WARN,
+                       "service %s: RequiresMountsFor= path does not fit a "
+                       "unit name, ignoring %s",
+                       svc->name, dir);
+                break;
+            }
+            (void)snprintf(name, sizeof(name), "%s.mount", esc);
+            dep = find_service(sup, name);
+            if (dep && dep != svc &&
+                !has_service(svc->req, svc->nreq, dep)) {
+                if (svc->nreq >= HS_DEPS_MAX) {
+                    hs_log(HS_LOG_ERR,
+                           "service %s: more than %d dependencies on %s",
+                           svc->name, HS_DEPS_MAX, name);
+                    svc->dep_missing = true;
+                    rc = -ENOSPC;
+                    break;
+                }
+                svc->req[svc->nreq++] = dep;
+            }
+            /* Up one level: stop at the first component. */
+            {
+                char *slash = strrchr(dir, '/');
+
+                if (!slash || slash == dir)
+                    dir[1] = '\0'; /* "/srv" -> "/", the loop ends above */
+                else
+                    *slash = '\0';
+            }
+        }
+    }
+    return rc;
 }
 
 /* Record "when that unit stops, this one stops too". PartOf= names are not
@@ -238,6 +318,12 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
          * edge in the stop table below. Appending to req is deliberate -- the
          * gate cares that it is started, not which key asked for it. */
         r = link_list(sup, svc, &svc->cfg.binds_to, svc->req, &svc->nreq, true);
+        if (rc == 0 && r < 0)
+            rc = r;
+        /* RequiresMountsFor= appends to req before the other gates are read:
+         * the mount is a hard requirement like any other Requires=, and a
+         * path that resolves to nothing adds nothing. */
+        r = link_mounts_for(sup, svc);
         if (rc == 0 && r < 0)
             rc = r;
         r = link_list(sup, svc, &svc->cfg.depends_ms, svc->mil, &svc->nmil, true);

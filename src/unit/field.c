@@ -56,6 +56,11 @@ const struct hs_field hs_service_fields[] = {
       "Stops when it stops, but does not start it. No build-up dependency."),
     F("Unit", "Wants", HS_FIELD_STRVEC, wants, NULL,
       "Soft dependency: try to start it, ignore its failure."),
+    F("Unit", "RequiresMountsFor", HS_FIELD_STRVEC, requires_mounts_for, NULL,
+      "Absolute paths that must be mounted before this unit starts. Each one "
+      "becomes a Requires= on whichever .mount unit provides it or any of its "
+      "parent directories -- opening /srv/data walks through /srv. A path no "
+      "unit mounts is ignored, not refused."),
     F("Unit", "Depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
       "Milestone dependency: it must reach started once, then it is "
       "forgotten. Its later failure does not affect this service. "

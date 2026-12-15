@@ -152,6 +152,11 @@ static void binds(struct hs_service *svc, const char *name)
     HS_REQUIRE(hs_strvec_push_dup(&svc->cfg.binds_to, name) == 0);
 }
 
+static void mounts_for(struct hs_service *svc, const char *path)
+{
+    HS_REQUIRE(hs_strvec_push_dup(&svc->cfg.requires_mounts_for, path) == 0);
+}
+
 static void part_of(struct hs_service *svc, const char *name)
 {
     HS_REQUIRE(hs_strvec_push_dup(&svc->cfg.part_of, name) == 0);
@@ -472,6 +477,46 @@ static void test_link_twice_is_idempotent(void)
     fixture_close(&f);
 }
 
+/* RequiresMountsFor= is a path, and a path is not a unit: it resolves to the
+ * unit that mounts it, or to the one that mounts its parent -- opening
+ * /srv/data walks through /srv. Two paths under the same parent reach the same
+ * unit and fold; a path nobody mounts adds nothing rather than failing the
+ * unit, and a relative path cannot name a mount point at all. */
+static void test_requires_mounts_for(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+    struct hs_service *data;
+    struct hs_service *srv;
+
+    HS_REQUIRE(fixture_open(&f));
+    srv = add(&f, "srv.mount", HS_SVC_TYPE_INTERNAL);
+    data = add(&f, "srv-data.mount", HS_SVC_TYPE_INTERNAL);
+    /* The path with a space in it is the same fact written twice: the name is
+     * the escaped one, so the lookup has to go through the escape too. */
+    (void)add(&f, "mnt-my%20data.mount", HS_SVC_TYPE_INTERNAL);
+    a = add(&f, "app.service", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(a != NULL && srv != NULL && data != NULL);
+    srv->cfg.kind = HS_UNIT_MOUNT;
+    data->cfg.kind = HS_UNIT_MOUNT;
+    /* Three levels up from nothing: srv-data-main.mount is not loaded, but
+     * the two ancestors above it are, so walking up is what finds them. */
+    mounts_for(a, "/srv/data/main");
+    mounts_for(a, "/srv");          /* srv.mount again: folds */
+    mounts_for(a, "/mnt/my data");  /* escaped name, not the literal one */
+    mounts_for(a, "/nowhere/deep"); /* no unit: ignored, not a failure */
+    mounts_for(a, "relative/dir");  /* not absolute: ignored, not a failure */
+
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    HS_EQ_U64(a->nreq, 3);
+    HS_EQ_PTR(a->req[0], data);
+    HS_EQ_PTR(a->req[1], srv);
+    HS_CHECK(a->dep_missing == false);
+    /* The requirement is the mount, not the service's own name. */
+    HS_EQ_U64(data->nrdep, 0);
+    fixture_close(&f);
+}
+
 /* A name typed with or without the suffix finds the same service: the command
  * line and the unit file disagree about it all the time. */
 static void test_find(void)
@@ -583,6 +628,7 @@ int main(int argc, char **argv)
         { "part_of_failure_takes_dependent", test_part_of_failure_takes_dependent },
         { "link_twice_is_idempotent", test_link_twice_is_idempotent },
         { "find", test_find },
+        { "requires_mounts_for", test_requires_mounts_for },
         { "link_edges", test_link_edges },
         { "too_many_deps", test_too_many_deps },
         { "stop_dependents_guards", test_stop_dependents_guards },

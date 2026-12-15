@@ -302,6 +302,7 @@ static inline bool is_failure(stopped_reason_t r) {
 | `PartOf=` | 只有反向停止：B 停 A 也停，但 A 不会因为 B 被启动；不建启动闸门 |
 | `Depends-ms=` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A。自有键，systemd 无对应 |
 | `Wants=` | 软依赖：A 等 B 尝试过（成功或失败），不因 B 失败而失败 |
+| `RequiresMountsFor=` | 写**路径**不写单元名：解析成 `Requires=`，指向挂载该路径（或其任一级父目录）的 `.mount` |
 | `After=` / `Before=` | 纯顺序，不建立依赖 |
 
 - 拓扑排序**只认依赖边**，不认"激活边"（socket → service）。
@@ -321,6 +322,7 @@ static inline bool is_failure(stopped_reason_t r) {
 - **启动边上的环是加载期结论**：`link_deps()` 末尾用三色 DFS 走一遍硬边与里程碑边，成环时把环上一次边写成 `a -> b` 记一条 ERR，并把环上的服务标 `dep_missing`——它们和"点名了一个不存在的目标"是同一种不可满足，`start` 因此返回 `-HS_EDEPFAILED`、记 `dependency-failed`，递归也就没有下一步可走。
 - **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 对象、没有转换队列。
 - **`Wants=` 也是走闸门，只是不等结果**：`hs_deps_gate()` 对被 `Wants=` 指向的单元调 `hs_supervisor_start_with_deps()`，返回值照样丢掉。绕开闸门（直接 `hs_supervisor_start()`）会让一个自身 `Requires=` 缺失的单元以 `started` 出现，而它下面什么都没有——之后每一条 `Requires=`/`PartOf=` 结论都建立在这个假状态上。代价是闸门可以被重入：加载期环检测只覆盖硬边与里程碑，`A Wants= B`、`B Wants= A` 是合法图。所以每条服务带一个 `gating` 位，闸门发现自己已经在被判定时返回 `-EAGAIN`（"上面那一帧正在回答"），环就此收敛；`tests/integration/wants-gate.sh` 两个场景各断言一次——缺依赖的不许起来、互相 `Wants=` 的必须都起来且管理器还在应答。
+- **`RequiresMountsFor=` 是路径的翻译，不是第二种依赖**：`/srv/data/main` 逐级往上试 `srv-data-main.mount`、`srv-data.mount`、`srv.mount`（打开一个路径要走过它的每一级父目录），命中哪个就把它**追加到同一条 `req` 数组**，于是闸门、失败传播、`HS_DEPS_MAX` 上限、去重全都复用 `Requires=` 的那一套，没有第二条路径。单元名用 `hs_unit_name_escape()`——和 `.mount` 文件名是同一个函数，所以 `RequiresMountsFor=/mnt/my data` 找的就是 `mnt-my%20data.mount`（两份转义会在第一次反查时就分叉，见 §10.5）。**没有单元挂这个路径就跳过**，不报错、不置 `dep_missing`：fstab 没管到的路径很常见，为此拒载整张图是把便利键变成陷阱；相对路径给一条 WARN 后同样跳过（它点在挂载点上没有意义）。`/` 没有单元名，不进链。
 - **缺 `Requires=` 目标**不是加载错误（文件可能只是没装），但服务被标 `dep_missing`，`start` 返回 `-HS_EDEPFAILED` 并记 `dependency-failed`。缺 `Wants=` 只警告。
 - **停止边只有一套，就是 `BindsTo=` / `PartOf=`**，存在 `svc->rdep` 里：
   - 显式停 B：先停 B 的停止边对端（子在父之前，递归），再停 B。
@@ -969,7 +971,7 @@ Type = swap
 规则，每条都要在加载期成立：
 
 - **节名 `[Mount]`**，与 `[Socket]`、`[Timer]` 同构：文件里出现哪个节就是哪种 kind，出现第二个 kind 的节在加载期报错（与现在 `socket_seen` 的判法一样）。
-- **文件名 = `Where=` 的 `%XX` 转义 + `.mount`**：`/srv/data` → `srv-data.mount`，`/mnt/my data` → `mnt-my%20data.mount`。文件名与 `Where=` 不一致就报错，并把正确名字写进诊断（`helmsman-check` 离线也能查）。单元名是依赖里的引用（`Requires=`、`Wants=`），名字和路径各说各话时 `RequiresMountsFor=` 就没有可靠的输入。
+- **文件名 = `Where=` 的 `%XX` 转义 + `.mount`**：`/srv/data` → `srv-data.mount`，`/mnt/my data` → `mnt-my%20data.mount`。文件名与 `Where=` 不一致就报错，并把正确名字写进诊断（`helmsman-check` 离线也能查）。单元名是依赖里的引用（`Requires=`、`Wants=`），名字和路径各说各话时 `RequiresMountsFor=` 就没有可靠的输入——反查已经落地（§7.1），它按的就是这个转义。
 - **swap 用 `What=` 命名**（`/dev/sda2` → `dev-sda2.swap`），**写 `Where=` 是错误**：swap 没有挂载点，硬给它一个只会让人以为它挂在那儿。
 - **键名只有一种拼写**：`What=`，不是 `what=`。我们自己加的键（`DeviceWait=`）用同一个形状，不因为"是自造的"就换成另一种风格。
 - **`Where=` 必须绝对、已简化、不含 `.`/`..`/`//`、不含符号链接**，四条都在加载期查，**不静默规范化**。规范化一次就等于允许两个名字指向同一个挂载点，而名字是依赖的输入。
@@ -1000,7 +1002,7 @@ Type = swap
 - **swap 是同一个 kind，不是第五种**：`Type=swap` 走 `swapon(2)`/`swapoff(2)`，判据不是路径而是 `/proc/swaps` 里有没有这个 `What=`（`is_swap`）。同一个理由：问机器，不问我们的记账。
 - **`DeviceWait=` 有界且只重试 `ENOENT`**：100ms 一次，上限即此值，到点 `reason=enoent`。`EACCES`、`ENOTBLK` 重试没有意义，等下去只是把"设备没来"说成"设备很慢"。faro 的 `device_wait_sec*10` 是同一个形状，这里把"只对 ENOENT"写明。
 - **不走 `mount(8)`，直接 `mount(2)`**：systemd 是 `exec MOUNT_PATH`（`/usr/bin/mount`）拼命令行，`-s` 对应 `SloppyOptions=`、`-w` 对应 `ReadWriteOnly=`。我们 exec 外部 helper 的代价是错误只能从文本里猜 errno，而 PID 1 起进程的每一处都要有所有者（§10.0.3）。所以这一层是**明确偏离**，代价照收：`SloppyOptions=` 由我们自己实现（认出不了的选项不拒载、降级保留），`-O no_netdev` 这类 helper 过滤器要自己写（S5.5 已经有一份）。
-- **命名转义只有一份实现**：`Where=/mnt/a b` 的单元名走 `%XX`，和 cgroup 的 `leaf_name()`（`src/service/cgroup.c`，现在是 `static`）是同一套规则——做 mount 时把它提成一个公共函数，两个调用方，不留第二份。faro 在 mount 用 systemd 的 `\x20`、在 cgroup 用另一套，同一棵树两套方言——等到 `RequiresMountsFor=` 要反查 `Where=`，就得实现两个解码器。
+- **命名转义只有一份实现**：`Where=/mnt/a b` 的单元名走 `%XX`，和 cgroup 的 `leaf_name()`（`src/service/cgroup.c`，现在是 `static`）是同一套规则——做 mount 时把它提成一个公共函数，两个调用方，不留第二份。faro 在 mount 用 systemd 的 `\x20`、在 cgroup 用另一套，同一棵树两套方言——`RequiresMountsFor=` 现在真的在反查 `Where=`（§7.1），省下的正是那两个解码器。
 
 **进字段表的方式**：九个键都进 `src/unit/field.c` 的 `[Mount]` 段，全部使用现有的 `hs_field_kind`（`STRING`×4、`BOOL`×3、`MODE`、`DURATION`），不新增种类；"文件名与 `Where=` 一致"放在加载器的语义检查里，`helmsman-check --fields` 一行不用改。
 

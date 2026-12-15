@@ -113,6 +113,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->part_of);
     hs_strvec_clear(&cfg->wants);
     hs_strvec_clear(&cfg->depends_ms);
+    hs_strvec_clear(&cfg->requires_mounts_for);
     hs_strvec_clear(&cfg->environment);
     hs_strvec_clear(&cfg->exec_start_pre);
     hs_strvec_clear(&cfg->exec_start_post);

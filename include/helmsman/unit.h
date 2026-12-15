@@ -146,6 +146,9 @@ struct hs_service_config {
     struct hs_strvec part_of;
     struct hs_strvec wants;
     struct hs_strvec depends_ms;
+    /* Not names but paths: resolved into units when the graph is built, by
+     * escaping each path the way a mount unit's name escapes its Where=. */
+    struct hs_strvec requires_mounts_for;
 
     /* [Service] */
     enum hs_service_type type;

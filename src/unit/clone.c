@@ -100,6 +100,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     Z(part_of);
     Z(wants);
     Z(depends_ms);
+    Z(requires_mounts_for);
     Z(environment);
     Z(exec_start_pre);
     Z(exec_start_post);
@@ -148,6 +149,8 @@ int hs_service_config_clone(struct hs_service_config *dst,
         (rc = clone_vec(&dst->part_of, &src->part_of)) != 0 ||
         (rc = clone_vec(&dst->wants, &src->wants)) != 0 ||
         (rc = clone_vec(&dst->depends_ms, &src->depends_ms)) != 0 ||
+        (rc = clone_vec(&dst->requires_mounts_for,
+                        &src->requires_mounts_for)) != 0 ||
         (rc = clone_vec(&dst->environment, &src->environment)) != 0 ||
         (rc = clone_vec(&dst->exec_start_pre, &src->exec_start_pre)) != 0 ||
         (rc = clone_vec(&dst->exec_start_post, &src->exec_start_post)) != 0 ||
