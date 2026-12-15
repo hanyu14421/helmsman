@@ -74,6 +74,10 @@ stub done.service 0
 # away.
 stub hardcase.service 0
 : >"$cg/hardcase.service/cgroup.kill"
+# Ends by itself and leaves a child behind: release runs from a crash, not from
+# a stop, and the wait must still be there.
+stub crash.service 0
+: >"$cg/crash.service/cgroup.kill"
 # Two names that one lossy transliteration would have merged into one.
 stub 'a%3ab.service' 0
 stub a_b.service 0
@@ -132,6 +136,14 @@ Type=simple
 KillMode=control-group
 TimeoutStopSec=200ms
 ExecStart=/bin/sh -c 'echo \$\$ > $wrk/hardcase.pid; trap "" TERM; while :; do sleep 0.05; done'
+UNIT
+
+cat >"$units/crash.service" <<UNIT
+[Service]
+Type=simple
+KillMode=control-group
+TimeoutStopSec=1s
+ExecStart=/bin/sh -c 'sleep 301 & while [ ! -f $wrk/crash.go ]; do sleep 0.02; done'
 UNIT
 
 cat >"$units/a:b.service" <<UNIT
@@ -292,6 +304,25 @@ sleep 0.8
 # taken out by hand; the assertion above was the whole point of this case.
 kill -9 "$hard" 2>/dev/null || true
 sleep 0.2
+
+# --- a crash with a leftover waits too -----------------------------------
+# Four ends reach release, not just a requested stop: this one is the service
+# exiting on its own while a child it started is still inside the scope. The
+# wait has to be here as much as it is behind a stop, and the flipper is what
+# makes the difference visible -- without the wait the answer is taken from the
+# first read, which still says 1.
+# The moment it ends is the test's to pick: the service spins until this file
+# appears, so the arrival of the exit cannot race the stub being set.
+# No start: the manager starts what it loads, and that instance is the one
+# that ends. Its own exit is the test's to pick -- it spins until this file
+# appears, so the exit cannot race the stub being set.
+echo "populated 1" >"$cg/crash.service/cgroup.events"
+( sleep 0.06; echo "populated 0" >"$cg/crash.service/cgroup.events" ) &
+: >"$wrk/crash.go"
+wait_state "crash.service=stopped"
+grep -q "crash.service: .*outlived the stop" "$wrk/mgr.log" &&
+    fail "a crashed service with a leftover was told it had left one behind"
+strays="$strays $(pgrep -f 'sleep 301' || true)"
 
 # --- a stop that is over is waited for, not declared over ---------------
 start patient.service

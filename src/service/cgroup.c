@@ -229,14 +229,23 @@ int hs_cgroup_unit_setup(struct hs_service *svc)
  * up a directory it could have removed. 5ms a try, 20 tries.
  *
  * That wait is synchronous and runs in the loop: it holds the loop for up to
- * 100ms per released scope, and services stopped together queue behind one
+ * 100ms per released scope, and services released together queue behind one
  * another. Said plainly because an earlier version of this comment claimed the
- * opposite. The trade is still the one made: the stop that got here has just
- * spent up to TimeoutStopSec= waiting for a service that did not want to go,
- * so 100ms is not the delay anyone feels, and the honest alternative -- a timer
- * that retries the release, or a poll on cgroup.events -- buys that latency
- * back by putting a state machine on the release path, where a mistake leaves
- * a directory that nobody is looking at.
+ * opposite, and then justified the cost with `TimeoutStopSec=` -- which only
+ * explains the requested-stop path. Release runs after every end: a requested
+ * stop, a crash, a clean exit, a failed start. So the cost is stated on its own
+ * terms instead.
+ *
+ * It is paid only where there is something to wait for. A scope with nothing
+ * in it answers the first read and returns -- no sleep, no measurable delay,
+ * which is the common case for a clean exit. The whole 100ms is spent only
+ * when the subtree still holds processes that were just sent SIGKILL, and
+ * those have to leave before the directory can be removed by anyone. The
+ * alternative is not "no wait": it is rmdir(EBUSY) now, and a directory nobody
+ * will ever look at again. Moving the wait off the loop (a timer that retries
+ * the release, a poll on cgroup.events) is the honest way to buy the latency
+ * back, at the price of a state machine on the release path -- where a mistake
+ * leaves exactly that abandoned directory.
  */
 #define HS_REAP_TRIES 20
 #define HS_REAP_NS 5000000L
