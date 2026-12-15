@@ -70,6 +70,7 @@ crc32c）。换内核要先确认这两点，否则要么挂不上根，要么 S
 | `mkdir $d/sub` | `hs_mount_point($d/sub)` **假** |
 | `mount --bind $a $b` | `hs_mount_point($b)` 真，而父子 `f_type` 相同 |
 | `(cd $d && sleep 30) &` 之后 `umount $d` | `failed(ebusy)`；`lazy-unmount=yes` 下成功 |
+| `mount -t tmpfs none $d`，单元写 `fstype=ext4` | `mounted(drift)` ＋ 一行 WARN，不自动 remount |
 | `where=` 不存在、父目录也不存在 | `enoent`，且没有建出任何目录 |
 | `where=` 是符号链接 | `symlink`，`mount(2)` 根本没被调用 |
 
@@ -77,10 +78,11 @@ crc32c）。换内核要先确认这两点，否则要么挂不上根，要么 S
 相同，它会说"是挂载点"），第三条同时让 `f_type` 和 `st_dev` 比较红（bind 之后
 父子 `st_dev` 仍然相同）。
 
-至于"读 `/proc/self/mounts` 比字符串"那种做法，前三条它都能过——所以它靠最后
-一条来钉：表里写的是解析后的路径，拿未解析的 `where=` 去比会说"没挂"，于是它
-再挂一层，而我们的契约是拒载（`symlink`）。这条用例同时说明差别不在"谁更聪明"，
-在"判据的来源是内核事实还是文本相等"。
+至于只用 mountinfo 做路径字符串相等那种做法（faro 的 `is_mount_point()`）：前三条
+它都能过。差别不在"读不读 mountinfo"——我们也读，用来比参数——而在两件事：身份
+`statx` 一条内核属性就答完，不必由调用方实现路径等价；以及符号链接那条约束。systemd
+用 mountinfo 就明写了必须禁止 `where=` 里的符号链接，否则"记录我们就认不出来了"；
+faro 用了 mountinfo 却没配这条约束，遇到符号链接会再挂一层，而我们的契约是拒载。
 
 **没权限就 skip，不要桩。** 桩能证明状态机，证明不了内核接受这个挂法——和上面
 QEMU 那节是同一条理由。这里恰好有两层可退：`tmpfs` 走 root，退一步走
