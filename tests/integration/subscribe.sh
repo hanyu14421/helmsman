@@ -65,10 +65,11 @@ done
 wait_for_line() {
     file=$1
     text=$2
+    why=${3:-"never saw '$text' in $file"}
     n=0
     while ! grep -qF "$text" "$file" 2>/dev/null; do
         n=$((n + 1))
-        [ "$n" -gt 200 ] && fail "never saw '$text' in $file"
+        [ "$n" -gt 200 ] && fail "$why"
         sleep 0.05
     done
 }
@@ -98,8 +99,11 @@ stopped=$(grep -n "EVENT idle.service stopped" "$wrk/events1" | cut -d: -f1)
 wait_for_line "$wrk/events1" "EVENT boom.service failed reason=exited-nonzero exit=3 signal=0"
 
 # Both subscribers heard every line: this is a fan-out, not a single slot.
-grep -qF "EVENT boom.service failed" "$wrk/events2" ||
-    fail "the second subscriber missed the event"
+# Waited for, not sampled: the two `helmsmanctl` processes write their files on
+# their own schedules, so events1 having the line says nothing yet about
+# events2 -- a single grep here was a race that a slow machine lost.
+wait_for_line "$wrk/events2" "EVENT boom.service failed" \
+    "the second subscriber missed the event"
 
 # A command on another connection gets its own answer and no events.
 out=$("$ctl" --socket="$sock" list 2>&1) || fail "list failed"
