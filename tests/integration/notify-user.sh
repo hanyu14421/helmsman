@@ -70,8 +70,11 @@ while :; do
 done
 
 # The channel is the unit's, not root's: that is what made the READY reachable.
-owner=$(stat -c %u "$wrk/notify/drop.service" 2>/dev/null ||
-    echo "missing")
+# python3 rather than stat: chimera's stat has no -c, and a test that cannot read
+# an owner must not be the thing that decides the run is red.
+owner=$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_uid)' \
+    "$wrk/notify/drop.service" 2>/dev/null ||
+    echo "unreadable")
 [ "$owner" = "$uid" ] ||
     fail "the notify channel is owned by $owner, not by the unit's $uid"
 
