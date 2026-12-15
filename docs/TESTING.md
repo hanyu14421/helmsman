@@ -59,6 +59,33 @@ QEMU 跑 TCG，不需要 KVM、不需要 root，所以这台云主机和 CI 都�
 ext4 与 virtio_blk 是模块（由 initramfs 里的 `insmod` 负责，含 ext4 需要的
 crc32c）。换内核要先确认这两点，否则要么挂不上根，要么 S3 永远没有活干。
 
+## 挂载单元（不需要 QEMU）
+
+`type = mount` 要的"真内核"在 CI 容器里就有：`tmpfs`、bind、`umount2` 都不需要特权。
+所以这一层是集成测试，不是 QEMU：
+
+| 用例 | 断言 |
+|---|---|
+| `mount -t tmpfs none $d` | `hs_mount_point($d)` 真 |
+| `mkdir $d/sub` | `hs_mount_point($d/sub)` **假** |
+| `mount --bind $a $b` | `hs_mount_point($b)` 真，而父子 `f_type` 相同 |
+| `(cd $d && sleep 30) &` 之后 `umount $d` | `failed(ebusy)`；`lazy-unmount=yes` 下成功 |
+| `where=` 不存在、父目录也不存在 | `enoent`，且没有建出任何目录 |
+| `where=` 是符号链接 | `symlink`，`mount(2)` 根本没被调用 |
+
+前三条是给实现设的陷阱：第二条会让 `f_type` 判据红（`$d/sub` 的 `f_type` 与 `$d`
+相同，它会说"是挂载点"），第三条同时让 `f_type` 和 `st_dev` 比较红（bind 之后
+父子 `st_dev` 仍然相同）。
+
+至于"读 `/proc/self/mounts` 比字符串"那种做法，前三条它都能过——所以它靠最后
+一条来钉：表里写的是解析后的路径，拿未解析的 `where=` 去比会说"没挂"，于是它
+再挂一层，而我们的契约是拒载（`symlink`）。这条用例同时说明差别不在"谁更聪明"，
+在"判据的来源是内核事实还是文本相等"。
+
+**没权限就 skip，不要桩。** 桩能证明状态机，证明不了内核接受这个挂法——和上面
+QEMU 那节是同一条理由。这里恰好有两层可退：`tmpfs` 走 root，退一步走
+`unshare -Urm`，都不行才 skip，并在 CI 日志里留一行说明为什么跳。
+
 ## 模糊测试
 
 - 独立工作流 `fuzz.yml`，**只在手动触发时跑**，可选目标与时长（60–3600 秒）。

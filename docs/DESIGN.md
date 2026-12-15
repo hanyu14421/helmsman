@@ -893,6 +893,55 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 ---
 
+### 10.5 第四种单元：`.mount`（含 swap）
+
+`src/mount/` 尚不存在，`type = mount` 也还没进字段表。本节是契约：实现按它来，写歪了是代码错。
+
+**"已挂载"只有一个判据：`statx` 的 `STATX_ATTR_MOUNT_ROOT`。** `hs_mount_point(path)` 用 `statx(AT_FDCWD, path, AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW, STATX_TYPE)`，成立条件是 `stx_attributes & STATX_ATTR_MOUNT_ROOT`。这不是风格选择，是三种常见做法各自漏掉的东西逼出来的：
+
+| 做法 | 在哪里错 |
+|---|---|
+| `statfs` 的 `f_type` | 对既定点是对的：S1–S4 问的本来就是"这里是不是真的 procfs/sysfs/tmpfs"，`mounted_as(path, MAGIC)` 答得准。但对任意的 `where=` 就错了——bind mount 与父同一文件系统，判"没挂"，于是挂第二层；overlay、同一 ext4 挂两个点同样 |
+| `st_dev` 与父比较（`mountpoint(1)` 的家法） | bind mount 能对上，但问不出"这个 inode 是挂载根"，同一 fs 下的普通子目录与挂载点分不开 |
+| 读 `/proc/self/mounts` 做字符串相等（faro 的 `is_mount_point()`） | 等于要求我们自己实现路径等价：`//mnt/x`、尾斜杠、`/mnt/./x`、符号链接、八进制转义，每一种写法都能骗过它；而且它答的是"文本里有这一行"，不是内核事实 |
+
+代价是一句话：`STATX_ATTR_MOUNT_ROOT` 要 5.8（`statx` 本体 4.11）。5.8 以下 `hs_mount_point()` 回 `-ENOSYS`，mount 单元拒绝启动并打一行 ERR——**老内核上不猜**，猜错就是叠挂。
+
+- **`where=` 是符号链接就拒载**（`reason=symlink`），不替运维 `realpath`：链接指向哪由运维决定，我们在启动路径上替它改写一次，日志里还看不出来。
+- **目标是文件还是目录，`stat` 说了算**：存在且 `S_ISREG` → 挂（bind 单个文件是常态：`/etc/resolv.conf`、`/etc/localtime`）；`S_ISDIR` → 挂；两者都不是 → `failed(badtype)`；不存在 → **只建最后一级**，父不存在就 `enoent` 失败。绝不 `mkdir -p`：它会把 `what=` 写错的错误藏进一棵新建的目录树里，而报告只留一句"挂载失败"。faro 的 `do_mount()` 无条件 `mkdir_p(where)`，bind 一个文件必然失败，而且失败前先在 `/etc` 里造出一个 `resolv.conf/` 目录。
+- **挂完回问一次**：`mount(2)` 返回 0 之后再调 `hs_mount_point()`，不成立就 `failed(notmounted)`。fuse、NFS 软挂、网络块设备都可能先返回成功再异步失败；不做这一步，"成功"是内核说的，不是我们核过的。一次 `statx` 换一条可断言的结论，价格可以接受。
+- **先问再挂（adopt）**：start 时判据已成立 → 直接 `mounted`，`reason=already`，日志一行。报告里 `adopted` 与 `mounted` 分开计数——"是我们挂的"和"本来就挂着"是两件事，混在一起之后"这个单元做过什么"就不可回答了。
+- **stop 时判据不成立就是 `unmounted`**，不是错误。`umount2` 的 `EINVAL`/`ENOENT` 同理算成功（与 §11.4 同一条理由：已经没了就是我们要的结果）。
+- **卸载：一次普通，一次懒，关机时不受单元约束**。先 `umount2(where, 0)`；失败且 `errno == EBUSY` 且 `lazy-unmount=yes` → `MNT_DETACH`，否则 `failed(ebusy)`。EBUSY 时不猜"谁占着"：`/proc/*/mountinfo` 不是可靠的反向索引，写 `EBUSY` 比写一个猜出来的 pid 好。**关机路径（§11.4）不看 `lazy-unmount=`**，一律允许 DETACH 兜底——否则一个写 `no` 的单元能让整台机器卡在 EBUSY 上，而那时候已经没人能改配置。
+- **`where=` 就是身份**：两个单元写同一个 `where=` 在加载期拒绝，不放到运行期抢占。叠两层是 §11.4 里"唯一能错得看不出来"的那件事，源头拦住比事后核对便宜。
+- **fstab 挂出来的东西不注册成 mount 单元**：S5.5 读 fstab 挂一遍，之后机器上那些挂载没有单元、没有状态，也不该有——两套记账必然打架。fstab 里 `noauto` 的既不进 S5.5，也不自动变成单元；要用就写单元。这条写死，否则"这个挂载谁负责"会有两个答案。
+- **swap 是同一个 kind，不是第五种**：`what=swap` 或 `fstype=swap` 走 `swapon(2)`/`swapoff(2)`，判据不是路径而是 `/proc/swaps` 里有没有这个 `what`（`is_swap`）。同一个理由：问机器，不问我们的记账。
+- **`device-wait=` 有界且只重试 `ENOENT`**：100ms 一次，上限即此值，到点 `reason=enoent`。`EACCES`、`ENOTBLK` 重试没有意义，等下去只是把"设备没来"说成"设备很慢"。faro 的 `device_wait_sec*10` 是同一个形状，这里把"只对 ENOENT"写明。
+- **命名转义只有一份实现**：`where=/mnt/a b` 的单元名走 `%XX`，和 cgroup 的 `leaf_name()`（`src/service/cgroup.c`，现在是 `static`）是同一套规则——做 mount 时把它提成一个公共函数，两个调用方，不留第二份。faro 在 mount 用 systemd 的 `\x20`、在 cgroup 用另一套，同一棵树两套方言——等到 `RequiresMountsFor=` 要反查 `where=`，就得实现两个解码器。
+
+**字段**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `what=` | 是 | 设备、`UUID=`/`LABEL=`、`tmpfs`/`proc`/`sysfs` 之类；swap 见上 |
+| `where=` | 是 | 绝对路径；符号链接拒载 |
+| `fstype=` | 否 | 空则给 `mount(2)` 传 `NULL`，由内核按 `what` 判断 |
+| `options=` | 否 | 见下 |
+| `lazy-unmount=` | 否 | 默认 `no`；只影响 stop，不影响关机 |
+| `unmount-on-stop=` | 否 | 默认 `yes`；`no` 表示 stop 只把状态归零、机器上的挂载留着 |
+| `device-wait=` | 否 | 默认 `0`，单位秒；只在 `what=` 解析回 `ENOENT` 时重试 |
+
+**选项解析用表，不用 if 链**：`{name, flagmask, flagset, invert}`，解析时先 `flags &= ~mask` 再置或清。成对的选项必须共用同一个 mask，否则顺序就有了意义：`atime`/`noatime` 共 `MS_AMASK`（含 `MS_NODIRATIME`）、`relatime`/`strictatime` 互相清位、`ro`/`rw` 共 `MS_RDONLY`、`lazytime`/`nolazytime` 共 `MS_LAZYTIME`。`defaults` 一次清 `RDONLY|NOSUID|NODEV|NOEXEC|SYNCHRONOUS` 五位。未知但带 `=` 的选项原样进 `data`（tmpfs 的 `mode=1777`、ext4 的 `errors=remount-ro` 靠这条），`x-systemd.*` 与 `faro-` 前缀丢弃。
+
+- **认不出的选项要拒载，不要静默丢**：`nosymfollow` 在 5.10 以下不存在，静默丢掉等于给了运维一个比他要求的更宽的挂载。不带 `=` 的未知选项一律 `failed(badopt)`；带 `=` 的才当数据交给内核。
+- **`options=remount` 与"reload 时补 `MS_REMOUNT`"只能有一个来源**：由 reload 路径决定，`options=` 里的 `remount` 丢弃并打 WARN。faro 是两处都加、没有互斥。
+
+**四态 + reason，不加第五态**：`unmounted → mounting → mounted | failed`，stop 走 `mounted → unmounting → unmounted`。`reason` 取 `already`/`symlink`/`badtype`/`enoent`/`ebusy`/`eperm`/`eio`/`badopt`/`notmounted`/`enotsup`。`failed` 必须带 reason：挂载失败的信息量在 errno 和"卡在哪一步"上，不在"失败"两个字上。
+
+**出处**（只借形状）：S5 那三段 `ro → fsck → rw` 的次序、`rshared`、`-O no_netdev` 的过滤来自 Artix 的 `dinit-rc` 单元图，它自己的 `fsck` 脚本头标着来自 Chimera Linux（q66）；`statx(MOUNT_ROOT)` 判据、mask 式选项表、`prepare` 的三个动作来自 Chimera 的 `early/helpers/mnt.cc`；fstab 导入、`x-systemd.*` 忽略、device-wait 与 shutdown 时的 EBUSY 兜底来自 faro。代码是新写的。
+
+---
+
 ## 11. 早期启动
 
 只在 PID 1 模式下执行；`--supervise` 跳过；`--early-boot` 可在普通进程中强制走一遍用于测试。
