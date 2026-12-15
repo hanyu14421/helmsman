@@ -317,7 +317,10 @@ sleep 0.2
 # that ends. Its own exit is the test's to pick -- it spins until this file
 # appears, so the exit cannot race the stub being set.
 echo "populated 1" >"$cg/crash.service/cgroup.events"
-( sleep 0.06; echo "populated 0" >"$cg/crash.service/cgroup.events" ) &
+# The wait budget is 40 x 5 ms (src/service/cgroup.c); the flip has to land
+# well inside it, or a runner that is merely busy reports "outlived the stop"
+# about a subtree that emptied a moment later.
+( sleep 0.03; echo "populated 0" >"$cg/crash.service/cgroup.events" ) &
 : >"$wrk/crash.go"
 wait_state "crash.service=stopped"
 grep -q "crash.service: .*outlived the stop" "$wrk/mgr.log" &&
@@ -327,7 +330,7 @@ strays="$strays $(pgrep -f 'sleep 301' || true)"
 # --- a stop that is over is waited for, not declared over ---------------
 start patient.service
 echo "populated 1" >"$cg/patient.service/cgroup.events"
-( sleep 0.02; echo "populated 0" >"$cg/patient.service/cgroup.events" ) &
+( sleep 0.01; echo "populated 0" >"$cg/patient.service/cgroup.events" ) &
 stop patient.service
 wait_state "patient.service=stopped"
 grep -q "patient.service: .*outlived the stop" "$wrk/mgr.log" &&

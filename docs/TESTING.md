@@ -21,6 +21,16 @@
    有符号无符号混用一样会红。
 4. 断言必须能独立失败：一个 `CHECK` 失败不阻止后续检查继续跑，最后汇总。
 5. 不用 `sleep` 等状态。时间相关的行为走虚拟时钟，或让被测对象主动汇报。
+6. 造时序的 `sleep` 只在没有别的办法时用（`cgroup-scope.sh` 要翻一个假 `cgroup.events`，
+   没有事件可等），并且与被测预算之间留至少五倍余量：CI 上 100 多个测试并行时，
+   子 shell 的唤醒可以晚一个数量级。这条是两次红换来的——`arch/x86_64` 与
+   `ubuntu/aarch64` 各红一次，断言不同（`patient` 的"empty during the wait"、
+   `crash` 的"told it had left one behind"），根因同一个：100 ms 预算对上 20/60 ms 的翻转，
+   机器一忙就输。预算改成 200 ms，翻转退到 10/30 ms；再往下缩翻转会变成假绿
+   （管理器第一次就读到 `populated 0`，"等待"这件事根本没被测到）。
+7. 每个 `fixture_open()` 都要有 `fixture_close()`。漏掉的用例在普通构建里全绿，
+   只有 sanitizer matrix 会以 `SIGABRT` 报出来（`announce` 撞过：109 个测试里就它一个
+   被杀，`address` 与 `leak` 两个 job 一起红，`undefined` 绿）。
 
 ## 真内核启动（QEMU）
 

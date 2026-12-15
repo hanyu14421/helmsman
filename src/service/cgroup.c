@@ -229,7 +229,13 @@ int hs_cgroup_unit_setup(struct hs_service *svc)
  * back, at the price of a state machine on the release path -- where a mistake
  * leaves exactly that abandoned directory.
  */
-#define HS_REAP_TRIES 20
+/* How long a stop waits for a killed subtree to disappear: 40 x 5 ms, and only
+ * ever spent in full when something really is still inside. It used to be 20
+ * (100 ms), which was close enough to the delays a test uses to flip
+ * `populated` that a loaded runner reported "still holding processes" about a
+ * subtree that had emptied 60 ms later -- and SIGKILL followed by the kernel
+ * reclaiming the task is not instant on a busy machine either. */
+#define HS_REAP_TRIES 40
 #define HS_REAP_NS 5000000L
 
 static bool wait_empty(const struct hs_scope *s)
