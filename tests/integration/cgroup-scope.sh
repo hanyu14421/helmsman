@@ -65,10 +65,13 @@ stub patient.service 0
 stub unreadable.service 0
 stub done.service 0
 # Has cgroup.kill, and ignores SIGTERM: the only way to end it is the upgrade.
-# The file is made with the stub because have_kill is read when the manager
-# loads the unit, before the first start -- a scope its own setup makes. Can a
-# fake file lie here? It can: writing "1" ends nothing. That is why the
-# assertion is about the write, not about the process going away.
+# The file is made with the stub, before the manager starts, because have_kill
+# is read when the scope is opened -- and in this harness the scope is opened
+# during the manager's own startup, which starts everything it loaded. Made any
+# later, the flag would already be false and this case would pass or fail for
+# the wrong reason. A fake file can lie in one way: writing "1" ends nothing.
+# That is why the assertion is about the write, not about the process going
+# away.
 stub hardcase.service 0
 : >"$cg/hardcase.service/cgroup.kill"
 # Two names that one lossy transliteration would have merged into one.
