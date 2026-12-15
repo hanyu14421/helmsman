@@ -255,6 +255,36 @@ const struct hs_field hs_service_fields[] = {
       "Attach the service to the console for interactive input. "
       "Our own key: systemd spells this StandardInput=tty."),
 
+    F("Mount", "What", HS_FIELD_STRING, mount_what, NULL,
+      "What to mount: a device (/dev/disk/by-uuid/...), a filesystem name "
+      "(tmpfs, proc, sysfs), a path to bind, or a swap area. Required."),
+    F("Mount", "Where", HS_FIELD_STRING, mount_where, NULL,
+      "The mount point. Must be absolute, already simplified, and spelled by "
+      "the file name. Required unless Type=swap: a swap area has no mount "
+      "point."),
+    F("Mount", "Type", HS_FIELD_STRING, mount_type, NULL,
+      "The filesystem type, or swap. Empty hands mount(2) a NULL type and the "
+      "kernel decides from What=."),
+    F("Mount", "Options", HS_FIELD_STRING, mount_options, NULL,
+      "Comma-separated. Known spelling of each option becomes a mount(2) "
+      "flag; mode=1777 and friends are passed through as data. remount is "
+      "refused here: reload is the only way to remount."),
+    F("Mount", "LazyUnmount", HS_FIELD_BOOL, mount_lazy_unmount, NULL,
+      "Answer EBUSY on stop with MNT_DETACH instead of failing. Default no. "
+      "A shutdown always detaches, whatever this says."),
+    F("Mount", "ForceUnmount", HS_FIELD_BOOL, mount_force_unmount, NULL,
+      "Add MNT_FORCE to the unmount. Only NFS honours it. Default no."),
+    F("Mount", "SloppyOptions", HS_FIELD_BOOL, mount_sloppy, NULL,
+      "Keep options that are not recognised instead of refusing the mount. "
+      "Default no: silently ignoring `nosymfollow` mounts something wider "
+      "than was asked for."),
+    F("Mount", "DirectoryMode", HS_FIELD_MODE, mount_directory_mode, NULL,
+      "The mode of a mount point this unit creates, octal. Default 0755. "
+      "Never applied to a point that already exists."),
+    F("Mount", "DeviceWait", HS_FIELD_DURATION, mount_device_wait_ms, NULL,
+      "Keep retrying, 100ms at a time, while What= resolves to nothing. Only "
+      "ENOENT is retried. Default 0: ask once."),
+
     F("Install", "WantedBy", HS_FIELD_STRVEC, wanted_by, NULL,
       "Services that should start this one: `enable` links this unit into "
       "each one's .wants/ directory, which is read at boot as Wants=."),

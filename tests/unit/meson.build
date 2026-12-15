@@ -52,6 +52,7 @@ unit_tests = {
   'fstab': {'src': files('test-fstab.c')},
   'mount-point': {'src': files('test-mount-point.c')},
   'mount-opt': {'src': files('test-mount-opt.c')},
+  'mount-unit': {'src': files('test-mount-unit.c')},
   'bootutil': {'src': files('test-bootutil.c')},
   'file': {'src': files('test-file.c')},
   'supervise': {'src': files('test-supervise.c'),

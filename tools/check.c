@@ -105,6 +105,13 @@ static int check_one(const char *path)
     rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(path),
                            &diags);
     free(text);
+    /* The one rule that needs the file name: a mount unit is named after the
+     * path it mounts, and `helmsman-check` is where that can be said before
+     * the manager ever tries to load it. */
+    if (rc == 0) {
+        hs_unit_name_from_path(path, name, sizeof(name));
+        hs_unit_check_mount_name(&cfg, name, &diags);
+    }
     /* hs_unit_load_kind() already ran the kind rules; running them again
      * printed every warning twice. */
 

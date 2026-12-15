@@ -68,6 +68,9 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->state_directory_mode = 0755;
     cfg->cache_directory_mode = 0755;
     cfg->logs_directory_mode = 0755;
+    /* A mount point this unit creates is a directory the mount lands on, not
+     * the contents: 0755 keeps it as visible as /mnt is. */
+    cfg->mount_directory_mode = 0755;
 }
 
 void hs_service_config_free(struct hs_service_config *cfg)
@@ -92,6 +95,14 @@ void hs_service_config_free(struct hs_service_config *cfg)
     free(cfg->exec_group);
     free(cfg->log_file);
     free(cfg->unit);
+    free(cfg->mount_what);
+    free(cfg->mount_where);
+    free(cfg->mount_type);
+    free(cfg->mount_options);
+    cfg->mount_what = NULL;
+    cfg->mount_where = NULL;
+    cfg->mount_type = NULL;
+    cfg->mount_options = NULL;
     free(cfg->socket_user);
     free(cfg->socket_group);
     free(cfg->service);

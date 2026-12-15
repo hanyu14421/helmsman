@@ -23,6 +23,10 @@
 #define HS_UNIT_SUFFIX ".service"
 #define HS_UNIT_SUFFIX_SOCKET ".socket"
 #define HS_UNIT_SUFFIX_TIMER ".timer"
+/* Two suffixes, one kind: a .swap unit is a .mount unit whose what= is the
+ * thing to swapon, not a fifth kind of unit to implement twice. */
+#define HS_UNIT_SUFFIX_MOUNT ".mount"
+#define HS_UNIT_SUFFIX_SWAP ".swap"
 #define HS_WANTS_SUFFIX ".wants"
 #define HS_UNIT_NAME_MAX 128
 

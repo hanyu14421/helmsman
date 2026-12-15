@@ -101,6 +101,17 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
 {
     bool listens = cfg->listen_stream.len > 0 ||
                    cfg->listen_datagram.len > 0;
+    /* A mount unit is a call the manager makes, not a process: none of the
+     * service/socket/timer rules below apply to it. */
+    if (cfg->kind == HS_UNIT_MOUNT) {
+        hs_unit_check_mount(cfg, diags);
+        return;
+    }
+    if (cfg->sections & HS_SECTION_MOUNT)
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "[Mount] keys belong in a .mount or .swap unit, which is "
+                    "named after the mount point", NULL);
+
     bool triggers = cfg->on_boot_ms != UINT64_MAX ||
                     cfg->on_active_ms != UINT64_MAX ||
                     cfg->on_unit_active_ms != UINT64_MAX ||

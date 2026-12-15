@@ -18,6 +18,7 @@
 #include "helmsman/log.h"
 #include "helmsman/scope.h"
 #include "helmsman/service.h"
+#include "helmsman/unit.h"
 #include "helmsman/supervise.h"
 #include "helmsman/unit.h"
 
@@ -50,31 +51,12 @@ static bool said_unavailable;
  * it is not truncated, because a truncated name is a collision by another
  * route.
  */
+/* The name of a unit as a directory may spell it. One implementation, shared
+ * with mount unit names: two dialects in one tree is how a name stops being a
+ * reliable key (DESIGN 10.5). */
 static bool leaf_name(const char *name, char *out, size_t cap)
 {
-    static const char hex[] = "0123456789abcdef";
-    size_t i;
-    size_t o = 0;
-
-    for (i = 0; name[i] != '\0'; i++) {
-        unsigned char c = (unsigned char)name[i];
-
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '@' ||
-            c == '-') {
-            if (o + 1 >= cap)
-                return false;
-            out[o++] = (char)c;
-        } else {
-            if (o + 3 >= cap)
-                return false;
-            out[o++] = '%';
-            out[o++] = hex[c >> 4];
-            out[o++] = hex[c & 0xf];
-        }
-    }
-    out[o] = '\0';
-    return true;
+    return hs_unit_name_escape(name, out, cap);
 }
 
 /* Is a directory that is already there ours to reuse? Only when the kernel

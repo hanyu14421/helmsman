@@ -895,7 +895,9 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 ### 10.5 第四种单元：`.mount`（含 swap）
 
-`src/mount/` 目前只有两件原语：`mp.c`（`hs_mount_point` / `hs_mount_point_fallback` / `hs_mount_info` / `hs_mount_where_ok`）与 `opt.c`（`hs_mount_flags`）。`type = mount` 还没进字段表，四个状态、`reason`、reload 与关机路径都还没接上。本节是契约：剩下的实现按它来，写歪了是代码错。
+已经落地的两层：**原语**（`src/mount/mp.c` 的 `hs_mount_point` / `hs_mount_point_fallback` / `hs_mount_info` / `hs_mount_where_ok`，`src/mount/opt.c` 的 `hs_mount_flags`）与**加载层**（`[Mount]` 的九个键进了 `src/unit/field.c`；`.mount`/`.swap` 两个后缀都判成 `HS_UNIT_MOUNT`；`src/unit/mount-kind.c` 做"What= 与 Where= 是否成立、名字是否是这条路径、别的 kind 的键有没有混进来"；`src/unit/escape.c` 的 `hs_unit_name_escape()` 是命名转义的唯一实现，cgroup 的 leaf name 已改用它）。
+
+还没接的一层：**运行期**——四态与 `reason`、start/stop/reload 接线、`DirectoryMode=` 建挂载点、`LazyUnmount=`/`ForceUnmount=`/`SloppyOptions=`/`DeviceWait=` 的行为、关机路径（§11.4）。本节是契约：剩下的实现按它来，写歪了是代码错。
 
 **`statx` 的结构体是我们自己写的**（`src/mount/mp.c` 的 `struct hs_statx`，`hs_static_assert` 钉住 256 字节）。理由和 `syscall(2)` 一样：glibc 把 `statx`、`STATX_*` 和 `STATX_ATTR_MOUNT_ROOT` 全藏在 `_GNU_SOURCE` 后面，而本树只取 `_POSIX_C_SOURCE`（§3.2）。它是 `include/uapi/linux/stat.h` 的布局，字段只增不改，所以断言大小是这里正确的检查方式；换成 "include 不到就退回设备号" 会把"这台机器答不了"和"这里没挂"合成同一个答案。
 

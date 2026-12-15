@@ -61,7 +61,7 @@ crc32c）。换内核要先确认这两点，否则要么挂不上根，要么 S
 
 ## 挂载单元（不需要 QEMU）
 
-`type = mount` 要的"真内核"在 CI 容器里就有：`tmpfs`、bind、`umount2` 都不需要特权。
+`[Mount]` 单元要的"真内核"在 CI 容器里就有：`tmpfs`、bind、`umount2` 都不需要特权。
 所以这一层是集成测试，不是 QEMU：
 
 | 用例 | 断言 |
@@ -69,10 +69,10 @@ crc32c）。换内核要先确认这两点，否则要么挂不上根，要么 S
 | `mount -t tmpfs none $d` | `hs_mount_point($d)` 真 |
 | `mkdir $d/sub` | `hs_mount_point($d/sub)` **假** |
 | `mount --bind $a $b` | `hs_mount_point($b)` 真，而父子 `f_type` 相同 |
-| `(cd $d && sleep 30) &` 之后 `umount $d` | `failed(ebusy)`；`lazy-unmount=yes` 下成功 |
-| `mount -t tmpfs none $d`，单元写 `fstype=ext4` | `mounted(drift)` ＋ 一行 WARN，不自动 remount |
-| `where=` 不存在、父目录也不存在 | `enoent`，且没有建出任何目录 |
-| `where=` 是符号链接 | `symlink`，`mount(2)` 根本没被调用 |
+| `(cd $d && sleep 30) &` 之后 `umount $d` | `failed(ebusy)`；`LazyUnmount=yes` 下成功 |
+| `mount -t tmpfs none $d`，单元写 `Type=ext4` | `mounted(drift)` ＋ 一行 WARN，不自动 remount |
+| `Where=` 不存在、父目录也不存在 | `enoent`，且没有建出任何目录 |
+| `Where=` 是符号链接 | `symlink`，`mount(2)` 根本没被调用 |
 
 前三条是给实现设的陷阱：第二条会让 `f_type` 判据红（`$d/sub` 的 `f_type` 与 `$d`
 相同，它会说"是挂载点"），第三条同时让 `f_type` 和 `st_dev` 比较红（bind 之后
@@ -114,6 +114,33 @@ namespace（root 走 `CLONE_NEWNS`；非 root 先 `CLONE_NEWUSER` 并把 uid/gid
 **变异验证**：把 `hs_mount_point()` 的 `statx` 分支换成 `hs_mount_point_fallback()`
 （即回到设备号规则），`bind` 用例立刻两条红——一条"bind 之后应当是真"，一条
 "umount 之后应当是假"。这个变异是本节唯一要防的错法，所以它必须能红。
+
+### 加载层：`test-mount-unit`（不需要内核）
+
+上面两条讲的是"挂得对不对"，这一节讲"这个文件的意思是不是一个"——全部在加载期答完，
+一个 `mount(2)` 都不调。`hs_unit_load_kind()` 把语法错误放进返回值，把"意思"放进诊断，
+调用方按 `diags.errors` 拒绝单元；所以断言看诊断，不看返回值。
+
+| 用例 | 断言 |
+|---|---|
+| `escape-names` | `/srv/data` → `srv-data`；`/mnt/my data` → `mnt-my%20data`；`/` 无名；`sshd.service` 原样（与 cgroup 的 leaf name 是同一份实现）；缓冲区不够是拒绝而不是截断 |
+| `minimal` | 只有 `What=`/`Where=` 也成立；`Type=` 缺省是 NULL（"内核决定"），不是空串 |
+| `what-required` / `where-required` | 缺一个就拒，诊断点名缺的那个 |
+| `where-not-normalized` | `//`、尾斜杠、`/./`、`/../` 全拒；**不静默规范化**——规范化一次等于允许两个名字指向同一个挂载点 |
+| `what-not-half-a-path` | `What = srv/data` 拒（会被内核当 fs 名，答 `ENODEV`）；`What = tmpfs` 合法 |
+| `name-must-match-where` | 名字与 `Where=` 不一致就报错，并把正确名字写进 hint |
+| `swap-is-a-mount` | `Type=swap` + `What=` 成立且名字是 `dev-sda2.swap`；带 `Where=` 拒；`What = swap` 拒（`swapon(2)` 要的是区域不是名字） |
+| `refuses-service-keys` | `[Mount]` 文件里出现 `[Service]` 拒 |
+| `service-refuses-mount-keys` | 反过来也拒 |
+| `refuses-unknown-keys` | `TimeoutIdleSec=` 这类"将来也许要"的键是未知键，直接拒（自动挂载不做，也不预留） |
+| `options-no-remount` | `Options=` 里的 `remount` 丢弃并 WARN：reload 是唯一来源 |
+| `device-wait-needs-device` | `What=` 是 fs 名时 `DeviceWait=` 没有可等的东西，WARN |
+| `kind-from-suffix` | `.mount`/`.swap` 都是 `HS_UNIT_MOUNT`；`.mount` 单独不是名字 |
+
+还有一条**故意没进自动化**：`Where=` 指向一个已存在的符号链接时拒载（`reason=symlink`）。
+它需要真的建一个链接，而 `test-mount-point` 的 `where-ok` 已经把
+`hs_mount_where_ok()` 的 `-ELOOP` 钉住了，加载期只是把它接上去——重复造一个同样
+结论的夹具，只会多一处要跟着改的地方。
 
 ### 夹具里的 pid 不能是"我们自己"
 

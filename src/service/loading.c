@@ -131,6 +131,8 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
 
     hs_service_config_init(&cfg);
     rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(name), diags);
+    if (rc == 0)
+        hs_unit_check_mount_name(&cfg, name, diags);
     if (rc == 0 && has_error(diags))
         rc = -EINVAL;
     if (rc != 0) {

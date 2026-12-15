@@ -12,6 +12,9 @@
 #include "helmsman/compat.h"
 #include "helmsman/status-set.h"
 
+/* mode_t: DirectoryMode= is a mode, not a string. */
+#include <sys/types.h>
+
 /* ---- INI -------------------------------------------------------------- */
 
 struct hs_ini_entry {
@@ -53,12 +56,23 @@ void hs_ini_free(struct hs_ini *ini);
  * "sshd.socket" is a socket unit, and there is no key inside a file that can
  * turn it into a service.
  */
+/* One bit per section name the loader knows. */
+#define HS_SECTION_UNIT (1u << 0)
+#define HS_SECTION_SERVICE (1u << 1)
+#define HS_SECTION_SOCKET (1u << 2)
+#define HS_SECTION_TIMER (1u << 3)
+#define HS_SECTION_MOUNT (1u << 4)
+#define HS_SECTION_INSTALL (1u << 5)
+
 enum hs_unit_kind {
     HS_UNIT_SERVICE = 0,
     HS_UNIT_SOCKET,
     /* No process of its own: it starts the service of the same name when a
      * trigger comes due. */
     HS_UNIT_TIMER,
+    /* No process and no address: a mount(2) or swapon(2) the manager keeps
+     * track of. .mount and .swap are the same kind (DESIGN 10.5). */
+    HS_UNIT_MOUNT,
 };
 
 enum hs_service_type {
@@ -293,6 +307,36 @@ struct hs_service_config {
      * is almost all of them. */
     char *unit;
 
+    /* [Mount] (and [Mount] of a .swap unit, which is the same section).
+     * `where` is the mount point and the unit's identity; a swap unit has no
+     * mount point and is named after `what`. */
+    char *mount_what;
+    char *mount_where;
+    char *mount_type;
+    char *mount_options;
+    /* EBUSY on stop may be answered with MNT_DETACH. Only stop: a shutdown
+     * that honored "no" would let one unit strand the whole machine. */
+    bool mount_lazy_unmount;
+    /* MNT_FORCE, which only NFS honours; elsewhere the kernel answers EINVAL
+     * and that is recorded as it happened. */
+    bool mount_force_unmount;
+    /* An option we do not know, without '=', is refused unless this is set:
+     * dropping `nosymfollow` silently mounts something wider than asked. */
+    bool mount_sloppy;
+    /* The mode of a mount point this unit creates, not of the mounts it finds. */
+    mode_t mount_directory_mode;
+    /* How long to keep retrying while `what` resolves to nothing, in
+     * milliseconds, 100ms at a time. Zero means ask once. */
+    uint64_t mount_device_wait_ms;
+    /* Set when the file had a [Mount] section, like socket_seen: the section
+     * is the file's claim about what it is, whatever keys it ended up with. */
+    bool mount_seen;
+
+    /* Which sections the file actually had. socket_seen answers the one
+     * question the socket rules ask; a mount unit has to reject [Service]
+     * keys that a service unit would never mention, so it needs the set. */
+    unsigned sections;
+
     /* [Install] */
     struct hs_strvec wanted_by;
 };
@@ -427,5 +471,41 @@ int hs_unit_load_kind(const char *text, size_t len,
 /* Set cfg->kind from the name, then check that the keys and the kind agree. */
 void hs_unit_check_kind(const struct hs_service_config *cfg,
                         struct hs_diag_list *diags);
+
+/* Is this one of the sections a unit file may have? [X-...] is a section a
+ * file may carry and the manager ignores; anything else is a typo whose whole
+ * content would vanish. */
+bool hs_unit_section_known(const char *section);
+bool hs_unit_section_extension(const char *section);
+
+/* The HS_SECTION_* bit a section name sets, 0 for a name no section has. */
+unsigned hs_unit_section_bit(const char *section);
+
+/* "did you mean [Unit]?" for a section that differs by case only, else NULL. */
+const char *hs_unit_suggest_section(const char *section);
+
+/* The rules that are about a .mount/.swap unit as a whole: What= is required,
+ * Where= is required unless Type=swap, Options= carries no `remount`, and the
+ * keys of the other kinds are refused. Called by hs_unit_check_kind(). */
+void hs_unit_check_mount(const struct hs_service_config *cfg,
+                         struct hs_diag_list *diags);
+
+/* The same rules that need the unit's name: the file name must be `Where=`
+ * (or, for a swap unit, `What=`) spelled the way a unit name spells a path,
+ * because the name is what Requires=/Wants= refer to. Separated from
+ * hs_unit_check_mount() so a config built in code can be checked without one. */
+void hs_unit_check_mount_name(const struct hs_service_config *cfg,
+                              const char *name, struct hs_diag_list *diags);
+
+/* The spelling one path gets as a unit name, without the suffix:
+ * "/srv/data" -> "srv-data", "/mnt/my data" -> "mnt-my%20data". The same
+ * percent-escapes the cgroup leaf name uses, hence one implementation and two
+ * callers (DESIGN 10.5). False when the result would not fit. */
+bool hs_unit_name_escape(const char *path, char *buf, size_t cap);
+
+/* The unit name a mount unit must have: hs_unit_name_escape() plus the suffix
+ * the section implies (".swap" when Type=swap, ".mount" otherwise). */
+bool hs_unit_mount_name(const struct hs_service_config *cfg, char *buf,
+                        size_t cap);
 
 #endif /* HELMSMAN_UNIT_H */

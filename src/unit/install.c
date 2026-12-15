@@ -52,7 +52,9 @@ bool hs_unit_name_normalize(const char *name, char *buf, size_t cap)
      * gets ".service" appended. */
     if (has_suffix(name, HS_UNIT_SUFFIX) ||
         has_suffix(name, HS_UNIT_SUFFIX_SOCKET) ||
-        has_suffix(name, HS_UNIT_SUFFIX_TIMER)) {
+        has_suffix(name, HS_UNIT_SUFFIX_TIMER) ||
+        has_suffix(name, HS_UNIT_SUFFIX_MOUNT) ||
+        has_suffix(name, HS_UNIT_SUFFIX_SWAP)) {
         if (len >= cap)
             return false;
         (void)snprintf(buf, cap, "%s", name);
@@ -172,6 +174,13 @@ int hs_unit_scan(const struct hs_unit_dirs *dirs, struct hs_strvec *out)
     /* The same for timers: a `.timer` starts a service nobody enables. */
     collect(out, dirs->etc, HS_UNIT_SUFFIX_TIMER, false);
     collect(out, dirs->lib, HS_UNIT_SUFFIX_TIMER, false);
+    /* A mount unit is a unit too, and the one kind whose name is derived from
+     * something outside the file: a scan that does not see it cannot report
+     * that the name and the mount point disagree. */
+    collect(out, dirs->etc, HS_UNIT_SUFFIX_MOUNT, false);
+    collect(out, dirs->lib, HS_UNIT_SUFFIX_MOUNT, false);
+    collect(out, dirs->etc, HS_UNIT_SUFFIX_SWAP, false);
+    collect(out, dirs->lib, HS_UNIT_SUFFIX_SWAP, false);
     vec_sort(out);
     return 0;
 }
