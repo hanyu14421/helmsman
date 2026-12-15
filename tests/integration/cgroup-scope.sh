@@ -58,6 +58,12 @@ stub stubborn.service.1 0
 # land: the join fails after the manager has already promised a scope.
 mkdir -p "$cg/ghost.service/cgroup.procs"
 echo "populated 0" >"$cg/ghost.service/cgroup.events"
+# Says it is populated, then stops saying so 20ms later: what the kernel does
+# between delivering SIGKILL and a task actually leaving.
+stub patient.service 0
+# Says it is populated and then makes its process list unreadable.
+stub unreadable.service 0
+stub done.service 0
 # Two names that one lossy transliteration would have merged into one.
 stub 'a%3ab.service' 0
 stub a_b.service 0
@@ -81,8 +87,33 @@ UNIT
 cat >"$units/ghost.service" <<UNIT
 [Service]
 Type=simple
+KillMode=control-group
 TimeoutStopSec=5s
 ExecStart=/bin/sh -c 'echo \$\$ > $wrk/ghost.pid; exec sleep 300'
+UNIT
+
+cat >"$units/patient.service" <<UNIT
+[Service]
+Type=simple
+KillMode=control-group
+TimeoutStopSec=5s
+ExecStart=/bin/sh -c 'while :; do :; done'
+UNIT
+
+cat >"$units/unreadable.service" <<UNIT
+[Service]
+Type=simple
+TimeoutStopSec=5s
+ExecStart=/bin/sh -c 'while :; do :; done'
+UNIT
+
+# Gone before anyone could look: a stop has nothing to ask about it, and asking
+# anyway is how a /bin/true oneshot used to be reported as a failed join.
+cat >"$units/done.service" <<UNIT
+[Service]
+Type=oneshot
+RemainAfterExit=no
+ExecStart=/bin/true
 UNIT
 
 cat >"$units/a:b.service" <<UNIT
@@ -198,11 +229,13 @@ while [ ! -f "$wrk/ghost.pid" ]; do
 done
 ghost=$(cat "$wrk/ghost.pid")
 
-grep -q "ghost.service: did not join" "$wrk/mgr.log" ||
-    fail "a service that never joined its scope was reported as in it"
-
 stop ghost.service
 wait_state "ghost.service=stopped"
+
+# The warning belongs to the stop that needed the answer, so it is looked for
+# after one.
+grep -q "ghost.service: .*does not hold this process" "$wrk/mgr.log" ||
+    fail "a service that never joined its scope was reported as in it"
 
 i=0
 while kill -0 "$ghost" 2>/dev/null; do
@@ -210,6 +243,35 @@ while kill -0 "$ghost" 2>/dev/null; do
     [ "$i" -gt 100 ] && fail "the stop did not reach a service outside its scope"
     sleep 0.05
 done
+
+# --- a service that is already over is not a failed join -----------------
+# Not start(): that waits for "started", which a /bin/true oneshot never is.
+"$ctl" --socket="$ctl_sock" start done.service >/dev/null 2>&1 ||
+    fail "starting a oneshot failed"
+sleep 0.3
+grep -q "done.service: .*does not hold this process" "$wrk/mgr.log" &&
+    fail "a oneshot that finished was reported as a scope that does not hold it"
+
+# --- a stop that is over is waited for, not declared over ---------------
+start patient.service
+echo "populated 1" >"$cg/patient.service/cgroup.events"
+( sleep 0.02; echo "populated 0" >"$cg/patient.service/cgroup.events" ) &
+stop patient.service
+wait_state "patient.service=stopped"
+grep -q "patient.service: .*outlived the stop" "$wrk/mgr.log" &&
+    fail "a subtree that emptied during the wait was reported as holding processes"
+
+# --- a list that cannot be read is not a leftover -------------------------
+start unreadable.service
+echo "populated 1" >"$cg/unreadable.service/cgroup.events"
+rm -f "$cg/unreadable.service/cgroup.procs"
+mkdir -p "$cg/unreadable.service/cgroup.procs"
+stop unreadable.service
+wait_state "unreadable.service=stopped"
+grep -q "unreadable.service: .*outlived the stop" "$wrk/mgr.log" &&
+    fail "an unreadable process list was reported as a process that outlived the stop"
+grep -q "unreadable.service: could not read" "$wrk/mgr.log" ||
+    fail "an unreadable process list was not reported at all"
 
 # --- two names, two directories -------------------------------------------
 start 'a:b.service'
@@ -223,5 +285,27 @@ p2=$(cat "$cg/a_b.service/cgroup.procs" 2>/dev/null || true)
 
 stop 'a:b.service'
 stop a_b.service
+
+# --- the slice is this manager's to make ----------------------------------
+# On a boot where helmsman is PID 1 nobody else has created it, so "the parent
+# does not exist" must not be the permanent answer.
+kill "$mgr" 2>/dev/null || true
+wait "$mgr" 2>/dev/null || true
+mgr=""
+
+mkdir -p "$wrk/fresh"
+HELMSMAN_CGROUP_ROOT="$wrk/fresh/slice" "$bin" --allow-non-pid1 \
+    --unit-dir="$units" --control="$wrk/control2" >"$wrk/mgr2.log" 2>&1 &
+mgr=$!
+
+i=0
+while [ ! -S "$wrk/control2" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "the second manager never came up"
+    sleep 0.05
+done
+"$ctl" --socket="$wrk/control2" start demo.service >/dev/null 2>&1 ||
+    fail "starting a unit without a slice failed"
+[ -d "$wrk/fresh/slice" ] || fail "the slice was not created: $(cat "$wrk/mgr2.log")"
 
 echo "cgroup-scope: ok"

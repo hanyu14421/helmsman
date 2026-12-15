@@ -93,11 +93,6 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
             return rc;
         }
         svc->pid = pid;
-        /* The child joins before it does anything else, but joining is a write
-         * and a write can fail. Asked here, while the answer still matters:
-         * everything below decides how a stop will reach this service. */
-        if (svc->cg_on)
-            hs_cgroup_unit_verify(svc, pid);
         svc->started_ms = hs_clock_monotonic_msec();
         if (capture >= 0 && hs_capture_attach(svc, capture) != 0)
             hs_log(HS_LOG_WARN, "service %s: output is not captured", svc->name);

@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Said once per run: a hundred services on the same machine would otherwise
@@ -116,7 +117,27 @@ static const char *root(void)
 
 bool hs_cgroup_available(void)
 {
-    return access(root(), W_OK | X_OK) == 0;
+    char parent[HS_SCOPE_PATH_MAX];
+    const char *base = root();
+    const char *slash;
+    size_t n;
+
+    if (access(base, W_OK | X_OK) == 0)
+        return true;
+    /* Not there yet is the normal answer before the first unit starts: this
+     * manager makes the slice itself (see hs_cgroup_unit_setup). The honest
+     * question is therefore whether the directory that would hold it accepts
+     * a mkdir -- otherwise every boot would be told "no cgroups" by the one
+     * component responsible for making them. */
+    slash = strrchr(base, '/');
+    if (!slash || slash == base)
+        return false;
+    n = (size_t)(slash - base);
+    if (n + 1 > sizeof(parent))
+        return false;
+    memcpy(parent, base, n);
+    parent[n] = '\0';
+    return access(parent, W_OK | X_OK) == 0;
 }
 
 int hs_cgroup_unit_setup(struct hs_service *svc)
@@ -135,6 +156,7 @@ int hs_cgroup_unit_setup(struct hs_service *svc)
     if (svc->cg_on)
         return 0;
     svc->cg_on = false;
+    svc->cg_miss = false;
     /* An internal unit has no process of its own, so there is nothing to put
      * in a directory. */
     if (svc->cfg.type == HS_SVC_TYPE_INTERNAL)
@@ -143,6 +165,14 @@ int hs_cgroup_unit_setup(struct hs_service *svc)
         hs_log(HS_LOG_NOTICE,
                "service %s: name too long once spelled for the slice, no scope",
                svc->name);
+        return 0;
+    }
+    /* The slice is this manager's to make. On a boot where helmsman is PID 1
+     * there is no runtime above it to have delegated one, and a parent that
+     * never appears means every unit degrades forever -- the feature would be
+     * present in the source and absent on the machine it was written for. */
+    if (mkdir(root(), 0755) != 0 && errno != EEXIST) {
+        degrade(-errno);
         return 0;
     }
     /* The base name first, then .1 .2 ... past whatever generations are still
@@ -191,48 +221,46 @@ int hs_cgroup_unit_setup(struct hs_service *svc)
     return 0;
 }
 
-/* The child joins by writing its own pid, and that write can fail: a directory
- * whose cgroup.procs is not writable, a machine that delegated the parent but
- * not this, a race with an operator. The manager cannot see the write, so it
- * looks: either the pid is in the directory and the scope is this unit's, or it
- * is not and the scope is a promise nothing is keeping. */
-void hs_cgroup_unit_verify(struct hs_service *svc, pid_t pid)
-{
-    pid_t *pids = NULL;
-    size_t n = 0;
-    size_t i;
-    bool found = false;
+/*
+ * cgroup.kill is a request, not a fact: the kernel delivers SIGKILL and the
+ * tasks leave when they are next scheduled. Asking cgroup.events on the next
+ * line answers "populated 1" for a subtree whose every member is already
+ * dying, and the release then reports stragglers that do not exist and gives
+ * up a directory it could have removed. 5ms a try, 20 tries: long enough for a
+ * task to get through the scheduler, short enough not to hold the loop.
+ */
+#define HS_REAP_TRIES 20
+#define HS_REAP_NS 5000000L
 
-    if (!svc || !svc->cg_on || pid <= 0)
-        return;
-    if (hs_scope_pids(&svc->cg, &pids, &n) != 0) {
-        found = false;
-    } else {
-        for (i = 0; i < n; i++)
-            if (pids[i] == pid)
-                found = true;
-        free(pids);
+static bool wait_empty(const struct hs_scope *s)
+{
+    struct timespec nap;
+    unsigned i;
+
+    nap.tv_sec = 0;
+    nap.tv_nsec = HS_REAP_NS;
+    for (i = 0; i < HS_REAP_TRIES; i++) {
+        if (hs_scope_empty(s))
+            return true;
+        (void)nanosleep(&nap, NULL);
     }
-    if (found)
-        return;
-    hs_log(HS_LOG_WARN,
-           "service %s: did not join %s; stops reach the process group",
-           svc->name, svc->cg.dir);
-    svc->cg_on = false;
-    /* Empty by definition -- this generation never got in -- so this only
-     * takes the directory away. A straggler from an older generation would
-     * make rmdir fail, which is the answer we want anyway. */
-    (void)hs_scope_remove(&svc->cg);
+    return hs_scope_empty(s);
 }
 
 /* Kill what is left, if this unit's KillMode= says a stop reaches beyond the
- * main process. Returns how many processes remain afterwards. */
-static size_t reap(struct hs_service *svc)
+ * main process.
+ *
+ * Three answers, because two were being printed as one: 0 nothing left,
+ * 1 `left` processes are still inside, -1 the subtree could not be read. The
+ * third used to come out as "1 process(es) outlived the stop" -- a count
+ * invented by an errno, pointing whoever reads the log at the wrong thing. */
+static int reap(struct hs_service *svc, size_t *left)
 {
     pid_t *pids = NULL;
     size_t n = 0;
     size_t i;
 
+    *left = 0;
     if (hs_scope_empty(&svc->cg))
         return 0;
     if (svc->cfg.kill_mode == HS_KILL_PROCESS ||
@@ -241,30 +269,48 @@ static size_t reap(struct hs_service *svc)
          * stop there is no deadline to overrule it with. Count them, say so,
          * and leave the directory where the next look can find it. */
         if (hs_scope_pids(&svc->cg, &pids, &n) != 0)
-            return 1;
+            return -1;
         free(pids);
-        return n;
+        *left = n;
+        return n > 0 ? 1 : 0;
     }
     if (svc->cg.have_kill) {
         (void)hs_scope_kill(&svc->cg);
-    } else if (hs_scope_pids(&svc->cg, &pids, &n) == 0) {
+    } else {
+        if (hs_scope_pids(&svc->cg, &pids, &n) != 0)
+            return -1;
         for (i = 0; i < n; i++) {
             if (pids[i] > 1 && pids[i] != getpid())
                 (void)kill(pids[i], SIGKILL);
         }
         free(pids);
     }
-    return hs_scope_empty(&svc->cg) ? 0 : 1;
+    if (wait_empty(&svc->cg))
+        return 0;
+    if (hs_scope_pids(&svc->cg, &pids, &n) != 0)
+        return -1;
+    *left = n;
+    free(pids);
+    return n > 0 ? 1 : 0;
 }
 
 void hs_cgroup_unit_release(struct hs_service *svc)
 {
-    size_t left;
+    size_t left = 0;
+    int rc;
 
     if (!svc || !svc->cg_on)
         return;
-    left = reap(svc);
-    if (left > 0) {
+    rc = reap(svc, &left);
+    if (rc < 0) {
+        hs_log(HS_LOG_WARN,
+               "service %s: could not read %s; kept it, the stop may not have "
+               "reached everything",
+               svc->name, svc->cg.dir);
+        svc->cg_on = false;
+        return;
+    }
+    if (rc > 0) {
         hs_log(HS_LOG_WARN,
                "service %s: %zu process(es) outlived the stop, kept in %s",
                svc->name, left, svc->cg.dir);

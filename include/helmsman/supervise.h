@@ -69,6 +69,11 @@ struct hs_service {
      * no scope and every stop is the process group, exactly as before. */
     struct hs_scope cg;
     bool cg_on;
+    /* The scope exists but does not hold this generation (the child's join
+     * failed). Asked when a stop first needs the answer, not at fork time: at
+     * fork time a service that exits at once looks the same as one that never
+     * joined. */
+    bool cg_miss;
     /* Accept=yes: the connection this instance answers on. Given to the child
      * as stdin and stdout, then closed here -- the instance is its process,
      * not the descriptor. -1 for everything else. */

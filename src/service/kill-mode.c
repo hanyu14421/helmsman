@@ -1,9 +1,11 @@
 #include "helmsman/compat.h"
+#include "helmsman/log.h"
 #include "helmsman/kill-mode.h"
 #include "helmsman/scope.h"
 #include "helmsman/supervise.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <signal.h>
 #include <stdlib.h>
 
@@ -48,6 +50,26 @@ static int group(pid_t pid, int sig)
  * atomic: nothing forked between the write and the kernel's walk can escape.
  * Anything else is a list of pids, read now: that is the older, weaker
  * promise, and the honest one to fall back to. */
+/* Is this generation inside the scope? The only reader of the list here is
+ * this question, so it is asked directly instead of through a helper that
+ * would have to report "could not read" as a separate answer; a list that
+ * cannot be read does not hold the process it was asked about. */
+static bool holds(struct hs_service *svc)
+{
+    pid_t *pids = NULL;
+    size_t n = 0;
+    size_t i;
+    bool found = false;
+
+    if (hs_scope_pids(&svc->cg, &pids, &n) != 0)
+        return false;
+    for (i = 0; i < n; i++)
+        if (pids[i] == svc->pid)
+            found = true;
+    free(pids);
+    return found;
+}
+
 static int whole(struct hs_service *svc, int sig)
 {
     pid_t *pids = NULL;
@@ -55,13 +77,29 @@ static int whole(struct hs_service *svc, int sig)
     size_t i;
     int rc = 0;
 
-    /* cg_on is asked, not assumed: hs_cgroup_unit_verify() withdraws it when
-     * the child failed to join, which is the only way this directory can exist
-     * without holding this generation. */
     if (!svc->cg_on)
         return group(svc->pid, sig);
-    if (sig == SIGKILL && svc->cg.have_kill)
-        return hs_scope_kill(&svc->cg);
+
+    /* The scope is believed in only while it can answer for this generation.
+     * The child joins by writing its own pid, and the manager never sees that
+     * write: when it failed the directory is empty and a kill addressed to it
+     * reaches nobody -- the service would keep running and the stop would look
+     * like it had been obeyed. Asked here, where the belief is about to be
+     * acted on, and asked once per generation.
+     *
+     * Not asked at fork time: there, a Type=oneshot that ran /bin/true and a
+     * service that never joined look alike -- both are simply not in the list
+     * any more -- and one of them is not a problem to report. */
+    if (!svc->cg_miss && !holds(svc)) {
+        svc->cg_miss = true;
+        hs_log(HS_LOG_WARN,
+               "service %s: %s does not hold this process, stops reach only its "
+               "process group",
+               svc->name, svc->cg.dir);
+    }
+    if (svc->cg_miss)
+        return group(svc->pid, sig);
+
     if (hs_scope_pids(&svc->cg, &pids, &n) != 0)
         return group(svc->pid, sig);
     /* The kernel lists the subtree in creation order; a parent that goes first

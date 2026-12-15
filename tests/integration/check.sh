@@ -67,7 +67,10 @@ Type=simple
 ExecStart=/bin/true
 UNIT
 
-out=$(HELMSMAN_CGROUP_ROOT="$tmp/no-such-cg" "$check" "$tmp/wide.service" 2>&1) ||
+# A root whose parent does not exist is a machine that has no cgroup to give:
+# the check cannot tell EROFS from ENOENT, but it can tell "a directory I would
+# be able to make this in" from "not even that".
+out=$(HELMSMAN_CGROUP_ROOT="$tmp/no-such-dir/no-such-cg" "$check" "$tmp/wide.service" 2>&1) ||
     fail "a unit asking for more than the machine can give must still load"
 case "$out" in
     *"warning: KillMode=control-group"*"no cgroup"*) ;;
@@ -78,7 +81,9 @@ case "$out" in
 esac
 
 # With a scope to be had, the same file is silent: the warning is about the
-# machine and must disappear when the machine changes.
+# machine and must disappear when the machine changes. "To be had" includes a
+# slice that is not there yet -- this manager makes it, so a root whose parent
+# is writable is a machine that will have one.
 mkdir -p "$tmp/cg"
 HELMSMAN_CGROUP_ROOT="$tmp/cg" "$check" "$tmp/wide.service" >"$tmp/out" 2>&1 ||
     fail "the same unit failed once a cgroup existed"
@@ -88,7 +93,7 @@ grep -q "warning" "$tmp/out" && {
 }
 
 # And the default mode never asks, whatever the machine can do.
-HELMSMAN_CGROUP_ROOT="$tmp/no-such-cg" "$check" "$tmp/narrow.service" >"$tmp/out" 2>&1 ||
+HELMSMAN_CGROUP_ROOT="$tmp/no-such-dir/no-such-cg" "$check" "$tmp/narrow.service" >"$tmp/out" 2>&1 ||
     fail "a plain unit failed on a machine without cgroups"
 grep -q "warning" "$tmp/out" && {
     cat "$tmp/out" >&2

@@ -25,11 +25,20 @@
 
 struct hs_service;
 
-/* The parent of every per-unit directory. Not created here: a system that has
- * the parent is one whose runtime delegated the hierarchy, and one that does
- * not is one where the feature is simply absent. */
+/* The parent of every per-unit directory. Made here on first use: on a boot
+ * where helmsman is PID 1 there is no runtime above it to have delegated the
+ * hierarchy, and a feature that waits for one would never run on the machine
+ * it was written for. */
 #define HS_CGROUP_ROOT "/sys/fs/cgroup/helmsman.slice"
-/* Per generation, in case a directory is still held: the base, then .1 .2 ... */
+/* Per generation, in case a directory is still held: the base, then .1 .2 ...
+ *
+ * Four is a trade, and the trade has a visible end: a KillMode=process unit
+ * leaves its directory behind on every stop by design (it is told not to reach
+ * outside), so those directories are what use the names up -- from the fifth
+ * start such a unit runs without a scope and says so each time. Losing the
+ * scope is the cheaper failure; sharing a directory with the previous
+ * generation is the expensive one (one stop would kill the other's
+ * leftovers). docs/DESIGN.md tells the same story for people who read docs. */
 #define HS_CGROUP_GENERATIONS 4
 /* A leaf after transliteration. The path budget is HS_SCOPE_PATH_MAX, so this
  * is the room the root leaves -- a name that does not fit gets no scope rather
@@ -50,15 +59,6 @@ bool hs_cgroup_available(void);
  * -- a restart calls it again with the old scope already released.
  */
 int hs_cgroup_unit_setup(struct hs_service *svc);
-
-/*
- * Check, right after the fork, that this generation's pid really is in the
- * directory. The child joins by writing its own pid and the manager cannot see
- * that write: when it fails, the scope is empty and every stop that trusted it
- * would signal nobody. Verified here, the unit is degraded to its process group
- * with a warning instead.
- */
-void hs_cgroup_unit_verify(struct hs_service *svc, pid_t pid);
 
 /*
  * Take the scope away once the unit is down: kill what outlived it under the
