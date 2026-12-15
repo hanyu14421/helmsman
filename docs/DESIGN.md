@@ -1244,7 +1244,7 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 | 1 | `/run/host/container-manager` | 按名字翻译 |
 | 2 | 自己是 PID 1 时读 `$container` | **空值 = 明确不是容器**（权威），未设置 = 继续 |
 | 3 | `/run/helmsman/container` | 按名字 |
-| 4 | `/proc/1/environ` 里的 `container=` | 按名字（需 CAP_SYS_PTRACE，失败忽略） |
+| 4 | `/proc/1/environ` 里的 `container=` | 按名字（需 CAP_SYS_PTRACE，失败忽略；逐字节流式扫，见下） |
 | 5 | `/run/.containerenv` → Podman；`/.dockerenv` → Docker | 必须放在最后，否则误判 |
 | 6 | `/proc/self/ns/pid` 的 inode ≠ `0xEFFFFFFC`（`PROC_PID_INIT_INO`） | container-other |
 | 7 | 都不匹配 | 裸机 |
@@ -1255,6 +1255,8 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 - **`/proc/1/ns/pid` 读不到**：hidepid、或 `/proc` 来自另一个命名空间，`stat` 直接 EACCES；而 `/proc/self/ns/pid` 按定义一定可读。
 
 `0xEFFFFFFC` 是内核 `include/linux/proc_ns.h` 的 `PROC_PID_INIT_INO`，初始 pid namespace 的 inode 从这个固定值开始分配，所以这个数跨版本稳定——它是这里唯一值得写下来的魔数，别的命名空间拿到的是后面顺延的值。`hs_virt_probe.pidns_init_ino` 允许传一个替代值，测试用自己造得出的 inode 充当"初始"。这条是实测定的，不是推理：Android 上 Droidspaces 里跑的 systemd 262 打的是 `Detected virtualization container-other.`，而它既没有 `/run/host/container-manager`、也没有 `$container`——唯一能答出这一句的就是第 6 步。
+
+**第 4 步也不能定长读。** `/proc/1/environ` 是一串 NUL 分隔、没有声明长度的条目：读进 4 KiB 缓冲再扫，"变量排在 4 KiB 之后"就变成"没有证据"，而第 4 步没有证据时会继续往下走、最后可能答裸机——和上面两个写法错在同一个方向上。改成逐字节流式扫（systemd 的 `getenv_for_pid()` 同理），键名和值跨任何块边界都不受影响；值超过 63 字节按无证据处理，因为半截名字比没有答案更坏。
 
 **不检测 VM，是有意的。** 只答 container 那一半：kvm/qemu/vmware/xen/hyperv/wsl 需要 DMI、CPUID、`/proc/cpuinfo` 的 hypervisor 位一整套，而 helmsman 在 VM 里和在物理机上做的事完全一样，加进来只会得到一段永远返回同一个结果、没有调用方的代码。哪天某个行为真要按 VM 分叉，再加，并且那时才决定用哪条判据。
 

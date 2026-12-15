@@ -15,6 +15,7 @@
 #include "helmsman/file.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,11 +95,70 @@ static enum hs_virt from_name(const char *name)
     return HS_VIRT_OTHER;
 }
 
+/* `container=` in PID 1's environment, found by streaming the file a byte at a
+ * time.
+ *
+ * environ is a flat NUL-separated list with no declared length, so a fixed
+ * buffer is not a smaller answer but a wrong one: the variable past the end
+ * reads as "no evidence", and no evidence reads as bare metal. systemd's
+ * getenv_for_pid() streams for the same reason. A byte at a time also means a
+ * key and a value may straddle any block edge without being noticed. */
+static bool pid1_environ_kind(const char *root, char *value, size_t size)
+{
+    static const char key[] = "container=";
+    char path[VIRT_PATH_MAX];
+    char block[512];
+    size_t prefix = 0; /* bytes of `key` matched in the entry being read */
+    size_t vlen = 0;
+    bool alive = true; /* the entry can still turn out to be ours */
+    bool found = false;
+    ssize_t n;
+    int fd;
+
+    if (join(path, sizeof(path), root, "/proc/1/environ") != 0)
+        return false;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    while (!found && (n = read(fd, block, sizeof(block))) > 0) {
+        for (ssize_t i = 0; i < n && !found; i++) {
+            char c = block[i];
+
+            if (c == '\0') { /* one entry ends here */
+                if (prefix == sizeof(key) - 1 && vlen > 0) {
+                    value[vlen] = '\0';
+                    found = true;
+                }
+                prefix = 0;
+                vlen = 0;
+                alive = true;
+                continue;
+            }
+            if (prefix == sizeof(key) - 1) { /* already in the value */
+                if (vlen + 1 < size)
+                    value[vlen++] = c;
+                else
+                    alive = false; /* longer than we can report */
+                continue;
+            }
+            if (alive && c == key[prefix])
+                prefix++;
+            else
+                alive = false;
+        }
+    }
+    (void)close(fd);
+    /* The real file ends with a NUL, but not betting on that is free. */
+    if (!found && prefix == sizeof(key) - 1 && vlen > 0) {
+        value[vlen] = '\0';
+        found = true;
+    }
+    return found;
+}
+
 void hs_virt_detect(const struct hs_virt_probe *probe, struct hs_virt_info *out)
 {
     char *text;
-    char environ[4096];
-    size_t len = 0;
 
     if (!out)
         return;
@@ -134,32 +194,11 @@ void hs_virt_detect(const struct hs_virt_probe *probe, struct hs_virt_info *out)
     /* 4. PID 1's environment, which needs CAP_SYS_PTRACE. Unreadable simply
      * means no evidence. */
     {
-        char path[VIRT_PATH_MAX];
-        char *buf;
-        size_t n = 0;
+        char value[64];
 
-        if (join(path, sizeof(path), probe->root, "/proc/1/environ") == 0 &&
-            (buf = hs_file_read(path, sizeof(environ) - 1, &n)) != NULL) {
-            const char *hit;
-
-            memcpy(environ, buf, n);
-            environ[n] = '\0';
-            len = n;
-            free(buf);
-            hit = NULL;
-            for (size_t i = 0; i < len;) {
-                size_t start = i;
-
-                while (i < len && environ[i] != '\0')
-                    i++;
-                if (strncmp(environ + start, "container=", 10) == 0)
-                    hit = environ + start + 10;
-                i++;
-            }
-            if (hit && hit[0] != '\0') {
-                out->kind = from_name(hit);
-                goto container_decided;
-            }
+        if (pid1_environ_kind(probe->root, value, sizeof(value))) {
+            out->kind = from_name(value);
+            goto container_decided;
         }
     }
 

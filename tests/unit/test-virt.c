@@ -151,6 +151,33 @@ static void test_pid1_environ(void)
     cleanup();
 }
 
+/* The list has no declared length, so "the variable is past 4 KiB" must not
+ * read as "no evidence" -- and no evidence is what says bare metal. The block
+ * size is 512 bytes; (b) puts the key on a block edge on purpose. */
+static void test_pid1_environ_late(void)
+{
+    struct hs_virt_info v;
+    static char big[8192];
+
+    fresh();
+    memset(big, 'X', 6000);
+    big[6000] = '\0';
+    memcpy(big + 6001, "container=lxc", sizeof("container=lxc"));
+    make("/proc/1/environ", big, 6001 + sizeof("container=lxc") - 1);
+    detect(&v, false, NULL);
+    HS_EQ_I64(v.kind, HS_VIRT_LXC);
+    cleanup();
+
+    fresh();
+    memset(big, 'Y', 1529);
+    big[1529] = '\0';
+    memcpy(big + 1530, "container=podman", sizeof("container=podman"));
+    make("/proc/1/environ", big, 1530 + sizeof("container=podman") - 1);
+    detect(&v, false, NULL);
+    HS_EQ_I64(v.kind, HS_VIRT_PODMAN);
+    cleanup();
+}
+
 static void test_dot_files_order(void)
 {
     struct hs_virt_info v;
@@ -263,6 +290,7 @@ int main(int argc, char **argv)
         { "pid1-env-authoritative", test_pid1_env_is_authoritative },
         { "own-marker", test_own_marker_file },
         { "pid1-environ", test_pid1_environ },
+        { "pid1-environ-late", test_pid1_environ_late },
         { "dot-file-order", test_dot_files_order },
         { "pid-namespace", test_pid_namespace },
         { "chroot-initrd", test_chroot_and_initrd },
