@@ -200,20 +200,6 @@ static void test_unknown_key_suggests(void)
     hs_service_config_free(&cfg);
 }
 
-static void test_unknown_section_warns_once(void)
-{
-    struct hs_service_config cfg;
-    struct hs_diag_list diags;
-
-    hs_service_config_init(&cfg);
-    HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\n[X-Trace]\nA=1\nB=2\n"),
-              0);
-    HS_EQ_U64(diags.warnings, 1);
-    HS_EQ_U64(diags.errors, 0);
-    hs_service_config_free(&cfg);
-}
-
 static void test_duplicate_scalar_warns_last_wins(void)
 {
     struct hs_service_config cfg;
@@ -552,8 +538,7 @@ static void test_hints_point_at_the_fix(void)
     hs_service_config_init(&cfg);
     (void)load(&cfg, &diags, "[service]\nType=internal\n");
     for (i = 0; i < diags.count; i++) {
-        if (diags.items[i].severity == HS_DIAG_WARN &&
-            strstr(diags.items[i].hint, "did you mean [Service]") != NULL)
+        if (strstr(diags.items[i].hint, "did you mean [Service]") != NULL)
             saw_section_hint = true;
     }
     HS_CHECK(saw_section_hint);
@@ -676,7 +661,6 @@ int main(int argc, char **argv)
         { "durations", test_durations },
         { "bad-values", test_bad_values },
         { "unknown-key-suggests", test_unknown_key_suggests },
-        { "unknown-section-warns-once", test_unknown_section_warns_once },
         { "duplicate-scalar", test_duplicate_scalar_warns_last_wins },
         { "required-exec", test_required_exec },
         { "exec-start-pre", test_exec_start_pre_accumulates },

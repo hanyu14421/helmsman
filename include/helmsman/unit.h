@@ -19,6 +19,11 @@ struct hs_ini_entry {
     char *key;
     char *value;
     unsigned lineno;
+    /* Where [section] was written. A section has no entry of its own, so
+     * without this a diagnostic about the section can only point at the first
+     * key under it -- the wrong line, and the wrong line is why people stop
+     * trusting diagnostics. */
+    unsigned section_lineno;
 };
 
 struct hs_ini {

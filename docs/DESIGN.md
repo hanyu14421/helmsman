@@ -90,7 +90,7 @@
 
 **任何源文件不得超过 700 行**，软上限 500。
 
-Meson 里挂一个行数检查，超限即构建失败。纯数据表（如字段表、信号名表）单独成文件，不受"一个文件一个职责"的苛刻解释约束，但需在文件头写明理由。
+Meson 里挂一个行数检查，超限即构建失败。检查范围是**所有写下来的文件**，包括 `include/**.h`、`tests/**.c`、`tests/**.sh`——编译器不看的地方，正是上限被悄悄突破的地方。纯数据表（如字段表、信号名表）单独成文件，不受"一个文件一个职责"的苛刻解释约束，但需在文件头写明理由。
 
 ### 3.5 构建变体
 
@@ -182,7 +182,7 @@ main/daemon ─► ipc(srv) ┘        │                        ▲
 
 ```c
 struct hs_field {
-    const char *section;   /* "Unit" / "Service" / "Install" */
+    const char *section;   /* "Unit" / "Service" / "Socket" / "Timer" / "Install" */
     const char *name;      /* "Requires" */
     enum hs_field_kind kind;
     size_t offset;         /* into struct hs_service_config */
@@ -195,7 +195,8 @@ struct hs_field {
 
 **INI 方言，按已实现的行为写，不按愿望写**：
 
-- 节只有 `[Unit]` / `[Service]` / `[Install]`，**大小写敏感**。写成 `[service]` 不会失败，但整节的键都被忽略；诊断会补一句 `did you mean [Service]?`
+- 节只有 `[Unit]` / `[Service]` / `[Socket]` / `[Timer]` / `[Install]`，**大小写敏感**。写成 `[service]` 是**错误**，不是警告：节是命名空间，名字写错就等于把整节丢掉的键一起丢掉（`After=`、`Requires=`、`Restart=`），而单元照样能启动。`helmsman-check` 对这种文件必须给非零退出码，否则"检查通过"和"意思被丢了一半"会同时成立。诊断会补一句 `did you mean [Service]?`，行号指向段头那一行
+- `[X-...]` 是**声明过的不认识**：整节静默忽略，不产生任何诊断。单元带自己的注记（`[X-Trace]`、`[X-Owner]`）必须能被加载，和"拼错了"要分得开——前缀就是那个分界线
 - 键名大小写敏感，所以 `type=` 与 `Type=` 是两件事：前者是未知键，报错并提示最近的键名（编辑距离 ≤ 2）
 - 值是 `=` 之后的整行，去掉首尾空白。**不展开变量、没有续行**：行尾的 `\` 是字面反斜杠，不是"下一行接着来"
 - 注释只认行首的 `#` 和 `;`；`ExecStart=/bin/foo # x` 里 `#` 是参数

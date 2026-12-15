@@ -75,6 +75,7 @@ test_sources = files(
   'unit/test-tune.c',
   'unit/test-umask.c',
   'unit/test-units.c',
+  'unit/test-sections.c',
   'unit/test-watchdog.c',
 )
 

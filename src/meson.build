@@ -78,7 +78,7 @@ all_sources = core_sources + files('main/main.c', 'main/roots.c', 'main/usage.c'
 # separate CI-only step, so a local `ninja` catches it too.
 check_line_limit = find_program('python3')
 line_limit = custom_target('line-limit',
-  input: all_sources,
+  input: all_sources + header_sources,
   output: 'line-limit.stamp',
   command: [check_line_limit, files('../tools/check-line-limit.py'), '@OUTPUT@', '@INPUT@'])
 

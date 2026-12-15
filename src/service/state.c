@@ -145,6 +145,11 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             enter_stopped(rt, HS_STOP_TERMREQUEST, status);
             return 0;
         case HS_EV_START:
+            /* Already on the way up. A second request asks for a state we are
+             * already heading to, so there is nothing to do -- -EALREADY says
+             * that, where -EPERM would say "you may not", which is not true
+             * and turns an idempotent call into a logged error. */
+            return -EALREADY;
         case HS_EV_STOP_TIMEOUT:
         case HS_EV_WATCHDOG:
             return -EPERM;
@@ -171,6 +176,12 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             return 0;
         case HS_EV_START:
         case HS_EV_STARTED:
+            /* Two ways of asking for the state the unit is already in: start
+             * it again, or say READY=1 a second time. A daemon that notifies
+             * twice is not making an error, and neither is a caller that
+             * starts what is already running, so neither may be answered with
+             * -EPERM. The same rule as STOP on a stopped unit. */
+            return -EALREADY;
         case HS_EV_START_FAILED:
         case HS_EV_STOPPED:
         case HS_EV_START_TIMEOUT:

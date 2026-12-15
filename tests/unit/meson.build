@@ -10,6 +10,7 @@ unit_tests = {
   'loop-stress': {'src': files('test-loop-stress.c')},
   'ini': {'src': files('test-ini.c')},
   'load': {'src': files('test-load.c')},
+  'sections': {'src': files('test-sections.c')},
   'clone': {'src': files('test-clone.c')},
   'accept': {'src': files('test-accept.c')},
   'remain': {'src': files('test-remain.c')},

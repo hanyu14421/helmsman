@@ -35,7 +35,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STOPPED, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPED },
 
     /* starting */
-    { HS_SVC_STARTING, HS_EV_START, -EPERM, HS_SVC_STARTING },
+    { HS_SVC_STARTING, HS_EV_START, -EALREADY, HS_SVC_STARTING }, /* already on the way up */
     { HS_SVC_STARTING, HS_EV_STARTED, 0, HS_SVC_STARTED },
     { HS_SVC_STARTING, HS_EV_START_FAILED, 0, HS_SVC_STOPPED },
     { HS_SVC_STARTING, HS_EV_EXIT, 0, HS_SVC_STOPPED },
@@ -47,8 +47,8 @@ static const struct cell matrix[] = {
     { HS_SVC_STARTING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STARTING },
 
     /* started */
-    { HS_SVC_STARTED, HS_EV_START, -EPERM, HS_SVC_STARTED },
-    { HS_SVC_STARTED, HS_EV_STARTED, -EPERM, HS_SVC_STARTED },
+    { HS_SVC_STARTED, HS_EV_START, -EALREADY, HS_SVC_STARTED }, /* idempotent */
+    { HS_SVC_STARTED, HS_EV_STARTED, -EALREADY, HS_SVC_STARTED }, /* READY=1 twice */
     { HS_SVC_STARTED, HS_EV_START_FAILED, -EPERM, HS_SVC_STARTED },
     { HS_SVC_STARTED, HS_EV_EXIT, 0, HS_SVC_STOPPED },
     { HS_SVC_STARTED, HS_EV_STOP, 0, HS_SVC_STOPPING },
@@ -238,7 +238,9 @@ static void test_illegal_leaves_state_untouched(void)
     rt.reason = HS_STOP_NORMAL;
     before = rt;
 
-    HS_EQ_I64(hs_state_apply(&rt, HS_EV_STARTED, NULL), -EPERM);
+    /* A repeated READY=1 is inert but legal now (-EALREADY), so the case that
+     * proves "refused and nothing moved" uses an event that stays illegal. */
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_START_FAILED, NULL), -EPERM);
     HS_CHECK(rt.state == before.state);
     HS_CHECK(rt.reason == before.reason);
     HS_EQ_I64(rt.last.exit_code, before.last.exit_code);

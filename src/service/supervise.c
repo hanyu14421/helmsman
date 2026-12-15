@@ -488,11 +488,23 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         return -EINVAL;
     if (sup->shutting_down)
         return -ESHUTDOWN;
-    if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STARTED)
-        return 0;
-    if (svc->rt.state == HS_SVC_STOPPING) {
+    /* Ask the table first, and only then touch this generation's bookkeeping.
+     * A start request that the unit already satisfies -- starting, or already
+     * started -- must not disarm the restart timer or clear stop_requested on
+     * a running service, so "is there anything to do" has to be answered
+     * before the side effects rather than after them. */
+    rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
+    if (rc == -EALREADY)
+        return 0; /* the request is already true; nothing to do */
+    if (rc == -EBUSY) {
+        /* Stopping: queue the start for when the stop settles. */
         svc->start_pending = true;
         return -EBUSY;
+    }
+    if (rc != 0) {
+        hs_log(HS_LOG_ERR, "service %s: cannot start from %s", svc->name,
+               hs_state_name(svc->rt.state));
+        return rc;
     }
     hs_supervisor_disarm_restart(svc);
     svc->stop_requested = false;
@@ -505,12 +517,6 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     svc->stop_post_ran = false;
     svc->start_post_ran = false;
 
-    rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
-    if (rc != 0) {
-        hs_log(HS_LOG_ERR, "service %s: cannot start from %s", svc->name,
-               hs_state_name(svc->rt.state));
-        return rc;
-    }
     /* The directories come before the first command that might want them:
      * RuntimeDirectory= and StateDirectory= exist for ExecStartPre= too. */
     rc = hs_dirs_prepare(sup, svc);

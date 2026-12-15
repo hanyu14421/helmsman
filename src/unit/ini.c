@@ -62,6 +62,7 @@ int hs_ini_parse(const char *text, size_t len, struct hs_ini *out,
     char *section = NULL;
     size_t pos = 0;
     unsigned lineno = 0;
+    unsigned section_lineno = 0;
     int rc = 0;
 
     if (!out || (!text && len > 0))
@@ -141,6 +142,7 @@ int hs_ini_parse(const char *text, size_t len, struct hs_ini *out,
             }
             free(section);
             section = name;
+            section_lineno = lineno;
             continue;
         }
 
@@ -180,6 +182,7 @@ int hs_ini_parse(const char *text, size_t len, struct hs_ini *out,
             entry.key = hs_strndup(text + begin, key_end - begin);
             entry.value = hs_strndup(text + value_begin, end - value_begin);
             entry.lineno = lineno;
+            entry.section_lineno = section_lineno;
             if (!entry.section || !entry.key || !entry.value) {
                 free(entry.section);
                 free(entry.key);

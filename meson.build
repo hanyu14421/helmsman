@@ -73,6 +73,40 @@ add_project_arguments('-include', 'helmsman/compat.h', language: 'c')
 
 inc = include_directories('include', 'src')
 
+# The 700-line limit (DESIGN 3.4) applies to every file we write, not only to
+# the ones that get compiled: a header is exactly where a limit gets exceeded
+# quietly, because nothing else looks at it.
+header_sources = files(
+  'include/helmsman/boot.h',
+  'include/helmsman/calendar.h',
+  'include/helmsman/clock.h',
+  'include/helmsman/compat.h',
+  'include/helmsman/control.h',
+  'include/helmsman/cred.h',
+  'include/helmsman/env.h',
+  'include/helmsman/event.h',
+  'include/helmsman/file.h',
+  'include/helmsman/final.h',
+  'include/helmsman/graph.h',
+  'include/helmsman/install.h',
+  'include/helmsman/kill-mode.h',
+  'include/helmsman/leftover.h',
+  'include/helmsman/log.h',
+  'include/helmsman/loop.h',
+  'include/helmsman/proc.h',
+  'include/helmsman/ring.h',
+  'include/helmsman/rlimit.h',
+  'include/helmsman/scope.h',
+  'include/helmsman/service.h',
+  'include/helmsman/shutdown.h',
+  'include/helmsman/status-set.h',
+  'include/helmsman/str.h',
+  'include/helmsman/strerror.h',
+  'include/helmsman/supervise.h',
+  'include/helmsman/tune.h',
+  'include/helmsman/unit.h',
+)
+
 conf = configuration_data()
 conf.set_quoted('HS_VERSION', meson.project_version())
 subdir('include')
