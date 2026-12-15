@@ -283,7 +283,8 @@ void hs_service_announce(const struct hs_service *svc, bool failed)
         return;
     ev.kind = HS_EVENT_STATE;
     ev.unit = svc->name;
-    ev.state = failed ? "failed" : hs_state_name(svc->rt.state);
+    ev.state = failed ? "failed"
+                      : hs_unit_state_name(svc->cfg.kind, svc->rt.state);
     /* A .mount unit's reason is the mount's, not the stop's: "why did this
      * fail" is answered by an errno from mount(2), and hs_stop_reason has no
      * value for that. */
@@ -299,13 +300,21 @@ void hs_supervisor_report_state(const struct hs_service *svc)
 {
     bool failed = hs_state_is_failed(&svc->rt);
 
-    if (svc->rt.state == HS_SVC_STOPPED)
+    /* The log says what the socket says (DESIGN 10.5): a .mount unit is
+     * "mounted", and its reason is an errno from mount(2) rather than a way a
+     * process ended, so it has no exit code to report. */
+    if (svc->cfg.kind == HS_UNIT_MOUNT) {
+        hs_log(HS_LOG_NOTICE, "service %s: %s (%s)", svc->name,
+               hs_unit_state_name(svc->cfg.kind, svc->rt.state),
+               hs_mount_reason_name(svc->mount_reason));
+    } else if (svc->rt.state == HS_SVC_STOPPED) {
         hs_log(HS_LOG_NOTICE, "service %s: stopped (%s), exit %d, signal %d",
                svc->name, hs_stop_reason_name(svc->rt.reason),
                svc->rt.last.exit_code, svc->rt.last.term_signal);
-    else
+    } else {
         hs_log(HS_LOG_NOTICE, "service %s: %s", svc->name,
                hs_state_name(svc->rt.state));
+    }
 
     hs_service_announce(svc, failed);
 }

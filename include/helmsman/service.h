@@ -106,6 +106,17 @@ enum hs_restart_action hs_state_restart_decision(const struct hs_svc_runtime *rt
                                                  const struct hs_service_config *cfg);
 
 const char *hs_state_name(enum hs_svc_state state);
+
+/*
+ * The same four states under the name the unit's kind publishes them by.
+ *
+ * A .mount unit has no process, so "started" would name the wrong thing twice
+ * over: what came up is a file system, and what goes away when it stops is one
+ * too. The transition table still moves between the four states -- this is a
+ * reading of them, not a second table -- and its words are the contract's
+ * (`unmounted -> mounting -> mounted | failed`, DESIGN 10.5).
+ */
+const char *hs_unit_state_name(enum hs_unit_kind kind, enum hs_svc_state state);
 const char *hs_stop_reason_name(enum hs_stop_reason reason);
 
 #endif /* HELMSMAN_SERVICE_H */

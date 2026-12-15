@@ -69,7 +69,7 @@ const char *hs_mount_reason_name(enum hs_mount_reason r)
 {
     switch (r) {
     case HS_MOUNT_OK:
-        return "mounted";
+        return "ok";
     case HS_MOUNT_ALREADY:
         return "already";
     case HS_MOUNT_DRIFT:

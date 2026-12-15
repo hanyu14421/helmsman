@@ -246,6 +246,20 @@ static void test_illegal_leaves_state_untouched(void)
     HS_EQ_I64(rt.last.exit_code, before.last.exit_code);
 }
 
+/* The four states under the name each kind publishes them by. A .mount unit is
+ * a file system coming up or going away, so "started" would name the wrong
+ * thing twice; every other kind keeps the table's words. */
+static void test_unit_words(void)
+{
+    HS_EQ_STR(hs_unit_state_name(HS_UNIT_MOUNT, HS_SVC_STOPPED), "unmounted");
+    HS_EQ_STR(hs_unit_state_name(HS_UNIT_MOUNT, HS_SVC_STARTING), "mounting");
+    HS_EQ_STR(hs_unit_state_name(HS_UNIT_MOUNT, HS_SVC_STARTED), "mounted");
+    HS_EQ_STR(hs_unit_state_name(HS_UNIT_MOUNT, HS_SVC_STOPPING), "unmounting");
+    HS_EQ_STR(hs_unit_state_name(HS_UNIT_SERVICE, HS_SVC_STARTED), "started");
+    HS_EQ_STR(hs_unit_state_name(HS_UNIT_SOCKET, HS_SVC_STOPPING), "stopping");
+    HS_EQ_STR(hs_unit_state_name(HS_UNIT_TIMER, HS_SVC_STOPPED), "stopped");
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -253,6 +267,7 @@ int main(int argc, char **argv)
         { "reasons", test_reasons },
         { "restart-decisions", test_restart_decisions },
         { "illegal-is-inert", test_illegal_leaves_state_untouched },
+        { "unit-words", test_unit_words },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

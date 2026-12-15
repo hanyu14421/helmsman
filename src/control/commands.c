@@ -12,6 +12,7 @@
 #include "helmsman/control.h"
 #include "helmsman/install.h"
 #include "helmsman/log.h"
+#include "helmsman/mount.h"
 #include "helmsman/service.h"
 #include "helmsman/strerror.h"
 #include "helmsman/supervise.h"
@@ -41,7 +42,7 @@ static const char *state_word(const struct hs_service *svc)
 {
     if (svc->rt.state == HS_SVC_STOPPED && hs_state_is_failed(&svc->rt))
         return "failed";
-    return hs_state_name(svc->rt.state);
+    return hs_unit_state_name(svc->cfg.kind, svc->rt.state);
 }
 
 /* Appends without ever writing past the end; returns false when full. */
@@ -270,9 +271,14 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         char install[16];
 
         hs_unit_install_state(&ctl->dirs, svc->name, install, sizeof(install));
+        /* For a .mount the question "why is it not up" is answered by an
+         * errno from mount(2), not by the way a process ended. */
         (void)snprintf(payload, sizeof(payload),
                        "%s %s %s pid=%ld restarts=%u install=%s", svc->name,
-                       state_word(svc), hs_stop_reason_name(svc->rt.reason),
+                       state_word(svc),
+                       svc->cfg.kind == HS_UNIT_MOUNT
+                           ? hs_mount_reason_name(svc->mount_reason)
+                           : hs_stop_reason_name(svc->rt.reason),
                        (long)svc->pid, svc->rt.restarts, install);
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;

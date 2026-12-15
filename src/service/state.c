@@ -32,6 +32,23 @@ const char *hs_state_name(enum hs_svc_state state)
     return "?";
 }
 
+const char *hs_unit_state_name(enum hs_unit_kind kind, enum hs_svc_state state)
+{
+    if (kind != HS_UNIT_MOUNT)
+        return hs_state_name(state);
+    switch (state) {
+    case HS_SVC_STOPPED:
+        return "unmounted";
+    case HS_SVC_STARTING:
+        return "mounting";
+    case HS_SVC_STARTED:
+        return "mounted";
+    case HS_SVC_STOPPING:
+        return "unmounting";
+    }
+    return "?";
+}
+
 const char *hs_stop_reason_name(enum hs_stop_reason reason)
 {
     switch (reason) {
