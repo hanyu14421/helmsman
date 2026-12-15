@@ -32,6 +32,9 @@ struct hs_virt_probe {
     const char *root;          /* "" for the real root, or a test tree */
     bool am_pid1;
     const char *container_env; /* getenv("container"); NULL when unset */
+    /* The pid namespace inode that counts as "the initial one". 0 asks for the
+     * kernel's constant; a test passes an inode it can build a file with. */
+    unsigned long pidns_init_ino;
 };
 
 /* Fills `out`. Never fails: an unreadable probe is simply not evidence.

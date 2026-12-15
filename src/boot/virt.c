@@ -24,6 +24,12 @@
 /* Longest path this file builds; longer than any probe path in DESIGN 12.1. */
 #define VIRT_PATH_MAX 256
 
+/* PROC_PID_INIT_INO, include/linux/proc_ns.h: the inode the kernel gives the
+ * initial pid namespace. Stable across versions because it is allocated first
+ * from a fixed range, and the only number here that is worth writing down --
+ * every other namespace gets whatever comes next. */
+#define HS_PID_INIT_INO 0xEFFFFFFCUL
+
 static int join(char *out, size_t cap, const char *root, const char *path)
 {
     int n;
@@ -167,19 +173,30 @@ void hs_virt_detect(const struct hs_virt_probe *probe, struct hs_virt_info *out)
         goto container_decided;
     }
 
-    /* 6. A pid namespace of our own: /proc/self/ns/pid differs from PID 1's.
-     * Comparing inodes beats memorising magic numbers, and it also catches
-     * runtimes that leave no marker at all. */
+    /* 6. A pid namespace of our own: our ns/pid inode is not the initial one.
+     *
+     * The initial inode is a kernel constant (PROC_PID_INIT_INO), and this is
+     * the only form of the question that survives both cases we actually meet:
+     *
+     *   - we ARE pid 1. A container's init is, and comparing our own ns/pid
+     *     with /proc/1/ns/pid then compares a thing with itself, which always
+     *     says "same" -- so the runtime that sets no marker got called bare
+     *     metal, and the shutdown path would have unmounted its host's mounts.
+     *   - /proc/1/ns/pid cannot be read. hidepid, or a /proc from another
+     *     namespace, makes it EACCES; /proc/self/ns/pid is always readable by
+     *     definition.
+     *
+     * Comparing with the constant also catches runtimes that leave no marker
+     * at all. */
     {
         char self[VIRT_PATH_MAX];
-        char init[VIRT_PATH_MAX];
         struct stat a;
-        struct stat b;
+        unsigned long init_ino = probe->pidns_init_ino != 0
+                                     ? probe->pidns_init_ino
+                                     : HS_PID_INIT_INO;
 
         if (join(self, sizeof(self), probe->root, "/proc/self/ns/pid") == 0 &&
-            join(init, sizeof(init), probe->root, "/proc/1/ns/pid") == 0 &&
-            stat(self, &a) == 0 && stat(init, &b) == 0 &&
-            a.st_ino != b.st_ino) {
+            stat(self, &a) == 0 && (unsigned long)a.st_ino != init_ino) {
             out->kind = HS_VIRT_OTHER;
             goto container_decided;
         }

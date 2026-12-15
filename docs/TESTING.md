@@ -221,7 +221,7 @@ helmsman 当前（M3 前三块完成）：
 | ExecStart 切分 | 只按空白、拒绝引号 | `test-cmdline`（11 例：分组、半个词引号、单引号字面、`\"` 与 `\\`、未知转义保留反斜杠、空参数、未闭合拒绝、参数上限） |
 | 依赖停止边 | `depends-on` 连带停 | `test-deps`：`BindsTo=` 连带停、`Requires=` 停依赖不停自己、`PartOf=` 只停不拉——外加四例钉住"失败也是停止"：`requires_failure_keeps_dependent`（Requires 目标崩溃，依赖方照跑）、`binds_to_failure_takes_dependent`（BindsTo 目标崩溃，依赖方停）、`part_of_failure_takes_dependent`（PartOf 目标崩溃，依赖方停）、`restart_pending_does_not_propagate`（重启在途不算停下，子树不被拆）。崩溃由真的 `sh -c 'sleep 0.05; exit 3'` 制造，不是伪造状态 |
 | 环境层叠 | 无独立用例 | `test-mgenv`（3 例）+ `integration/control.sh` 两个 oneshot 服务验证 `setenv` 生效与 `Environment=` 覆盖 |
-| 容器判定 | 无 | `test-virt`（9 例，假根目录造出六个探测点的每一种组合：宿主文件、pid 1 的空 `container`、自有标记、`/proc/1/environ`、两个 dot 文件、pid namespace inode、chroot、initrd）|
+| 容器判定 | 无 | `test-virt`（10 例，假根目录造出六个探测点的每一种组合：宿主文件、pid 1 的空 `container`、自有标记、`/proc/1/environ`、两个 dot 文件、pid namespace inode、chroot、initrd）|
 | 阶段机 | 无 | `test-stage`（11 例：顺序、precheck 跳过、容器跳过、exec/verify 失败与记录、续跑、`S5`/`S5.1` 整行比较、**DEFER 后重试并补记录**、**永远 DEFER 则不记录**、**进度跨 `/run` 挂载保留**、**挂载失败不改进度**）+ `test-sys` 的 `console-precheck`（缺 console 返回 DEFER、有 console 且不是 fd 1 则执行）+ `integration/early-boot.sh`（失败不退出、失败不记成完成、DEFER 不记录且重跑重试、有 console 时 S0 记录并把输出接过去、非 PID 1 在一切之前被拒且不建任何文件）|
 | 挂载边界 | 无 | `test-virt` 的 `may-mount-root`：PID 1 / 容器 / 私有 mount namespace / `--root=` 四者任一才放行，普通宿主进程一律拒绝 |
 | 环境校验 | 无 | `test-load` 的 `environment-names`：空名、带空格的名、数字开头的名、空值合法、超出 64 条，与 `setenv` 同一套规则 |

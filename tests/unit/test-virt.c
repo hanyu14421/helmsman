@@ -66,15 +66,22 @@ static void cleanup(void)
         return;
 }
 
-static void detect(struct hs_virt_info *out, bool pid1, const char *env)
+static void detect_ino(struct hs_virt_info *out, bool pid1, const char *env,
+                       unsigned long init_ino)
 {
     struct hs_virt_probe probe = {
         .root = root,
         .am_pid1 = pid1,
         .container_env = env,
+        .pidns_init_ino = init_ino,
     };
 
     hs_virt_detect(&probe, out);
+}
+
+static void detect(struct hs_virt_info *out, bool pid1, const char *env)
+{
+    detect_ino(out, pid1, env, 0);
 }
 
 static void test_bare_metal(void)
@@ -162,27 +169,37 @@ static void test_dot_files_order(void)
 static void test_pid_namespace(void)
 {
     struct hs_virt_info v;
-    char self[512];
-    char init[512];
+    struct stat st;
+    char path[512];
 
     fresh();
     make_dir("/proc/self");
     make_dir("/proc/self/ns");
     make_dir("/proc/1/ns");
     make_text("/proc/self/ns/pid", "pid:[4026531836]");
-    (void)snprintf(self, sizeof(self), "%s/proc/self/ns/pid", root);
-    (void)snprintf(init, sizeof(init), "%s/proc/1/ns/pid", root);
-    /* Same namespace is the same inode, so this has to be a link, not a copy. */
-    HS_REQUIRE(link(self, init) == 0);
-    detect(&v, false, NULL);
+    (void)snprintf(path, sizeof(path), "%s/proc/self/ns/pid", root);
+    HS_REQUIRE(stat(path, &st) == 0);
+
+    /* Told which inode means "initial", this file is it: not a container. */
+    detect_ino(&v, false, NULL, (unsigned long)st.st_ino);
     HS_EQ_I64(v.kind, HS_VIRT_NONE);
 
-    /* A private namespace shows up as a different inode. A directory in its
-     * place guarantees that without relying on inode reuse. */
-    HS_REQUIRE(unlink(init) == 0);
-    make_dir("/proc/1/ns/pid");
+    /* Otherwise the real constant is used, and this inode is never it. */
     detect(&v, false, NULL);
     HS_EQ_I64(v.kind, HS_VIRT_OTHER);
+
+    /* Both of the cases the old self-versus-/proc/1 form got wrong, and the
+     * reason this probe was rewritten: we are pid 1 (so /proc/1/ns/pid is our
+     * own namespace), and /proc/1/ns/pid is unreadable. Neither may hide the
+     * fact that this pid namespace is not the initial one -- a container's
+     * init is exactly this shape, and calling it bare metal would let the
+     * shutdown path unmount its host's mounts. */
+    (void)unlink(path);
+    make_text("/proc/self/ns/pid", "pid:[4026532395]");
+    detect(&v, true, NULL);
+    HS_EQ_I64(v.kind, HS_VIRT_OTHER);
+    HS_CHECK(v.am_pid1);
+    HS_CHECK(!hs_virt_is_bare_metal_manager(&v));
     cleanup();
 }
 

@@ -1246,10 +1246,19 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 | 3 | `/run/helmsman/container` | 按名字 |
 | 4 | `/proc/1/environ` 里的 `container=` | 按名字（需 CAP_SYS_PTRACE，失败忽略） |
 | 5 | `/run/.containerenv` → Podman；`/.dockerenv` → Docker | 必须放在最后，否则误判 |
-| 6 | pid namespace inode == `0xEFFFFFFC` | container-other |
+| 6 | `/proc/self/ns/pid` 的 inode ≠ `0xEFFFFFFC`（`PROC_PID_INIT_INO`） | container-other |
 | 7 | 都不匹配 | 裸机 |
 
-结果缓存，PID 1 里会被调用多次。
+**第 6 步只能比"我自己的 inode 与内核的初始 inode"，不能比"/proc/self 与 /proc/1"。** 那两个更自然的写法在两个正好最要紧的场合失效，而且失效方向都是"把容器当裸机"：
+
+- **我们自己就是 PID 1**（容器里的 init 就是这种形状）时，`/proc/1/ns/pid` 就是 `/proc/self/ns/pid`，比较一个东西和它自己，永远答"一样"。于是不设标记的运行时被判成裸机，关机相位会去卸它宿主的挂载——§12.2 里那条"卸宿主的挂载不是关机，是破坏"正是这种情形，不是假想的。
+- **`/proc/1/ns/pid` 读不到**：hidepid、或 `/proc` 来自另一个命名空间，`stat` 直接 EACCES；而 `/proc/self/ns/pid` 按定义一定可读。
+
+`0xEFFFFFFC` 是内核 `include/linux/proc_ns.h` 的 `PROC_PID_INIT_INO`，初始 pid namespace 的 inode 从这个固定值开始分配，所以这个数跨版本稳定——它是这里唯一值得写下来的魔数，别的命名空间拿到的是后面顺延的值。`hs_virt_probe.pidns_init_ino` 允许传一个替代值，测试用自己造得出的 inode 充当"初始"。这条是实测定的，不是推理：Android 上 Droidspaces 里跑的 systemd 262 打的是 `Detected virtualization container-other.`，而它既没有 `/run/host/container-manager`、也没有 `$container`——唯一能答出这一句的就是第 6 步。
+
+**不检测 VM，是有意的。** 只答 container 那一半：kvm/qemu/vmware/xen/hyperv/wsl 需要 DMI、CPUID、`/proc/cpuinfo` 的 hypervisor 位一整套，而 helmsman 在 VM 里和在物理机上做的事完全一样，加进来只会得到一段永远返回同一个结果、没有调用方的代码。哪天某个行为真要按 VM 分叉，再加，并且那时才决定用哪条判据。
+
+**只调用一次**：`hs_virt_detect()` 的唯一调用点是 `src/main/main.c` 的启动序列，结果放进局部变量（`bare_metal` / `in_container`）传下去。没有缓存层，因为还没有第二个调用方；加一层缓存只会让"结果什么时候变"成为一个新问题。
 
 ### 12.2 容器里的差异
 
