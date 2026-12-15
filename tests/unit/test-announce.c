@@ -177,6 +177,8 @@ static void test_mount_words(void)
     hs_service_announce(mnt, hs_state_is_failed(&mnt->rt));
     HS_EQ_STR(r.state, "failed");
     HS_EQ_STR(r.reason, "eperm");
+
+    fixture_close(&f);
 }
 
 int main(int argc, char **argv)
