@@ -21,6 +21,7 @@
 #define HELMSMAN_CGROUP_H
 
 #include <stdbool.h>
+#include <sys/types.h>
 
 struct hs_service;
 
@@ -28,7 +29,12 @@ struct hs_service;
  * the parent is one whose runtime delegated the hierarchy, and one that does
  * not is one where the feature is simply absent. */
 #define HS_CGROUP_ROOT "/sys/fs/cgroup/helmsman.slice"
-#define HS_CGROUP_NAME_MAX 192
+/* Per generation, in case a directory is still held: the base, then .1 .2 ... */
+#define HS_CGROUP_GENERATIONS 4
+/* A leaf after transliteration. The path budget is HS_SCOPE_PATH_MAX, so this
+ * is the room the root leaves -- a name that does not fit gets no scope rather
+ * than a truncated one. */
+#define HS_CGROUP_NAME_MAX 200
 
 /*
  * Whether this machine can hold per-unit scopes at all: the parent directory
@@ -44,6 +50,15 @@ bool hs_cgroup_available(void);
  * -- a restart calls it again with the old scope already released.
  */
 int hs_cgroup_unit_setup(struct hs_service *svc);
+
+/*
+ * Check, right after the fork, that this generation's pid really is in the
+ * directory. The child joins by writing its own pid and the manager cannot see
+ * that write: when it fails, the scope is empty and every stop that trusted it
+ * would signal nobody. Verified here, the unit is degraded to its process group
+ * with a warning instead.
+ */
+void hs_cgroup_unit_verify(struct hs_service *svc, pid_t pid);
 
 /*
  * Take the scope away once the unit is down: kill what outlived it under the

@@ -55,6 +55,9 @@ static int whole(struct hs_service *svc, int sig)
     size_t i;
     int rc = 0;
 
+    /* cg_on is asked, not assumed: hs_cgroup_unit_verify() withdraws it when
+     * the child failed to join, which is the only way this directory can exist
+     * without holding this generation. */
     if (!svc->cg_on)
         return group(svc->pid, sig);
     if (sig == SIGKILL && svc->cg.have_kill)
