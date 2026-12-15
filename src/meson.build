@@ -13,6 +13,8 @@ core_sources = files(
   'boot/final.c',
   'boot/seed.c',
   'boot/shutdown.c',
+  'mount/mp.c',
+  'mount/opt.c',
   'control/protocol.c',
   'control/server.c',
   'control/commands.c',

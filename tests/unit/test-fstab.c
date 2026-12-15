@@ -8,6 +8,7 @@
  * tested here on a machine that is allowed to mount nothing at all.
  */
 #include "helmsman/boot.h"
+#include "helmsman/mount.h"
 
 #include "framework/hs_test.h"
 
@@ -193,52 +194,65 @@ static void test_flags_and_data(void)
     char data[HS_FSTAB_OPTS_MAX];
     unsigned long flags;
 
-    flags = hs_fstab_mount_flags("ro,nosuid,nodev,noexec", data, sizeof(data));
+    flags = hs_mount_flags("ro,nosuid,nodev,noexec", data, sizeof(data), NULL);
     HS_CHECK((flags & MS_RDONLY) != 0);
     HS_CHECK((flags & MS_NOSUID) != 0);
     HS_CHECK((flags & MS_NODEV) != 0);
     HS_CHECK((flags & MS_NOEXEC) != 0);
     HS_EQ_STR(data, "");
 
-    flags = hs_fstab_mount_flags("rw,noauto,nofail,defaults", data,
-                                 sizeof(data));
+    flags = hs_mount_flags("rw,noauto,nofail,defaults", data,
+                                 sizeof(data), NULL);
     HS_CHECK((flags & MS_RDONLY) == 0);
     HS_EQ_STR(data, "");
 
     /* What mount(2) does not know as a flag has to reach the filesystem as
      * data, and what belongs to fstab or to us must not. */
-    flags = hs_fstab_mount_flags("rw,errors=remount-ro,_netdev,"
+    flags = hs_mount_flags("rw,errors=remount-ro,_netdev,"
                                  "x-systemd.device-timeout=10,"
                                  "comment=scratch,suid,dev", data,
-                                 sizeof(data));
+                                 sizeof(data), NULL);
     HS_EQ_STR(data, "errors=remount-ro");
     HS_CHECK((flags & MS_RDONLY) == 0);
 
     /* The whole flag vocabulary, so a typo in the table shows up as data
      * leaking to the filesystem or as a flag that never gets set. */
-    flags = hs_fstab_mount_flags("sync,dirsync,noatime,nodiratime,relatime,"
+    flags = hs_mount_flags("sync,dirsync,noatime,nodiratime,relatime,"
                                  "strictatime,lazytime,mand,nomand,silent,"
                                  "suid,dev,exec,user,owner,group,nouser,"
                                  "auto,comment=hi,remount", data,
-                                 sizeof(data));
+                                 sizeof(data), NULL);
     HS_CHECK((flags & MS_SYNCHRONOUS) != 0);
     HS_CHECK((flags & MS_DIRSYNC) != 0);
-    HS_CHECK((flags & MS_NOATIME) != 0);
+    /* atime is one question: noatime, relatime and strictatime are three
+     * answers to it, so the last one written wins instead of all three bits
+     * being set at once. This list says strictatime last, so that is the only
+     * one left -- and noatime's implied nodiratime is taken back with it.
+     * (Before the option table had masks this test asserted all four were
+     * set, which is what mount(2) would then have been handed: it takes the
+     * last bit it sees, so the extra bits were harmless noise rather than a
+     * second opinion. Now the answer is computed once, here.) */
+    HS_CHECK((flags & MS_NOATIME) == 0);
+    /* nodiratime was asked for by name and nothing later contradicts it: it is
+     * a separate question from the three answers to "atime at all", so it
+     * survives strictatime. Only noatime would have swept it up. */
     HS_CHECK((flags & MS_NODIRATIME) != 0);
-    HS_CHECK((flags & MS_RELATIME) != 0);
+    /* mand then nomand is the same "last one wins" story: the pair shares a
+     * mask, so the second one takes the bit back instead of being a no-op. */
+    HS_CHECK((flags & MS_RELATIME) == 0);
     HS_CHECK((flags & MS_STRICTATIME) != 0);
-    HS_CHECK((flags & MS_MANDLOCK) != 0);
+    HS_CHECK((flags & MS_MANDLOCK) == 0);
     HS_CHECK((flags & MS_SILENT) != 0);
     HS_CHECK((flags & MS_REMOUNT) != 0);
     /* Every one of those is consumed: none of it may reach the filesystem as
      * data (an unknown ext4 option is a failed mount). */
     HS_EQ_STR(data, "");
 
-    flags = hs_fstab_mount_flags("rbind", data, sizeof(data));
+    flags = hs_mount_flags("rbind", data, sizeof(data), NULL);
     HS_CHECK((flags & MS_BIND) != 0);
     HS_CHECK((flags & MS_REC) != 0);
 
-    flags = hs_fstab_mount_flags("bind", data, sizeof(data));
+    flags = hs_mount_flags("bind", data, sizeof(data), NULL);
     HS_CHECK((flags & MS_BIND) != 0);
 }
 
@@ -263,7 +277,7 @@ static void test_bad_arguments(void)
     HS_EQ_I64(hs_fstab_parse(NULL, &f), -EINVAL);
     /* A data buffer too small drops the option instead of truncating it into
      * something the filesystem would misread. */
-    (void)hs_fstab_mount_flags("errors=remount-ro", data, sizeof(data));
+    (void)hs_mount_flags("errors=remount-ro", data, sizeof(data), NULL);
     HS_EQ_STR(data, "");
 }
 

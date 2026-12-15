@@ -182,13 +182,6 @@ bool hs_fstab_under(const char *where, const char *parent);
 const struct hs_fstab_entry *hs_fstab_find(const struct hs_fstab *f,
                                            const char *where);
 
-/* mount(2) flags / data implied by an option string. Flags cover ro, rw, the
- * no* set and the atime family; everything not interpreted as a flag is left
- * in `data` (NUL-terminated, empty when nothing is left). `data` must hold
- * HS_FSTAB_OPTS_MAX bytes. */
-unsigned long hs_fstab_mount_flags(const char *options, char *data,
-                                   size_t cap);
-
 /* The real stage table (S0..S9), for --early-boot and PID 1 boot. */
 const struct hs_stage *hs_boot_stages(size_t *n);
 

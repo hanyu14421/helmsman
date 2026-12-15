@@ -16,6 +16,7 @@
 #include "helmsman/boot.h"
 #include "helmsman/file.h"
 #include "helmsman/log.h"
+#include "helmsman/mount.h"
 #include "helmsman/str.h"
 
 #include <errno.h>
@@ -299,112 +300,18 @@ const struct hs_fstab_entry *hs_fstab_find(const struct hs_fstab *f,
     return NULL;
 }
 
-/* ---- option translation -------------------------------------------------- */
-
-static const struct {
-    const char *name;
-    unsigned long flag;
-} flag_table[] = {
-    { "ro", MS_RDONLY },       { "rw", 0 },
-    { "nosuid", MS_NOSUID },
-    { "suid", 0 },             { "nodev", MS_NODEV },
-    { "dev", 0 },              { "noexec", MS_NOEXEC },
-    { "exec", 0 },             { "sync", MS_SYNCHRONOUS },
-    { "dirsync", MS_DIRSYNC }, { "noatime", MS_NOATIME },
-    { "nodiratime", MS_NODIRATIME }, { "relatime", MS_RELATIME },
-    { "strictatime", MS_STRICTATIME }, { "lazytime", 0 },
-    { "mand", MS_MANDLOCK },   { "nomand", 0 },
-    { "silent", MS_SILENT },   { "bind", MS_BIND },
-    { "rbind", MS_BIND | MS_REC }, { "remount", MS_REMOUNT },
-};
-
-/* Options that mean something to fstab or to us, not to mount(2): they must
- * not be forwarded as filesystem data. */
-static bool consumed(const char *opt, size_t len)
-{
-#define IS(s) (len == strlen(s) && strncmp(opt, s, len) == 0)
-    size_t i;
-
-    if (IS("defaults") || IS("auto") || IS("noauto") || IS("nofail") ||
-        IS("nouser") || IS("user") || IS("owner") || IS("group") ||
-        IS("_netdev") || IS("comment") || IS("x-mount.mkdir"))
-        return true;
-    if (len > 11 && strncmp(opt, "x-systemd.", 10) == 0)
-        return true;
-    if (len > 9 && strncmp(opt, "comment=", 8) == 0)
-        return true;
-    for (i = 0; i < HS_ARRAY_LEN(flag_table); i++) {
-        if (strlen(flag_table[i].name) == len &&
-            strncmp(flag_table[i].name, opt, len) == 0)
-            return true;
-    }
-    return false;
-#undef IS
-}
-
-unsigned long hs_fstab_mount_flags(const char *options, char *data,
-                                   size_t cap)
-{
-    unsigned long flags = 0;
-    size_t used = 0;
-    const char *p = options ? options : "";
-
-    if (data && cap > 0)
-        data[0] = '\0';
-    while (*p) {
-        const char *comma = strchr(p, ',');
-        size_t len = comma ? (size_t)(comma - p) : strlen(p);
-        size_t i;
-
-        for (i = 0; i < HS_ARRAY_LEN(flag_table); i++) {
-            if (strlen(flag_table[i].name) == len &&
-                strncmp(flag_table[i].name, p, len) == 0)
-                flags |= flag_table[i].flag;
-        }
-        if (!consumed(p, len) && data && cap > 0) {
-            size_t need = len + (used ? 1 : 0);
-
-            if (used + need + 1 < cap) {
-                if (used)
-                    data[used++] = ',';
-                memcpy(data + used, p, len);
-                used += len;
-                data[used] = '\0';
-            }
-        }
-        if (!comma)
-            break;
-        p = comma + 1;
-    }
-    return flags;
-}
-
 /* ---- S5.5 ---------------------------------------------------------------- */
 
-/* Is something mounted at `where`? A mount point's device differs from its
- * parent directory's -- the rule findmnt uses. Not perfect (a bind mount of
- * the same device is invisible), but it never claims a mount that is not
- * there, and re-mounting what is already mounted is the worse mistake. */
-static bool is_mount_point(const char *where)
+/* "Already mounted?" The kernel's own attribute when it exists (5.8 and later),
+ * and the device-number rule only where it does not -- which is exactly the
+ * range of kernels where a bind mount cannot be seen at all. */
+static bool mounted_there(const char *where)
 {
-    char parent[HS_FSTAB_WHERE_MAX + 8];
-    struct stat a;
-    struct stat b;
-    char *slash;
+    int rc = hs_mount_point(where);
 
-    if (stat(where, &a) != 0)
-        return false;
-    (void)snprintf(parent, sizeof(parent), "%s", where);
-    slash = strrchr(parent, '/');
-    if (!slash)
-        return false;
-    if (slash == parent)
-        (void)snprintf(parent, sizeof(parent), "/");
-    else
-        *slash = '\0';
-    if (stat(parent, &b) != 0)
-        return false;
-    return a.st_dev != b.st_dev;
+    if (rc < 0)
+        rc = hs_mount_point_fallback(where);
+    return rc > 0;
 }
 
 /* Creates the mount point, parents included. */
@@ -564,14 +471,14 @@ int hs_boot_fstab_mount(struct hs_boot *b, size_t *mounted, size_t *failed)
                 rc = -ENAMETOOLONG;
             continue;
         }
-        if (is_mount_point(full)) {
+        if (mounted_there(full)) {
             hs_log(HS_LOG_INFO, "boot S5.5 fstab: %s already mounted",
                    e->where);
             continue;
         }
         mrc = make_where(full);
         if (mrc == 0) {
-            flags = hs_fstab_mount_flags(e->options, data, sizeof(data));
+            flags = hs_mount_flags(e->options, data, sizeof(data), NULL);
             mrc = mount(e->what, full, e->fstype, flags, data[0] ? data : NULL);
             if (mrc != 0)
                 mrc = -errno;

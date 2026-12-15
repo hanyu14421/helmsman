@@ -36,6 +36,8 @@ test_sources = files(
   'unit/test-stage.c',
   'unit/test-sys.c',
   'unit/test-fstab.c',
+  'unit/test-mount-point.c',
+  'unit/test-mount-opt.c',
   'unit/test-bootutil.c',
   'integration/cgroup-scope.sh',
   'integration/fstab.sh',

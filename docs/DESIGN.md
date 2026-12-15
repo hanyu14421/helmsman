@@ -895,7 +895,9 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 ### 10.5 第四种单元：`.mount`（含 swap）
 
-`src/mount/` 尚不存在，`type = mount` 也还没进字段表。本节是契约：实现按它来，写歪了是代码错。
+`src/mount/` 目前只有两件原语：`mp.c`（`hs_mount_point` / `hs_mount_point_fallback` / `hs_mount_info` / `hs_mount_where_ok`）与 `opt.c`（`hs_mount_flags`）。`type = mount` 还没进字段表，四个状态、`reason`、reload 与关机路径都还没接上。本节是契约：剩下的实现按它来，写歪了是代码错。
+
+**`statx` 的结构体是我们自己写的**（`src/mount/mp.c` 的 `struct hs_statx`，`hs_static_assert` 钉住 256 字节）。理由和 `syscall(2)` 一样：glibc 把 `statx`、`STATX_*` 和 `STATX_ATTR_MOUNT_ROOT` 全藏在 `_GNU_SOURCE` 后面，而本树只取 `_POSIX_C_SOURCE`（§3.2）。它是 `include/uapi/linux/stat.h` 的布局，字段只增不改，所以断言大小是这里正确的检查方式；换成 "include 不到就退回设备号" 会把"这台机器答不了"和"这里没挂"合成同一个答案。
 
 **语法**
 
@@ -992,7 +994,7 @@ Type = swap
 
 **进字段表的方式**：九个键都进 `src/unit/field.c` 的 `[Mount]` 段，全部使用现有的 `hs_field_kind`（`STRING`×4、`BOOL`×3、`MODE`、`DURATION`），不新增种类；"文件名与 `Where=` 一致"放在加载器的语义检查里，`helmsman-check --fields` 一行不用改。
 
-**选项解析用表，不用 if 链**：`{name, id, mask, invert}`，解析时先 `flags &= ~mask` 再按 `invert` 置或清。这个形状不是我们发明的，是 libmount 的 `MNT_LINUX_MAP`（systemd 的 `mount_option_mangle()` 就是 `sym_mnt_get_builtin_optmap(MNT_LINUX_MAP)` 后按 `ent->id`/`ent->mask`/`MNT_INVERT` 套用；没有 libmount 时它直接回 `-EOPNOTSUPP`）。我们 dlopen 不了也不该要这个依赖，所以是把同一张表静态复刻一份，约 45 行数据、零分支。成对的选项必须共用同一个 mask，否则顺序就有了意义：`atime`/`noatime` 共 `MS_AMASK`（含 `MS_NODIRATIME`）、`relatime`/`strictatime` 互相清位、`ro`/`rw` 共 `MS_RDONLY`、`lazytime`/`nolazytime` 共 `MS_LAZYTIME`。`defaults` 一次清 `RDONLY|NOSUID|NODEV|NOEXEC|SYNCHRONOUS` 五位。未知但带 `=` 的选项原样进 `data`（tmpfs 的 `mode=1777`、ext4 的 `errors=remount-ro` 靠这条），`x-` 前缀丢弃（大小写不敏感，与 systemd 一致）。
+**选项解析用表，不用 if 链**：`{name, id, mask, invert}`，解析时先 `flags &= ~mask` 再按 `invert` 置或清。这个形状不是我们发明的，是 libmount 的 `MNT_LINUX_MAP`（systemd 的 `mount_option_mangle()` 就是 `sym_mnt_get_builtin_optmap(MNT_LINUX_MAP)` 后按 `ent->id`/`ent->mask`/`MNT_INVERT` 套用；没有 libmount 时它直接回 `-EOPNOTSUPP`）。我们 dlopen 不了也不该要这个依赖，所以是把同一张表静态复刻一份，约 45 行数据、零分支。成对的选项必须共用同一个 mask，否则顺序就有了意义：`noatime`/`relatime`/`strictatime` 是同一个问题的三个答案，共用一位掩码（`noatime` 只置 `MS_NOATIME`，**不**顺手置 `MS_NODIRATIME`——内核见到 `noatime` 就已经不更新任何 atime，多置一位只会让它在随后的 `relatime` 里活下来）；`nodiratime`/`diratime` 是另一个问题，只清自己那一位；`atime` 一次清掉三个答案加 `nodiratime`；`ro`/`rw` 共 `MS_RDONLY`；`lazytime`/`nolazytime` 共 `MS_LAZYTIME`；`mand`/`nomand` 共 `MS_MANDLOCK`。`defaults` 一次清 `RDONLY|NOSUID|NODEV|NOEXEC|SYNCHRONOUS` 五位。未知但带 `=` 的选项原样进 `data`（tmpfs 的 `mode=1777`、ext4 的 `errors=remount-ro` 靠这条），`x-` 前缀丢弃（大小写不敏感，与 systemd 一致）。
 
 - **认不出的选项要拒载，不要静默丢**：`nosymfollow` 在 5.10 以下不存在，静默丢掉等于给了运维一个比他要求的更宽的挂载。不带 `=` 的未知选项一律 `failed(badopt)`；带 `=` 的才当数据交给内核。
 - **`options=remount` 只有 reload 一个来源**：reload 走 remount，`options=` 里写 `remount` 丢弃并打 WARN。systemd 是无条件 `strprepend(&opts, "remount,")`，于是 `Options=remount` 会拼出 `remount,remount`——它靠 `mount(8)` 容忍。我们不走 helper，容忍不是我们能借的，所以必须自己定来源。

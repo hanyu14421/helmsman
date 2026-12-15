@@ -93,6 +93,7 @@ header_sources = files(
   'include/helmsman/leftover.h',
   'include/helmsman/log.h',
   'include/helmsman/loop.h',
+  'include/helmsman/mount.h',
   'include/helmsman/proc.h',
   'include/helmsman/ring.h',
   'include/helmsman/rlimit.h',

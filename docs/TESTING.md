@@ -88,6 +88,33 @@ faro 用了 mountinfo 却没配这条约束，遇到符号链接会再挂一层�
 QEMU 那节是同一条理由。这里恰好有两层可退：`tmpfs` 走 root，退一步走
 `unshare -Urm`，都不行才 skip，并在 CI 日志里留一行说明为什么跳。
 
+### 现状：原语层已经有测试（`test-mount-point`、`test-mount-opt`）
+
+上表的前三条已经落地成 `tests/unit/test-mount-point.c` 的五个用例（`tmpfs` /
+`bind` / `what-is-mounted` / `where-ok` / `fallback`），每条都真挂真卸：私有 mount
+namespace（root 走 `CLONE_NEWNS`；非 root 先 `CLONE_NEWUSER` 并把 uid/gid 映射到 0，
+再 `CLONE_NEWNS`），`/` 先 `MS_REC|MS_PRIVATE`。**本机（容器禁止 `CLONE_NEWNS`、允许
+`CLONE_NEWUSER`）就是靠第二层跑通的**，不是 skip。
+
+- `tmpfs`：`$d` 真；`$d/sub` 假，而两者 `f_type` 相同（`f_type` 判据在这里会红）。
+- `bind`：目录 bind 与文件 bind 都判真，而 bind 之后父子 `f_type` 仍相同、文件 bind
+  连"父目录"都没有（`st_dev` 与父比较在这里答不出）。umount 之后都回假。
+- `what-is-mounted`：`where` 逐字节相等（不是前缀），`fstype`/`what` 取到；卸载之后
+  记录消失。
+- `where-ok`：`//`、`/./`、`/../`、尾斜杠、相对路径、空串全 `-EINVAL`；不存在的路径
+  放行；符号链接 `-ELOOP`，且 `hs_mount_point(链接)` 是假、目标是真（不跟随）。
+- `fallback`：设备号规则在普通挂载与普通目录上与 `statx` 一致——两条实现只在 bind
+  上分家，这正是它只作退路的原因。
+
+`tests/unit/test-mount-opt.c` 七个用例是纯函数表驱动：`ro,rw` 两种顺序、`atime`
+家族四问（`noatime,relatime` / `relatime,nodiratime` / `noatime,diratime`）、五个
+`no*` 与它们的反项、`defaults` 清五位、数据透传与顺序、`discard` 这类无值词进 data
+同时报 `unknown`、`x-*` 与 fstab 词一个字节都不进 data、缓冲区不够时整条丢弃。
+
+**变异验证**：把 `hs_mount_point()` 的 `statx` 分支换成 `hs_mount_point_fallback()`
+（即回到设备号规则），`bind` 用例立刻两条红——一条"bind 之后应当是真"，一条
+"umount 之后应当是假"。这个变异是本节唯一要防的错法，所以它必须能红。
+
 ## 模糊测试
 
 - 独立工作流 `fuzz.yml`，**只在手动触发时跑**，可选目标与时长（60–3600 秒）。
