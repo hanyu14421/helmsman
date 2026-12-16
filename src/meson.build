@@ -4,7 +4,6 @@ core_sources = files(
   'boot/virt.c',
   'boot/internal.c',
   'boot/fstab.c',
-  'boot/fstab-units.c',
   'boot/mounts.c',
   'boot/cgroup-delegate.c',
   'boot/fsck.c',
