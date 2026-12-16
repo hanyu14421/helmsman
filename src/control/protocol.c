@@ -106,6 +106,17 @@ bool hs_ctl_verb_needs_arg(enum hs_ctl_verb verb)
     return false;
 }
 
+bool hs_ctl_verb_arg_optional(enum hs_ctl_verb verb)
+{
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(verbs); i++) {
+        if (verbs[i].verb == verb)
+            return verbs[i].arg_optional;
+    }
+    return false;
+}
+
 bool hs_ctl_verb_needs_rest(enum hs_ctl_verb verb)
 {
     size_t i;
@@ -113,6 +124,17 @@ bool hs_ctl_verb_needs_rest(enum hs_ctl_verb verb)
     for (i = 0; i < HS_ARRAY_LEN(verbs); i++) {
         if (verbs[i].verb == verb)
             return verbs[i].needs_rest;
+    }
+    return false;
+}
+
+bool hs_ctl_verb_rest_optional(enum hs_ctl_verb verb)
+{
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(verbs); i++) {
+        if (verbs[i].verb == verb)
+            return verbs[i].rest_optional;
     }
     return false;
 }

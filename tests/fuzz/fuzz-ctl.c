@@ -38,9 +38,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     if (req.verb == HS_CTL_UNKNOWN)
         abort();
-    if (hs_ctl_verb_needs_arg(req.verb) && req.arg[0] == '\0')
+    /* `status` and `reload` take an argument but also accept none: the
+     * property is in the API, not only in the parser's table. */
+    if (hs_ctl_verb_needs_arg(req.verb) && !hs_ctl_verb_arg_optional(req.verb) &&
+        req.arg[0] == '\0')
         abort();
-    if (hs_ctl_verb_needs_rest(req.verb) && req.rest[0] == '\0')
+    if (hs_ctl_verb_needs_rest(req.verb) && !hs_ctl_verb_rest_optional(req.verb) &&
+        req.rest[0] == '\0')
         abort();
 
     /* Replies must fit, and a reply that does not fit must be reported as

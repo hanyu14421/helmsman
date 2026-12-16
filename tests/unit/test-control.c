@@ -347,6 +347,40 @@ static void test_data_reply(void)
     HS_EQ_ERR(hs_ctl_reply_data(buf, 8, 9, "x"), ENOSPC);
 }
 
+/* "Takes an argument" and "cannot be sent alone" are two questions: `status`
+ * and `reload` answer yes to the first and no to the second, and a caller that
+ * conflates them concludes the parser is broken when it accepts `status`.
+ * The fuzzer found exactly that: `status` with a trailing space parsed fine
+ * while hs_ctl_verb_needs_arg() insisted an argument was missing. */
+static void test_verb_optional_arg(void)
+{
+    struct hs_ctl_request req;
+
+    HS_CHECK(hs_ctl_verb_needs_arg(HS_CTL_STATUS));
+    HS_CHECK(hs_ctl_verb_arg_optional(HS_CTL_STATUS));
+    HS_EQ_I64(parse("status", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_STATUS);
+    HS_EQ_STR(req.arg, "");
+
+    HS_CHECK(hs_ctl_verb_arg_optional(HS_CTL_RELOAD));
+
+    /* And the second field has its own optionality: `catlog <unit>` needs no
+     * count, `signal <unit>` without a signal is a refusal. */
+    HS_CHECK(hs_ctl_verb_needs_rest(HS_CTL_CATLOG));
+    HS_CHECK(hs_ctl_verb_rest_optional(HS_CTL_CATLOG));
+    HS_EQ_I64(parse("catlog sshd.service", &req), 0);
+    HS_EQ_STR(req.arg, "sshd.service");
+    HS_EQ_STR(req.rest, "");
+    HS_CHECK(hs_ctl_verb_needs_rest(HS_CTL_SIGNAL));
+    HS_CHECK(!hs_ctl_verb_rest_optional(HS_CTL_SIGNAL));
+    HS_EQ_ERR(parse("signal sshd.service", &req), EINVAL);
+
+    HS_CHECK(hs_ctl_verb_needs_arg(HS_CTL_START));
+    HS_CHECK(!hs_ctl_verb_arg_optional(HS_CTL_START));
+    HS_CHECK(!hs_ctl_verb_arg_optional(HS_CTL_LIST));
+    HS_CHECK(!hs_ctl_verb_arg_optional(HS_CTL_UNKNOWN));
+}
+
 static void test_verb_names(void)
 {
     HS_EQ_STR(hs_ctl_verb_name(HS_CTL_LIST), "list");
@@ -482,6 +516,7 @@ int main(int argc, char **argv)
         { "escape-rejects", test_escape_rejects },
         { "data-reply", test_data_reply },
         { "verb-names", test_verb_names },
+        { "verb-optional-arg", test_verb_optional_arg },
         { "subscribe", test_subscribe },
         { "event-line", test_event_line },
         { "out-queue", test_out_queue },

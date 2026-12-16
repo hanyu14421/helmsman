@@ -85,8 +85,17 @@ int hs_ctl_parse(const char *line, size_t len, struct hs_ctl_request *req,
                  char *err, size_t errcap);
 
 const char *hs_ctl_verb_name(enum hs_ctl_verb verb);
+/* Whether the verb takes an argument at all. `status` and `reload` do, but
+ * accept a bare form too -- the whole machine instead of one unit -- so
+ * "needs an argument" is not the same question as "cannot be sent alone":
+ * use hs_ctl_verb_arg_optional() for the second one. */
 bool hs_ctl_verb_needs_arg(enum hs_ctl_verb verb);
 bool hs_ctl_verb_needs_rest(enum hs_ctl_verb verb);
+/* True when a verb that takes an argument is still legal without one. */
+bool hs_ctl_verb_arg_optional(enum hs_ctl_verb verb);
+/* The same question for the second field: `catlog <unit>` without a byte
+ * count is legal, `signal <unit>` without a signal is not. */
+bool hs_ctl_verb_rest_optional(enum hs_ctl_verb verb);
 
 /*
  * Map a signal name to its number: "TERM", "SIGTERM", "term" and a bare
