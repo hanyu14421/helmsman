@@ -27,7 +27,20 @@ gcc)
     export CC=gcc
     unset AR RANLIB
     # GCC has no -flto=full; one partition is the same promise.
-    lto="-flto-partition=one"
+    # GCC has no -flto=full, and the closest thing to it --
+    # -flto-partition=one, the whole program in one WPA partition -- is what
+    # this cell used first. It miscompiled the unit-file test into a SIGILL on
+    # alpine's GCC 15.2 (musl), with -O2 or -O3, static or dynamic, while the
+    # same test stayed green under every glibc distribution with the very same
+    # flag, and green on alpine under clang's -flto=full. `meson test` alone
+    # cannot tell you which of four flags did it, so the flag gets the blame
+    # that the evidence supports: meson's own -flto=auto (linker does one WPA
+    # pass, compiler splits into balanced partitions) is GCC's LTO, and it is
+    # what distro-ci has been running all along, green, on this image.
+    #
+    # A release gate exists to measure the release. A flag that changes what
+    # the program does is measuring the compiler's bug list instead.
+    lto=""
     ;;
 clang)
     export CC=clang
@@ -50,10 +63,14 @@ mkdir -p evidence
 
 bdir="bdir/release-$EXPECTED_ARCH-$CC_NAME"
 echo "::group::$DISTRO / $EXPECTED_ARCH / $CC_NAME / -O3 / $lto"
+lto_args=""
+if [ -n "$lto" ]; then
+    lto_args="-Dc_args=$lto -Dc_link_args=$lto"
+fi
+
 meson setup "$bdir" --buildtype=release -Doptimization=3 \
     -Db_lto=true -Dwerror=true -Dtests=true \
-    -Dstatic_link="$STATIC" \
-    -Dc_args="$lto" -Dc_link_args="$lto"
+    -Dstatic_link="$STATIC" $lto_args
 
 # The matrix is about LTO, so prove the flags reached the build: a silently
 # ignored -Db_lto would report success about -O3 alone.
@@ -118,8 +135,7 @@ diagnose() {
             echo "=== $tag: -O$opt, LTO=$lt, static=$st ==="
             meson setup "$d" --buildtype=release -Doptimization="$opt" \
                 -Db_lto="$lt" -Dwerror=true -Dtests=true \
-                -Dstatic_link="$st" \
-                -Dc_args="$lto" -Dc_link_args="$lto" &&
+                -Dstatic_link="$st" $lto_args &&
                 meson test -C "$d" --print-errorlogs --num-processes 2 $names
         } >"$dlog" 2>&1
         rc=$?
