@@ -26,21 +26,23 @@ case "$CC_NAME" in
 gcc)
     export CC=gcc
     unset AR RANLIB
-    # GCC has no -flto=full, and the two things that stand in for it are not
-    # the same. `-flto-partition=one` (the whole program in one WPA partition)
-    # was this cell's first spelling, and it miscompiled the unit-file test
-    # into a SIGILL on alpine's GCC 15.2 over musl -- at -O2 and -O3, static
-    # and dynamic -- while the same test stayed green on every glibc
-    # distribution under the very same flag. `-flto` alone leaves the LTRANS
-    # partition count to a jobserver that meson does not provide, so
-    # lto-wrapper answers "using serial compilation of N LTRANS jobs" and the
-    # warning gate fails the cell for a build-parallelism remark.
+    # GCC has no -flto=full, and what it has is not the same thing. `-flto`
+    # alone leaves the LTRANS job count to a jobserver that meson and ninja do
+    # not hand out, so lto-wrapper answers "using serial compilation of N
+    # LTRANS jobs" and the warning gate fails the cell over a build-parallelism
+    # remark. `-flto=2` says it explicitly: one WPA pass over the whole program
+    # (the promise "full" makes), two LTRANS jobs in parallel to match -j2, no
+    # warning.
     #
-    # `-flto=2` is the honest middle: one WPA pass over the whole program (the
-    # promise "full" makes), two LTRANS jobs in parallel to match -j2, no
-    # warning, and none of the miscompile. A release gate exists to measure the
-    # release; a flag that changes what the program does is measuring the
-    # compiler's bug list instead.
+    # This cell spent one afternoon blaming `-flto-partition=one` for a SIGILL
+    # in unit-file on alpine's GCC 15.2 over musl, because that was the flag
+    # that had changed. It was the fixture: test_write_short asked hs_write_all
+    # for 256 KiB out of a 64 KiB array, glibc shrugged because the write went
+    # short first, and musl turned it into SIGILL -- at -O2 as well, with LTO
+    # off, linked dynamically. Fixing the test turned these cells green under
+    # this very flag. A release gate measures the release; when it goes red,
+    # the flag you just added is the least likely suspect and the most
+    # tempting one.
     lto="-flto=2"
     ;;
 clang)
@@ -131,18 +133,47 @@ install_debugger() {
 # cell re-runs just its failed tests with one knob moved at a time, and reports
 # which move makes it green.
 diagnose() {
-    # The full meson name, suite prefix included: `meson test file` matches
-    # nothing, `meson test "unit - helmsman:file"` matches one test. One name
-    # per line in a file, not a space-separated list -- the first version of
-    # this function built a string, word-split it, and handed meson three
-    # arguments that matched nothing ("*:unit test name does not match any
-    # test"), which made every knob look red.
+    # A name in a meson test log is a display name -- `unit - helmsman:file` --
+    # and it cannot be handed back to `meson test`: neither that form nor
+    # `unit:file` resolves, so a knob re-ran zero tests and reported "still
+    # red" no matter what the program did. What resolves is the bare name
+    # filtered by the suite, `meson test --suite unit file`, and both halves
+    # come out of the display name, which is `<suite> - <project>:<name>`.
+    #
+    # Two earlier versions of this function were wrong in the same direction
+    # and both looked like evidence: one word-split a string into three
+    # arguments that matched nothing, this one passed the display name. A knob
+    # that never ran reads exactly like a knob that ran and failed, so the
+    # result is checked below -- `does not match any test` in a knob's log
+    # marks it "did not run", not "still red".
     names="evidence/failed-tests-$EXPECTED_ARCH-$CC_NAME.txt"
     grep " FAIL " "$tlog" |
         sed -E 's/^ *[0-9]+\/[0-9]+ +//; s/ +FAIL .*$//' |
         grep -v '^$' | sort -u >"$names" || true
     if [ ! -s "$names" ]; then
         note "nothing to narrow: no test was named in the log"
+        return 0
+    fi
+
+    # Before turning any knob, make sure the names in the log are names this
+    # build knows: `--list` prints the same display form the log printed, so a
+    # name that is absent here is a parsing problem, not a test result. Three
+    # knobs that cannot select anything would each print "still red", and that
+    # is indistinguishable from three real failures -- which is how this
+    # function lied for an afternoon.
+    meson test -C "$bdir" --list 2>/dev/null | sort -u >"$names.known" || true
+    unresolved=0
+    while IFS= read -r name; do
+        if ! grep -Fxq "$name" "$names.known"; then
+            note "not in this build's test list: $name"
+            unresolved=1
+        fi
+    done <"$names"
+    if [ "$unresolved" -eq 1 ]; then
+        note ""
+        note "diagnosis cannot narrow this cell: the names in the test log do not"
+        note "match the build's test list (a meson output format change would do"
+        note "this). No knob was turned, so there is nothing here to read as red."
         return 0
     fi
     {
@@ -159,11 +190,9 @@ diagnose() {
 
     install_debugger || true
     while IFS= read -r name; do
-        case "$name" in
-        "unit - helmsman:"*) ;;
-        *) continue ;;
-        esac
-        bin="$bdir/tests/unit/test-${name#unit - helmsman:}"
+        # `unit - helmsman:file` -> suite `unit`, binary tests/unit/test-file.
+        [ "${name%% - *}" = unit ] || continue
+        bin="$bdir/tests/unit/test-${name#*:}"
         [ -x "$bin" ] || continue
         echo "::group::backtrace of ${bin##*/}"
         {
@@ -183,6 +212,7 @@ diagnose() {
     done <"$names"
 
     set +e
+    broken=0
     for spec in "O2-lto:2:true:$STATIC" "O3-nolto:3:false:$STATIC" \
         "O3-lto-dynamic:3:true:false"; do
         tag=${spec%%:*}
@@ -205,18 +235,33 @@ diagnose() {
                 -Db_lto=false -Dwerror=true -Dtests=true \
                 -Dstatic_link="$st" $extra &&
                 while IFS= read -r name; do
-                    meson test -C "$d" --print-errorlogs --num-processes 2 "$name"
+                    meson test -C "$d" --print-errorlogs --num-processes 2 \
+                        --suite "${name%% - *}" "${name#*:}"
                 done <"$names"
         } >"$dlog" 2>&1
         rc=$?
         if [ "$rc" -eq 0 ]; then
             note "$tag -> GREEN (this is the knob that matters)"
+        elif grep -q "test name does not match any test" "$dlog"; then
+            # A knob that never ran a test says nothing about the program, and
+            # saying "still red" would let a broken selector masquerade as a
+            # result -- which is exactly what happened to the first three
+            # versions of this loop.
+            note "$tag -> DID NOT RUN (the name did not resolve; this is a bug"
+            note "  in the diagnosis, not a finding about the program)"
+            grep "test name does not match any test" "$dlog" | head -3 |
+                sed 's/^/  /'
+            broken=1
         else
             note "$tag -> still red (rc=$rc)"
             grep -E "FAIL|killed by signal|^ERROR" "$dlog" | head -8 || true
         fi
         rm -rf "$d"
     done
+    if [ "$broken" -eq 1 ]; then
+        note ""
+        note "diagnosis incomplete: at least one knob never ran a test."
+    fi
     set -e
 }
 
