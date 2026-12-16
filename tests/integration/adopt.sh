@@ -135,6 +135,11 @@ wait_line "adopted process $b ended (exit -1, signal 15)"
 # template that always says "signal 15".
 "$ctl" --socket="$sock" start exiter.service >/dev/null 2>&1 ||
     fail "could not start exiter.service"
+# The pid is in the file only once the shell has written it. Reading it
+# straight after `start` was the same mistake as the stale pidfile below, in
+# the other direction: the file did not exist yet, the pattern became
+# "adopted process  ended", and the wait could only run out.
+wait_file "$wrk/exiter.pid"
 wait_line "adopted process $(cat "$wrk/exiter.pid") ended (exit 7, signal 0)"
 
 # None of the above may have disturbed a unit.
