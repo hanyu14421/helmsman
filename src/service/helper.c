@@ -45,6 +45,12 @@ static void forget(struct hs_helper *h)
     h->done_user = NULL;
 }
 
+/* GCOVR_EXCL_START -- this stretch runs only in the helper child, and a fork
+ * with no exec leaves gcov's counters with nowhere to go: _exit skips the
+ * atexit flush on purpose (hs_helper_spawn says why), so every line here reads
+ * as uncovered while tests/unit/test-helper.c asserts what it actually does.
+ * __gcov_dump() in the child is not a way out: two processes writing one .gcda
+ * leaves a file gcov reads as corrupt, which is how this was found. */
 /* Only in the child, between the fork and the answer: one write of four bytes
  * to a pipe whose reader is alive. Short writes and EINTR are handled because
  * the alternative is a parent that reads nothing and calls it -EIO. */
@@ -63,6 +69,19 @@ static void child_write(int fd, int rc)
         }
         p += n;
         left -= (size_t)n;
+    }
+}
+
+/* The crude fallback, and why crudeness is safe here: every descriptor this
+ * manager owns is far below 256, so sweeping that range cannot reach anything
+ * the child needs -- the pipe it answers on is the one descriptor exempted. */
+static void child_close_low(int keep)
+{
+    int fd;
+
+    for (fd = 3; fd < 256; fd++) {
+        if (fd != keep)
+            (void)close(fd);
     }
 }
 
@@ -86,10 +105,7 @@ static void child_close_inherited(int keep)
 
     d = opendir("/proc/self/fd");
     if (!d) {
-        for (i = 3; i < 256; i++) {
-            if ((int)i != keep)
-                (void)close((int)i);
-        }
+        child_close_low(keep);
         return;
     }
     while ((e = readdir(d)) != NULL) {
@@ -111,10 +127,7 @@ static void child_close_inherited(int keep)
     }
     (void)closedir(d);
     if (e != NULL) {
-        for (i = 3; i < 256; i++) {
-            if ((int)i != keep)
-                (void)close((int)i);
-        }
+        child_close_low(keep);
         return;
     }
     for (i = 0; i < n; i++) {
@@ -122,6 +135,7 @@ static void child_close_inherited(int keep)
             (void)close(fds[i]);
     }
 }
+/* GCOVR_EXCL_STOP */
 
 int hs_helper_spawn(hs_helper_fn fn, void *fn_user, hs_helper_done done,
                     void *done_user, struct hs_helper **out)
@@ -157,6 +171,7 @@ int hs_helper_spawn(hs_helper_fn fn, void *fn_user, hs_helper_done done,
     if (pid == 0) {
         int rc;
 
+        /* GCOVR_EXCL_START -- the child's side, same reason as above. */
         (void)close(pfd[0]);
         child_close_inherited(pfd[1]);
         rc = fn(fn_user);
@@ -164,6 +179,7 @@ int hs_helper_spawn(hs_helper_fn fn, void *fn_user, hs_helper_done done,
         /* _exit, not exit: the child is a copy of the manager and must not run
          * its atexit handlers or flush its buffers a second time. */
         _exit(0);
+        /* GCOVR_EXCL_STOP */
     }
 
     (void)close(pfd[1]);
