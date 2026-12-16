@@ -38,8 +38,15 @@ TARGET = "tests/unit/test-state"
 MUTATIONS = [
     (
         "dep-failed-records-no-reason",
-        "            rt->reason = HS_STOP_DEPFAILED;\n            return 0;",
-        "            return 0;",
+        "            if (rt->reason == HS_STOP_UNKNOWN)\n"
+        "                rt->reason = HS_STOP_DEPFAILED;",
+        "            (void)rt->reason;",
+    ),
+    (
+        "dep-failed-overwrites-a-real-reason",
+        "            if (rt->reason == HS_STOP_UNKNOWN)\n"
+        "                rt->reason = HS_STOP_DEPFAILED;",
+        "            rt->reason = HS_STOP_DEPFAILED;",
     ),
     (
         "exec-failed-called-start-failed",
@@ -124,6 +131,14 @@ def main():
         print(f"{args.build}: no build.ninja; run meson setup first", file=sys.stderr)
         return 2
 
+    chosen = [m for m in MUTATIONS if args.only is None or m[0] == args.only]
+    if not chosen:
+        print(f"no mutation named {args.only}", file=sys.stderr)
+        return 2
+
+    # Everything that can return early has to happen above this line: the tool
+    # owns a backup file from here on. A typo in --only once left
+    # mutate-state.orig behind, and the next run refused to start.
     backup = os.path.join(args.build, "mutate-state.orig")
     if os.path.exists(backup):
         print(
@@ -136,11 +151,6 @@ def main():
     with open(SOURCE, encoding="utf-8") as f:
         original = f.read()
     shutil.copyfile(SOURCE, backup)
-
-    chosen = [m for m in MUTATIONS if args.only is None or m[0] == args.only]
-    if not chosen:
-        print(f"no mutation named {args.only}", file=sys.stderr)
-        return 2
 
     survived = []
     broke = []

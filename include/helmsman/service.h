@@ -75,7 +75,11 @@ struct hs_svc_runtime {
     bool watchdog_fired;
     /* The end this generation just had is named by RestartPreventExitStatus=:
      * no restart, whatever the policy. Set where the status is read, cleared
-     * when the next generation starts. */
+     * when the next generation starts. A oneshot that stays up under
+     * RemainAfterExit= keeps the flag across the gap with no process behind it;
+     * that is harmless, because the only way out of that state is a stop and
+     * the restart decision answers NONE for a requested stop before it ever
+     * looks at this flag. */
     bool restart_prevented;
     struct hs_svc_status last;
 };

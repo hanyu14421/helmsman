@@ -337,7 +337,10 @@ jobs:
           meson setup build --buildtype=debugoptimized \
             -Dfuzz=true -Dtests=true -Dwerror=true -Dc23=true
           meson compile -C build -j"$(nproc)"
-          for target in clock log-fields; do
+          # The same four the on-demand workflow runs. This list used to be a
+          # second, shorter copy: `ini` and `ctl` were built and never smoked,
+          # so a harness that stopped compiling quietly stayed green here.
+          for target in clock log-fields ini ctl; do
             test -x "build/tests/fuzz/fuzz-$target"
           done
 
@@ -345,10 +348,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for target in clock log-fields; do
+          for target in clock log-fields ini ctl; do
             echo "--- $target ---"
-            "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1 \
-              "tests/fuzz/seeds/$target"
+            seeds="tests/fuzz/seeds/$target"
+            if [ -d "$seeds" ]; then
+              "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1 \
+                "$seeds"
+            else
+              "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1
+            fi
           done
 
   sanitizer:

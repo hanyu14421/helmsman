@@ -297,6 +297,24 @@ static void test_reasons(void)
     HS_EQ_I64(rt.reason, HS_STOP_TERMREQUEST);
     HS_CHECK(!hs_state_is_failed(&rt));
 
+    /* A dependency failing after the unit already ran and failed must not
+     * overwrite the reason: `status` owes the reader the sentence about what
+     * this unit did, not one about a start that never happened. */
+    hs_svc_runtime_init(&rt);
+    (void)hs_state_apply(&rt, HS_EV_START, NULL);
+    (void)hs_state_apply(&rt, HS_EV_START_FAILED, NULL);
+    HS_EQ_I64(rt.reason, HS_STOP_EXECFAILED);
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_DEP_FAILED, NULL), 0);
+    HS_EQ_I64(rt.reason, HS_STOP_EXECFAILED);
+    HS_CHECK(hs_state_is_failed(&rt));
+
+    /* Having no reason yet is the one case a dependency may fill in: before
+     * this event the unit had nothing to say for itself. */
+    hs_svc_runtime_init(&rt);
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_DEP_FAILED, NULL), 0);
+    HS_EQ_I64(rt.reason, HS_STOP_DEPFAILED);
+    HS_EQ_STR(hs_stop_reason_name(rt.reason), "dependency-failed");
+
     /* The three booleans are cleared by landing in stopped, not by the event
      * that reports it: a unit that escalates and then exits has neither flag
      * left, so the next stop starts from a clean slate. */
