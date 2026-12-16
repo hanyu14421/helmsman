@@ -43,7 +43,14 @@ tools/qemu-boot.sh                     # qemu 在 PATH 里
 QEMU_ROOT=/path/to/unpacked tools/qemu-boot.sh   # 没装 qemu、也没 root 时
 ```
 
-QEMU 跑 TCG，不需要 KVM、不需要 root，所以这台云主机和 CI 都能跑。脚本自己
+QEMU 跑 TCG，不需要 KVM、不需要 root，所以这台云主机和 CI 都能跑。没有 root 时
+"解包 deb"本身有三个坑，都踩过：固件不在 `qemu-system-data` 里而在 `seabios`
+（缺了 `bios-256k.bin`，QEMU 只说 `could not load PC BIOS`，看起来像内核的错）；
+`ldd` 会牵出一串和 `-nographic` 无关的库（`libndctl`、`libnl-route`、`libslirp`、
+`libibverbs`……），补到 `ldd` 干净为止；`libfuse3` 装在 `lib/` 而不是 `usr/lib/`
+下，两条路径都要进 `LD_LIBRARY_PATH`（脚本已经两条都给）。解包目录别放 `/tmp`：
+那个目录会被清，而 `.qemu-boot/fw` 里存的是指向它的符号链接。跑通的样子是一行
+`qemu-boot: ok -- S0..S8 on Linux version 6.6.142-0-virt`。脚本自己
 搭 64 MB ext4 根镜像、写一个 initramfs（静态 busybox + 五个模块）、把静态
 二进制当 init 启动，然后按日志断言 14 个阶段逐个 `done`，并检查 fstab 的四
 件事：嵌套 tmpfs 先父后子、`noauto` 不挂、`nofail` 只警告不中断、失败挂载点
