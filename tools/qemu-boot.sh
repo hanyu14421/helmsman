@@ -372,9 +372,18 @@ assert_clean_boot() {
     # after a mount, on a real kernel -- not our own list of what we tried.
     progress=$(grep -o "boot progress: .*" "$log" | tail -1)
     [ -n "$progress" ] || fail "the boot never reported its progress file"
+    # The assertion is on the prefix, and the prefix starts at S1: S0 is the one
+    # stage that defers (it wants the console that S3 provides), so it is
+    # recorded in the second pass and ends the file instead of starting it. A
+    # run that assumed S0 came first failed here for that reason, which is the
+    # point of asserting on a file the kernel wrote rather than on our list.
     case $progress in
-    *"S0 "*"S1 "*"S2 "*"S3 "*"S4 "*"S8"*) ;;
+    *"boot progress: S1 "*"S2 "*"S3 "*"S4 "*"S8"*) ;;
     *) fail "the progress file lost a stage across the tmpfs at S4: $progress" ;;
+    esac
+    case $progress in
+    *" S0") ;;
+    *) fail "S0 was never recorded in the progress file: $progress" ;;
     esac
     grep -q "boot S5.1: /sbin/fsck.ext4 -a $rootdev" "$log" ||
         fail "fsck was not run on the root device"
