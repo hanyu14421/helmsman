@@ -9,10 +9,14 @@
 #
 # Two boots, three claims:
 #   1. every stage S0..S8 finishes, fstab mounts parents before children, noauto
-#      is left alone, nofail only warns, fsck is handed the root device, and the
-#      progress file still holds S0..S3 after S4 put a tmpfs over /run;
+#      is left alone, nofail only warns, and fsck is handed the root device;
 #   2. when fsck exits 4 the boot stops at S5.1: no writable remount, no
-#      machine-id, no hostname.
+#      machine-id, no hostname;
+#   3. the progress file survives S4's fresh tmpfs over /run -- read back from
+#      the file at the end of the boot, not from our own list of what we tried,
+#      which is what makes `replaces_progress_fs` a claim about a real PID 1.
+#      A unit test can only prove the helper carries a string; this proves the
+#      file /run actually ends up holding still says S1 S2 S3 after the mount.
 #
 # Needs: cc, /usr/sbin/mke2fs, /usr/sbin/debugfs, curl, tar, gzip, python3, and
 # a qemu-system-x86_64. If qemu is not installed and cannot be (no root), unpack
@@ -366,8 +370,9 @@ assert_clean_boot() {
     if grep -q "boot failed at" "$log"; then
         fail "a stage failed on a clean boot: $(grep "boot failed at" "$log")"
     fi
-    # The progress file lives on /run, and S4 mounts a fresh tmpfs there: unless
-    # the record is carried across by hand, S0..S3 are gone by the time S5 runs.
+    # Claim 3. The progress file lives on /run, and S4 mounts a fresh tmpfs
+    # there: unless the record is carried across by hand, S0..S3 are gone by the
+    # time S5 runs.
     # The manager prints the file back at the end of the boot, so this is /run
     # after a mount, on a real kernel -- not our own list of what we tried.
     progress=$(grep -o "boot progress: .*" "$log" | tail -1)

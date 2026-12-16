@@ -5,8 +5,9 @@
  * a window in which a unit is `starting` -- it has a child, but no answer
  * yet -- and a client asks for it to come down. That stop cannot become a
  * second syscall (the first one is still deciding whether there is anything to
- * take down) and must not be dropped either: the child may already have made the
- * mount, and `stopping` over a mount nobody will remove is the one state that
+ * take down) and must not be dropped either: the child may already have made
+ * the mount, and `stopping` over a mount nobody will remove is the one state
+ * that
  * never converges, because the start's answer can no longer move the table.
  *
  * So this file asks the supervisor, not the unit: start and stop through the
