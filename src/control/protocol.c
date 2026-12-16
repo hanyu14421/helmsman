@@ -386,9 +386,16 @@ int hs_ctl_reply_event(char *buf, size_t cap, const struct hs_event *ev)
         return -ENOSPC;
     if (!ev->unit || !ev->state || !ev->reason)
         return -ENOSPC;
-    n = snprintf(buf, cap, "EVENT %s %s reason=%s exit=%d signal=%d\n",
-                 ev->unit, ev->state, ev->reason, ev->exit_code,
-                 ev->term_signal);
+    /* A .mount unit has no process, so exit=/signal= would be two fields
+     * saying "-1, 0" about something that does not exist. The line ends at the
+     * reason, as `status` ends at the install state. */
+    if (ev->has_process)
+        n = snprintf(buf, cap, "EVENT %s %s reason=%s exit=%d signal=%d\n",
+                     ev->unit, ev->state, ev->reason, ev->exit_code,
+                     ev->term_signal);
+    else
+        n = snprintf(buf, cap, "EVENT %s %s reason=%s\n", ev->unit, ev->state,
+                     ev->reason);
     if (n < 0 || (size_t)n >= cap)
         return -ENOSPC;
     return n;

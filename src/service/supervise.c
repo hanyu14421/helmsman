@@ -291,6 +291,8 @@ void hs_service_announce(const struct hs_service *svc, bool failed)
     ev.reason = svc->cfg.kind == HS_UNIT_MOUNT
                     ? hs_mount_reason_name(svc->mount_reason)
                     : hs_stop_reason_name(svc->rt.reason);
+    /* A mount is not a process that ended: it has no exit code to report. */
+    ev.has_process = svc->cfg.kind != HS_UNIT_MOUNT;
     ev.exit_code = svc->rt.last.exit_code;
     ev.term_signal = svc->rt.last.term_signal;
     svc->sup->publish(svc->sup->publish_user, &ev);

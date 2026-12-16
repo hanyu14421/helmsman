@@ -378,6 +378,7 @@ static void test_event_line(void)
         .unit = "web.service",
         .state = "failed",
         .reason = "exited-nonzero",
+        .has_process = true,
         .exit_code = 3,
         .term_signal = 0,
     };
@@ -396,7 +397,18 @@ static void test_event_line(void)
     ev.state = NULL;
     HS_EQ_I64(hs_ctl_reply_event(buf, sizeof(buf), &ev), -ENOSPC);
 
+    /* A .mount unit has no process: its line ends at the reason rather than
+     * printing -1 and 0 about something that does not exist. */
+    ev.unit = "srv-data.mount";
+    ev.state = "mounted";
+    ev.reason = "ok";
+    ev.has_process = false;
+    n = hs_ctl_reply_event(buf, sizeof(buf), &ev);
+    HS_CHECK(n > 0);
+    HS_EQ_STR(buf, "EVENT srv-data.mount mounted reason=ok\n");
+
     /* A buffer one byte short of the line is refused, not truncated. */
+    ev.has_process = true;
     ev.state = "started";
     ev.reason = "normal";
     n = hs_ctl_reply_event(buf, 100, &ev);

@@ -53,6 +53,7 @@ struct recorder {
     char unit[HS_SERVICE_NAME_MAX];
     char state[16];
     char reason[32];
+    bool has_process;
     int exit_code;
     int term_signal;
 };
@@ -65,6 +66,7 @@ static void record_event(void *user, const struct hs_event *ev)
     (void)snprintf(r->unit, sizeof(r->unit), "%s", ev->unit);
     (void)snprintf(r->state, sizeof(r->state), "%s", ev->state);
     (void)snprintf(r->reason, sizeof(r->reason), "%s", ev->reason);
+    r->has_process = ev->has_process;
     r->exit_code = ev->exit_code;
     r->term_signal = ev->term_signal;
 }
@@ -95,6 +97,8 @@ static void test_events(void)
     /* It has never stopped, so there is no reason yet: "unknown", not a
      * lie dressed up as "normal". */
     HS_EQ_STR(r.reason, "unknown");
+    /* A service has a process, so its exit code and signal mean something. */
+    HS_CHECK(r.has_process);
 
     /* An internal service has no process: stopping it goes straight through
      * STOPPING to STOPPED, and the client hears the state it ended in. */
@@ -156,6 +160,8 @@ static void test_mount_words(void)
     HS_EQ_I64(r.calls, 1);
     HS_EQ_STR(r.state, "mounted");
     HS_EQ_STR(r.reason, "already");
+    /* No process, so nothing is published that only a process could have. */
+    HS_CHECK(!r.has_process);
 
     /* "Nothing to add" is `ok`, not a second `mounted`: the state word is
      * already the mount's, and a reason repeating it says nothing. */

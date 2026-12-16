@@ -28,6 +28,11 @@ struct hs_event {
     const char *state;
     /* Why it stopped; only meaningful when state is "stopped"/"failed". */
     const char *reason;
+    /* Whether exit_code and term_signal describe anything: a .mount unit has
+     * no process, so its line stops at the reason instead of printing -1 and 0
+     * as if they were facts -- the same reason `status` prints no pid for one
+     * (DESIGN 10.5). */
+    bool has_process;
     int exit_code;
     int term_signal;
 };
