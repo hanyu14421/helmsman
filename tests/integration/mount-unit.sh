@@ -1,0 +1,168 @@
+#!/bin/sh
+# A .mount unit end to end, which nothing else does: the loader reads the file,
+# start really mounts, the socket says `mounted` (not `started`), the file
+# system is actually there, stop really unmounts, and the socket says
+# `unmounted`. The unit tests each cover one of those answers; this is the only
+# place they are asked in one run, over the wire, about a real mount.
+#
+# The mount happens inside a private user+mount namespace, so the test needs no
+# privilege and the machine's mount table is never touched -- where that
+# namespace cannot be made, skip rather than stub: a stubbed mount answers
+# "mounted" from our own bookkeeping, which is the one thing this is not
+# testing.
+set -eu
+
+# The body has to run inside the namespace, because the manager must be able to
+# call mount(2). Re-exec rather than wrap: arguments stay quoted by the shell.
+if [ "${1:-}" != "--inside" ]; then
+    if ! unshare -Urm true 2>/dev/null; then
+        echo "mount-unit: skipped (no unprivileged user+mount namespace)" >&2
+        exit 0
+    fi
+    exec unshare -Urm sh "$0" --inside "$@"
+fi
+shift
+
+bin=$1
+ctl=$2
+wrk=$(mktemp -d)
+where=$wrk/mnt/data
+units=$wrk/units
+# The unit name is Where= escaped: '/' becomes '-', and mktemp's name is plain
+# (letters, digits, '.', '-'), so no %XX is needed. Same rule as
+# hs_unit_name_escape(), which is what the loader checks the name against.
+name=$(printf '%s' "${where#/}" | sed 's|/|-|g')
+mgr=""
+sub=""
+
+cleanup() {
+    for p in $sub $mgr; do
+        kill "$p" 2>/dev/null || true
+    done
+    umount -l "$where" 2>/dev/null || true
+    rm -rf "$wrk"
+}
+trap cleanup EXIT
+
+fail() {
+    echo "FAIL: $*" >&2
+    if [ -f "$wrk/mgr.log" ]; then
+        echo "--- manager log ---" >&2
+        cat "$wrk/mgr.log" >&2
+    fi
+    if [ -f "$wrk/events" ]; then
+        echo "--- events ---" >&2
+        cat "$wrk/events" >&2
+    fi
+    exit 1
+}
+
+mkdir -p "$where" "$units"
+cat >"$units/$name.mount" <<UNIT
+[Mount]
+What = tmpfs
+Where = $where
+Type = tmpfs
+Options = size=1m
+UNIT
+
+sock=$wrk/control
+"$bin" --allow-non-pid1 --unit-dir="$units" --control="$sock" \
+    >"$wrk/mgr.log" 2>&1 &
+mgr=$!
+
+i=0
+while [ ! -S "$sock" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "the control socket never appeared"
+    sleep 0.05
+done
+
+# Waited for, not sampled: the subscriber writes its own file on its own
+# schedule (see `subscribe`).
+wait_for_line() {
+    file=$1
+    text=$2
+    why=${3:-"never saw '$text' in $file"}
+    n=0
+    while ! grep -qF "$text" "$file" 2>/dev/null; do
+        n=$((n + 1))
+        [ "$n" -gt 200 ] && fail "$why"
+        sleep 0.05
+    done
+}
+
+"$ctl" --socket="$sock" subscribe >"$wrk/events" 2>&1 &
+sub=$!
+wait_for_line "$wrk/events" "subscribed"
+
+# The unit is started at boot, before anyone can subscribe, so the run begins
+# from a known "not mounted" rather than from whatever the loader did first.
+"$ctl" --socket="$sock" stop "$name.mount" >/dev/null 2>&1 ||
+    fail "the opening stop failed"
+
+# --- start: the file system is there, and the words say so -------------------
+"$ctl" --socket="$sock" start "$name.mount" >/dev/null 2>&1 ||
+    fail "start $name.mount failed"
+
+line=$("$ctl" --socket="$sock" status "$name.mount" 2>&1) ||
+    fail "status failed: $line"
+case $line in
+"$name.mount mounted ok "*) ;;
+*) fail "status said '$line', not a mounted file system" ;;
+esac
+case $line in
+*"pid="*) fail "a mount reported a pid: $line" ;;
+*) ;;
+esac
+
+# The mount really happened: a file written at the mount point lives on the
+# tmpfs, so it disappears when the file system goes away in the stop below.
+echo inside >"$where/probe" || fail "the mount point is not writable"
+grep -q " $where " /proc/self/mountinfo || fail "nothing is mounted on $where"
+
+wait_for_line "$wrk/events" "EVENT $name.mount mounted reason=ok" \
+    "the mount came up without an event"
+# A mount is not a process: nothing about exit codes may be on its line.
+grep -F "EVENT $name.mount mounted" "$wrk/events" | grep -q "exit=" &&
+    fail "a mount's event line reported a process: $(grep -F "$name.mount mounted" "$wrk/events")"
+
+out=$("$ctl" --socket="$sock" list 2>&1) || fail "list failed"
+case $out in
+*"$name.mount=mounted"*) ;;
+*) fail "list said '$out', not $name.mount=mounted" ;;
+esac
+
+# --- stop: the file system is gone, and the words say that -------------------
+"$ctl" --socket="$sock" stop "$name.mount" >/dev/null 2>&1 ||
+    fail "stop $name.mount failed"
+
+line=$("$ctl" --socket="$sock" status "$name.mount" 2>&1) ||
+    fail "status after stop failed: $line"
+case $line in
+"$name.mount unmounted ok "*) ;;
+*) fail "status said '$line', not an unmounted file system" ;;
+esac
+
+wait_for_line "$wrk/events" "EVENT $name.mount unmounted" \
+    "the unmount happened without an event"
+
+# `grep -q " $where "` on mountinfo would also pass while the entry is still
+# there under a lazy detach, so the probe file is the assertion that the
+# tmpfs's contents are no longer reachable.
+[ -f "$where/probe" ] && fail "the tmpfs is still mounted: $where/probe survived"
+# The directory is the unit's, not the mount's: umount does not remove it.
+[ -d "$where" ] || fail "stop removed the mount point itself"
+
+# A second stop has nothing to do, which is `ok` rather than a complaint: the
+# unit is not mounted and the caller asked for it not to be.
+"$ctl" --socket="$sock" stop "$name.mount" >/dev/null 2>&1 ||
+    fail "a second stop failed"
+line=$("$ctl" --socket="$sock" status "$name.mount" 2>&1) ||
+    fail "status after the second stop failed: $line"
+case $line in
+"$name.mount unmounted ok "*) ;;
+*) fail "a second stop said '$line', not unmounted ok" ;;
+esac
+
+echo "mount-unit: ok"

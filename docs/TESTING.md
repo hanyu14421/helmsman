@@ -181,6 +181,35 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 两个变异确认过：`hs_unit_state_name()` 里去掉 kind 判断 → `test-state` 的 4 格与
 `mount-words` 的 2 格同时红；`HS_MOUNT_OK` 的名字改回 `mounted` → `mount-words` 红一格。
 
+### 整个单元：`integration/mount-unit.sh`（需要命名空间）
+
+上面两节各自回答一半：加载层不看内核，运行期不看控制面。这一段是唯一把三件事放在
+一次运行里问的：加载器读了文件，`start` 真的调了 `mount(2)`，而 socket 上说
+`mounted`——然后 `stop` 真的卸了，socket 上说 `unmounted`。
+
+它在 `unshare -Urm` 里重新执行自己（`--inside`）：管理器必须能调 `mount(2)`，而测试
+不该要特权，也不该动这台机器的挂载表。拿不到命名空间就打印
+`mount-unit: skipped (...)` 退出 0，**不 stub**——stub 的挂载会用我们自己的记账回答
+"挂上了没有"，而那正是这一段要问内核的事。
+
+| 断言 | 为什么不能只靠单测 |
+|---|---|
+| `status` 是 `<unit> mounted ok ...` 且**不含 `pid=`** | 单测钉的是格式串，这里钉的是同一个管理器进程在真挂载之后说同一句话 |
+| 挂载点可写，`/proc/self/mountinfo` 里有那一行 | `mount(2)` 的返回值不是挂载，挂载表才是 |
+| 订阅者收到 `EVENT <unit> mounted reason=ok`，且那一行**没有 `exit=`** | `has_process` 的来源是 `announce()` 按 kind 填，不是格式化时猜 |
+| `list` 里是 `<unit>=mounted` | 列表和状态行是两条路，都会各自读错 |
+| `stop` 后 `status` 是 `unmounted`，`where/probe` **消失** | 懒卸（`MNT_DETACH`）之后 mountinfo 也可能读不到，而文件内容消失才是"这层真的不在了" |
+| 再 `stop` 一次是 `unmounted ok`，挂载点目录还在 | 幂等，而且目录是单元的、不是挂载的：卸掉不该删它 |
+
+开始前先 `stop` 一次：单元在 boot 阶段就已经挂上了，脚本要的不是"也许挂着"，而是一个
+已知的"没挂"起点。
+
+三个变异确认过它真能红：`hs_ctl_reply_event()` 忽略 `has_process`（恒打印 `exit=`）→
+脚本的 `exit=` 断言红，`test-control` 的 `event-line` 也红；`announce()` 恒把
+`has_process` 置 true → `test-announce` 的 `mount-words` 红，脚本同样红；把
+`hs_service_mount_stop()` 里的 `hs_mount_unit_stop()` 删掉 → 脚本在 `stop` 之后的
+`status` 上红（顺带说明为什么下一个 start 报 `already`——它真的还挂着）。
+
 还有一条**故意没进自动化**：`Where=` 指向一个已存在的符号链接时拒载（`reason=symlink`）。
 它需要真的建一个链接，而 `test-mount-point` 的 `where-ok` 已经把
 `hs_mount_where_ok()` 的 `-ELOOP` 钉住了，加载期只是把它接上去——重复造一个同样

@@ -42,6 +42,7 @@ test_sources = files(
   'unit/test-bootutil.c',
   'integration/cgroup-scope.sh',
   'integration/fstab.sh',
+  'integration/mount-unit.sh',
   'integration/notify-replacement.sh',
   'integration/notify-user.sh',
   'integration/notify-twice.sh',
@@ -319,6 +320,15 @@ test('reload',
 
 test('dep-failure',
   find_program('integration/dep-failure.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+# The only test that asks a .mount unit a question and gets a file system for
+# an answer: the unit tests cover the words, this covers the mount(2) behind
+# them, inside a private user+mount namespace so nothing outside is touched.
+test('mount-unit',
+  find_program('integration/mount-unit.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
   suite: 'integration')
