@@ -1132,7 +1132,8 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 **S5.3 的第二件事：`cgroup.subtree_control`。** cgroup2 的控制器不是全局开关：一个子 cgroup 能不能用 `cpu`/`memory`/`pids`，取决于**父**有没有把 `+cpu` 之类写进 `cgroup.subtree_control`。不写这一步，S5.4 的 `helmsman.scope` 里只有 `cgroup.*` 文件——`cgroup.events` 的 `populated` 照常能读（`KillMode=control-group` 靠的就是它），但 `pids.max`、`cpu.max` 一个都不存在，任何以为"scope 里有资源控制"的下游都会在运行时才发现文件不见了。
 
 - **名单从 `cgroup.controllers` 读，不硬编码**：没有 `CONFIG_IO_CGROUP` 的内核没有 `io`，写 `+io` 是对一个不存在的文件写，错在 errno 上而不是在"这台机器不支持"上。chimera 的 `cgroups.sh` 就是当年假定 `+cpu` 一定存在才学到这一条——读一个文件去写另一个文件，顺序就是诀窍。
-- **整批写失败就逐个重试**：`cpuset` 在 root 上还没分 cpus 时会拒，一个不听话的控制器不该让其余的一起失败。`boot S5.3: subtree control: …` 那行报的是**实际生效**的那些，不是我们请求的那些。
+- **整批写失败就逐个重试**：`cpuset` 在 root 上还没分 cpus 时会拒，一个不听话的控制器不该让其余的一起失败。`boot S5.3: subtree control: …` 那行报的是**实际生效**的那些，不是我们请求的那些；一个都不生效时报 `none`。
+- **两步都不碰内核，所以都有单测**：`src/boot/cgroup-delegate.c` 只做「`cgroup.controllers` 的文本 → 要写的行」与「整批被拒后逐个留下能用的」，写文件是调用方传进来的回调（`hs_cg_write_fn`）。这段原本只有 QEMU 一条腿，而 QEMU 只走成功路径——整批被拒、逐个重试、一行都放不下这些分支没人跑过。抽出来之后 `tests/unit/test-cgroup-delegate.c` 跑全部分支，也是它抓到两个真 bug：逐个重试时把「从这个 token 到行尾」当成一个名字去写（于是每次都在重复请求后面所有控制器），以及最后一个 token 之后指针越过结尾多读一个字节。
 - **必须在 S5.4 搬东西之前做**：root 是唯一"既有进程、又能有子树"的 cgroup（`no internal process` 规则不适用于它），一旦把 PID 1 写进 scope，root 上再启用控制器就是另一件事了。
 - 容器里这一阶段照旧 SKIP（宿主的 cgroup2 且通常只读）；真机上由 `tools/qemu-boot.sh` 断言那一行至少有一个 `+`。
 

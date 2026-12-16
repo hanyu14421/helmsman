@@ -220,17 +220,20 @@ static int write_text(const char *path, const char *text, size_t len)
  * cgroup allowed to hold processes and have a subtree at the same time, which
  * is why this can be done here, before anything is moved.
  */
+static int cg_write(void *user, const char *line)
+{
+    return write_text(user, line, strlen(line));
+}
+
 static int s53_enable_controllers(struct hs_boot *b)
 {
     char cpath[BOOT_PATH_MAX];
     char spath[BOOT_PATH_MAX];
     char wanted[256];
-    char one[32];
+    char effective[256];
     char *text;
-    const char *p;
     size_t len = 0;
-    size_t used = 0;
-    int rc;
+    size_t used;
 
     if (hs_boot_path(b, cpath, sizeof(cpath),
                      CGROUPS_DIR "/cgroup.controllers") != 0 ||
@@ -240,27 +243,7 @@ static int s53_enable_controllers(struct hs_boot *b)
     text = hs_file_read(cpath, 1024, &len);
     if (!text)
         return -errno;
-    p = text;
-    while (*p) {
-        const char *start;
-        size_t n;
-
-        if (*p == ' ' || *p == '\n' || *p == '\t') {
-            p++;
-            continue;
-        }
-        start = p;
-        while (*p && *p != ' ' && *p != '\n' && *p != '\t')
-            p++;
-        n = (size_t)(p - start);
-        if (used + n + 3 > sizeof(wanted))
-            break;
-        if (used > 0)
-            wanted[used++] = ' ';
-        wanted[used++] = '+';
-        memcpy(wanted + used, start, n);
-        used += n;
-    }
+    used = hs_boot_cg_wanted(text, wanted, sizeof(wanted), 0);
     free(text);
     if (used == 0) {
         /* No controller is built in. Nothing to delegate, and saying so is
@@ -269,37 +252,10 @@ static int s53_enable_controllers(struct hs_boot *b)
         return 0;
     }
     wanted[used] = '\0';
-    rc = write_text(spath, wanted, used);
-    if (rc != 0) {
-        /* One controller the kernel will not enable for this subtree (cpuset
-         * on a root that has no cpus assigned yet is the usual one) must not
-         * cost us the others: retry them one at a time and keep what works. */
-        size_t off = 1;
-
-        hs_log_errno(HS_LOG_WARN, -rc,
-                     "boot S5.3: cannot enable every controller at once");
-        used = 0;
-        while (off < strlen(wanted)) {
-            size_t n = 0;
-
-            while (wanted[off + n] && wanted[off + n] != ' ')
-                n++;
-            (void)snprintf(one, sizeof(one), "+%.*s", (int)n, wanted + off);
-            rc = write_text(spath, one, strlen(one));
-            if (rc != 0)
-                hs_log_errno(HS_LOG_WARN, -rc,
-                             "boot S5.3: controller %s refused", one);
-            else {
-                if (used > 0)
-                    wanted[used++] = ' ';
-                memcpy(wanted + used, one, strlen(one));
-                used += strlen(one);
-            }
-            off += n + 1;
-        }
-        wanted[used] = '\0';
-    }
-    hs_log(HS_LOG_INFO, "boot S5.3: subtree control: %s", wanted);
+    used = hs_boot_cg_delegate(wanted, cg_write, spath, effective,
+                               sizeof(effective));
+    hs_log(HS_LOG_INFO, "boot S5.3: subtree control: %s",
+           used ? effective : "none");
     return 0;
 }
 

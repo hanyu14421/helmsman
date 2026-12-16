@@ -5,6 +5,7 @@ core_sources = files(
   'boot/internal.c',
   'boot/fstab.c',
   'boot/mounts.c',
+  'boot/cgroup-delegate.c',
   'boot/fsck.c',
   'boot/ids.c',
   'boot/leftover.c',

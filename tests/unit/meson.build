@@ -60,6 +60,9 @@ unit_tests = {
   'final': {'src': files('test-final.c')},
   'ids': {'src': files('test-ids.c')},
   'fstab': {'src': files('test-fstab.c')},
+  # S5.3's delegation, without a cgroup2: the line and what a kernel keeps.
+  'cgroup-delegate': {'src': files('test-cgroup-delegate.c'),
+                      'inc': include_directories('../../src/boot')},
   'mount-point': {'src': files('test-mount-point.c')},
   'mount-opt': {'src': files('test-mount-opt.c')},
   'mount-unit': {'src': files('test-mount-unit.c')},

@@ -51,4 +51,14 @@ int hs_boot_root_flags(const char *path, unsigned long *out, bool *read_only);
 /* S5.5, exposed so the mount loop can be tested where mount(2) is allowed. */
 int hs_boot_fstab_mount(struct hs_boot *b, size_t *mounted, size_t *failed);
 
+/* S5.3's second step, split out so it can be tested without a mount: the line
+ * cgroup.subtree_control wants, built from the contents of cgroup.controllers,
+ * and what a kernel accepts when it refuses that line as a whole. `write`
+ * appends one line to the file and returns 0 or -errno. */
+typedef int (*hs_cg_write_fn)(void *user, const char *line);
+
+size_t hs_boot_cg_wanted(const char *list, char *out, size_t cap, size_t used);
+size_t hs_boot_cg_delegate(const char *wanted, hs_cg_write_fn write, void *user,
+                           char *effective, size_t cap);
+
 #endif /* HELMSMAN_BOOT_INTERNAL_H */
