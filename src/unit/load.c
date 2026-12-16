@@ -341,7 +341,7 @@ static bool is_name_field(const struct hs_field *field)
 {
     static const char *const names[] = {
         "Requires", "BindsTo", "PartOf", "Wants", "Depends-ms", "After",
-        "Before", "WantedBy",
+        "Before", "WantedBy", "Chain-to",
     };
     size_t i;
 

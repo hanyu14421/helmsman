@@ -118,6 +118,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     Z(on_calendar);
 #undef Z
     dst->description = NULL;
+    dst->chain_to = NULL;
     dst->exec_start = NULL;
     dst->exec_stop = NULL;
     dst->exec_reload = NULL;
@@ -133,6 +134,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     dst->service = NULL;
 
     if ((rc = clone_str(&dst->description, src->description)) != 0 ||
+        (rc = clone_str(&dst->chain_to, src->chain_to)) != 0 ||
         (rc = clone_str(&dst->exec_start, src->exec_start)) != 0 ||
         (rc = clone_str(&dst->exec_stop, src->exec_stop)) != 0 ||
         (rc = clone_str(&dst->exec_reload, src->exec_reload)) != 0 ||

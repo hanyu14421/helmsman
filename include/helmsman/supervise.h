@@ -252,6 +252,8 @@ struct hs_service {
     size_t nofail;
     struct hs_service *osucc[HS_DEPS_MAX];
     size_t nosucc;
+    /* Chain-to=, resolved: one edge, followed when this unit ends. */
+    struct hs_service *chain;
     /* This generation was started by a trigger (OnFailure= / OnSuccess=). A
      * trigger started unit that fails does not fire its own: A fails, B comes
      * up, B fails, A comes up -- a ring with no exit, and this manager has no

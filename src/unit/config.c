@@ -17,6 +17,7 @@ void hs_service_config_init(struct hs_service_config *cfg)
      * that only ever sees defaults must still be able to call _free(). */
     memset(cfg, 0, sizeof(*cfg));
     cfg->description = NULL;
+    cfg->chain_to = NULL;
     cfg->exec_start = NULL;
     cfg->exec_stop = NULL;
     cfg->exec_reload = NULL;
@@ -82,6 +83,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     if (!cfg)
         return;
     free(cfg->description);
+    free(cfg->chain_to);
     free(cfg->exec_start);
     free(cfg->cmd.buf);
     cfg->cmd.buf = NULL;
@@ -136,6 +138,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->listen_datagram);
     hs_strvec_clear(&cfg->on_calendar);
     cfg->description = NULL;
+    cfg->chain_to = NULL;
     cfg->exec_start = NULL;
     cfg->exec_stop = NULL;
     cfg->working_directory = NULL;

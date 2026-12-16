@@ -31,7 +31,7 @@
 
 /* "sshd" and "sshd.service" name the same unit: the file name keeps the
  * suffix, but nobody wants to type it in Requires=. */
-static bool unit_name_eq(const char *a, const char *b)
+bool hs_unit_name_eq(const char *a, const char *b)
 {
     size_t la = strlen(a);
     size_t lb = strlen(b);
@@ -44,13 +44,13 @@ static bool unit_name_eq(const char *a, const char *b)
     return la == lb && strncmp(a, b, la) == 0;
 }
 
-static struct hs_service *find_service(const struct hs_supervisor *sup,
-                                       const char *name)
+struct hs_service *hs_service_find_by_name(
+    const struct hs_supervisor *sup, const char *name)
 {
     size_t i;
 
     for (i = 0; i < sup->count; i++) {
-        if (unit_name_eq(sup->services[i]->name, name))
+        if (hs_unit_name_eq(sup->services[i]->name, name))
             return sup->services[i];
     }
     return NULL;
@@ -61,7 +61,7 @@ struct hs_service *hs_supervisor_find(struct hs_supervisor *sup,
 {
     if (!sup || !name || name[0] == '\0')
         return NULL;
-    return find_service(sup, name);
+    return hs_service_find_by_name(sup, name);
 }
 
 static int link_list(struct hs_supervisor *sup, struct hs_service *svc,
@@ -73,7 +73,7 @@ static int link_list(struct hs_supervisor *sup, struct hs_service *svc,
 
     for (i = 0; i < names->len; i++) {
         const char *name = names->items[i];
-        struct hs_service *dep = find_service(sup, name);
+        struct hs_service *dep = hs_service_find_by_name(sup, name);
 
         if (!dep || dep == svc) {
             if (required) {
@@ -126,7 +126,7 @@ static void link_conflicts(struct hs_supervisor *sup)
 
         for (k = 0; k < svc->cfg.conflicts.len; k++) {
             const char *name = svc->cfg.conflicts.items[k];
-            struct hs_service *other = find_service(sup, name);
+            struct hs_service *other = hs_service_find_by_name(sup, name);
 
             if (!other || other == svc) {
                 /* Same reasoning as link_triggers: a name missing at this
@@ -159,7 +159,7 @@ static void link_triggers(struct hs_supervisor *sup, struct hs_service *svc,
     *ndst = 0;
     for (i = 0; i < names->len; i++) {
         const char *name = names->items[i];
-        struct hs_service *dep = find_service(sup, name);
+        struct hs_service *dep = hs_service_find_by_name(sup, name);
 
         if (!dep || dep == svc) {
             /* Not a warning: deps are re-linked after every load, so a name
@@ -228,7 +228,7 @@ static int link_mounts_for(struct hs_supervisor *sup, struct hs_service *svc)
                 break;
             }
             (void)snprintf(name, sizeof(name), "%s.mount", esc);
-            dep = find_service(sup, name);
+            dep = hs_service_find_by_name(sup, name);
             if (dep && dep != svc &&
                 !has_service(svc->req, svc->nreq, dep)) {
                 if (svc->nreq >= HS_DEPS_MAX) {
@@ -264,7 +264,7 @@ static int add_reverse(struct hs_supervisor *sup, struct hs_service *svc,
     int rc = 0;
 
     for (i = 0; i < names->len; i++) {
-        struct hs_service *dep = find_service(sup, names->items[i]);
+        struct hs_service *dep = hs_service_find_by_name(sup, names->items[i]);
 
         if (!dep || dep == svc) {
             hs_log(HS_LOG_WARN, "service %s: %s names %s, which %s", svc->name,
@@ -402,6 +402,7 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
     /* Conflicts= after every name is resolvable one way: it writes into both
      * units' lists, so it cannot run inside the per-unit loop above. */
     link_conflicts(sup);
+    hs_supervisor_resolve_chains(sup);
     /* Reverse stop edges come from BindsTo= and PartOf= only. Requires= is a
      * start gate: the dependent keeps running if the dependency is stopped,
      * which is what systemd does and what a reader of Requires= expects. A

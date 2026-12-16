@@ -94,6 +94,19 @@ static void fire_triggers(struct hs_service *svc)
         t->triggered = true;
         (void)hs_supervisor_start_with_deps(sup, t);
     }
+    /* dinit's chain-to: one key, either verdict, exactly where the two above
+     * fire -- after the restart policy has said this unit is not coming back,
+     * and under the same three rules. A chain that ran while the unit was
+     * coming back would hand the next unit a stop that never happened. */
+    if (svc->chain && svc->chain->rt.state != HS_SVC_STARTED &&
+        svc->chain->rt.state != HS_SVC_STARTING)
+    {
+        struct hs_service *t = svc->chain;
+
+        hs_log(HS_LOG_NOTICE, "service %s: Chain-to= %s", svc->name, t->name);
+        t->triggered = true;
+        (void)hs_supervisor_start_with_deps(sup, t);
+    }
 }
 
 void hs_service_after_stop(struct hs_service *svc)

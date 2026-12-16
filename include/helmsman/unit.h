@@ -177,6 +177,11 @@ struct hs_service_config {
      * unit they name failing changes nothing about this one's own verdict. */
     struct hs_strvec on_failure;
     struct hs_strvec on_success;
+    /* dinit's chain-to: the unit to start when this one ends, whichever way it
+     * ended. One name and one edge, where OnSuccess= and OnFailure= answer the
+     * same question in two keys. Not a dependency: the named unit failing
+     * changes nothing about this one, which is already gone. */
+    char *chain_to;
 
     /* [Service] */
     enum hs_service_type type;

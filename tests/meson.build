@@ -87,6 +87,7 @@ test_sources = files(
   'integration/timer-clock.sh',
   'integration/timer-overdue.sh',
   'integration/timer-persistent.sh',
+  'integration/chain.sh',
   'integration/trigger.sh',
   'integration/tune.sh',
   'integration/umask.sh',
@@ -236,6 +237,12 @@ test('forking-policy',
   find_program('integration/forking-policy.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
+  suite: 'integration')
+
+test('chain',
+  find_program('integration/chain.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
   suite: 'integration')
 
 test('trigger',

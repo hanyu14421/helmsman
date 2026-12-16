@@ -13,7 +13,7 @@ Status: **M4 in progress** — what is in the tree and tested:
 - **Dependencies**: `Requires=` `Wants=` `BindsTo=` `PartOf=` `Depends-ms=`
   `After=` `Before=` `RequiresMountsFor=`, cycle detection, stop propagation,
   and failure propagation: `Conflicts=` (both directions), `OnFailure=`,
-  `OnSuccess=`.
+  `OnSuccess=`, and dinit's `Chain-to=` (one edge, both verdicts).
 - **Stop lifecycle**: `ExecStartPre=` `ExecStartPost=` `ExecStop=` `ExecStopPost=`,
   stop budgets, `RemainAfterExit=`, `Runtime/State/Cache/LogsDirectory=`.
 - **Activation**: `.socket` (stream, datagram, `Accept=`, the three sockopts,

@@ -69,6 +69,10 @@ const struct hs_field hs_service_fields[] = {
       "dependency."),
     F("Unit", "OnSuccess", HS_FIELD_STRVEC, on_success, NULL,
       "Start these units when this one ends without failing."),
+    F("Unit", "Chain-to", HS_FIELD_STRING, chain_to, NULL,
+      "Start this unit when this one ends, whichever way it ended (dinit's "
+      "chain-to). Fires where OnFailure=/OnSuccess= do: once the restart "
+      "policy has said this unit is not coming back."),
     F("Unit", "Depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
       "Milestone dependency: it must reach started once, then it is "
       "forgotten. Its later failure does not affect this service. "

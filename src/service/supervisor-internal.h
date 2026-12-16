@@ -134,6 +134,12 @@ struct hs_supervisor {
     /* The cycle in the start gates has already been reported once: re-linking
      * the same broken graph on every reload must not repeat the paragraph. */
     bool cycle_reported;
+    /* The same one-shot rule for the two ways a chain cannot be followed: the
+     * link pass runs once per loaded unit, and one bad file must not print the
+     * same error eleven times. One flag each, so a self-edge does not silence a
+     * cycle found in the same pass. */
+    bool chain_self_reported;
+    bool chain_cycle_reported;
     bool quit_when_idle;
     bool quit_when_settled;
     bool deps_linked;
@@ -305,6 +311,15 @@ bool hs_socket_serves(const struct hs_service *sock, const char *name);
 bool hs_socket_unit_stop(struct hs_service *svc);
 size_t hs_socket_inherit(struct hs_supervisor *sup, const char *service_name,
                          int *fds, size_t max);
+
+/* The name-to-unit lookup, one implementation for both graphs: dependencies
+ * (deps.c) and chains (chain.c). "sshd" and "sshd.service" are the same unit. */
+bool hs_unit_name_eq(const char *a, const char *b);
+struct hs_service *hs_service_find_by_name(const struct hs_supervisor *sup,
+                                           const char *name);
+/* Chain-to=: resolve each unit's one edge and refuse cycles (chain.c). Called
+ * from the link pass, after every unit exists. */
+void hs_supervisor_resolve_chains(struct hs_supervisor *sup);
 
 /* Re-examine every service that is waiting on dependencies. Called after any
  * state change that a dependency could be waiting for. */
