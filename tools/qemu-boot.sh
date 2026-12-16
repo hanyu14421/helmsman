@@ -450,6 +450,13 @@ assert_clean_boot() {
         fail "a process forked on its way out outlived the sweep"
     # cgroup2 was mounted at S5.3 and the scope joined at S5.4: the shutdown had
     # the option of one write, and chose the per-process pass instead.
+    # S5.3 does two things, and the second one is the one that fails silently:
+    # a controller reaches the scope only if root enabled it in
+    # cgroup.subtree_control, and the list has to be read out of
+    # cgroup.controllers rather than assumed. On this kernel there is at least
+    # one to enable, and the line says which ones took.
+    grep -q "boot S5.3: subtree control: +" "$log" ||
+        fail "no cgroup controller was delegated to the subtree: $(grep "S5.3" "$log")"
     grep -q "boot S5.4: joined /sys/fs/cgroup/helmsman.scope" "$log" ||
         fail "the boot did not join a scope: $(grep "S5.4" "$log")"
     # The three stand-ins were forked by /init before the scope existed, so they

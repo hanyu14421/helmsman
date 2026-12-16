@@ -1117,7 +1117,7 @@ static const boot_stage_t stages[] = {
 | S5 root-ro | root 非只读（`--root=` 则 SKIP） | remount ro | `statfs` 报只读 |
 | S5.1 fsck | fstab 的 `/` 条目 passno≠0 且 `what` 是块设备且 `fsck.<type>` 存在（`--root=` 则 SKIP） | fork+exec `fsck.<type> -a DEV`，10 分钟期限 | 退出码 0 或 1 |
 | S5.2 root-rw | root 是只读 | remount rw（保留其余标志） | `statfs` 报可写 |
-| S5.3 cgroup | `/sys/fs/cgroup` 不是 cgroup2（容器里 SKIP） | `mount cgroup2 nsdelegate` | `cgroup.controllers` 可读且 `f_type` 是 cgroup2 |
+| S5.3 cgroup | `/sys/fs/cgroup` 不是 cgroup2（容器里 SKIP） | `mount cgroup2 nsdelegate`，然后把 `cgroup.controllers` 里的每一项写进 `cgroup.subtree_control` | `cgroup.controllers` 可读且 `f_type` 是 cgroup2；`boot S5.3: subtree control: +cpu …` 一行至少有一个 `+`（真内核上由 qemu-boot 断言） |
 | S5.4 scope | 不是 PID 1，或 `/sys/fs/cgroup` 不是 cgroup2（容器里照试） | 建 `helmsman.scope` 并把 PID 1 写进它的 `cgroup.procs`；任何一步失败只记一行 INFO 并继续 | 自己的 pid 在该目录的 `cgroup.procs` 里（失败只 WARN，不影响启动） |
 | S5.5 fstab | 有既非 `/` 也非 `noauto`/`swap` 的条目（容器里 SKIP） | 按挂载点深度排序后逐条 `mount(2)`：`noauto` 不碰、`_netdev`/网络类型延后、`nofail` 记 WARN、其余失败即阶段失败 | 见 §11.1.2（`is_mount_point` + 逐条结果） |
 | S6 machine-id | `/etc/machine-id` 与 `/run/machine-id` 都不是有效 id | 生成 32 位小写十六进制写 `/run/machine-id`(0444)，再试 `/etc/machine-id` | 长度与字符集 |
@@ -1128,6 +1128,13 @@ static const boot_stage_t stages[] = {
 S7 两半必须成对：只在关机写、开机没人读的文件是死的；只在开机读、没人写的文件是空的。所以 `boot/seed.c` 里同时有阶段 S7 和 `hs_boot_seed_save()`，后者由 §11.4 的关机序列调用。
 
 **S7 在容器里跳过**：被搅的熵池是宿主内核的，把宿主自己的 512 字节再拌回去是个空操作；而那个文件会落在运行时拥有的 `/var` 上——镜像层或别人的 bind mount。不是我们的熵，也不该写在我们不拥有的地方。systemd 在容器里同样跳过它的 random seed。
+
+**S5.3 的第二件事：`cgroup.subtree_control`。** cgroup2 的控制器不是全局开关：一个子 cgroup 能不能用 `cpu`/`memory`/`pids`，取决于**父**有没有把 `+cpu` 之类写进 `cgroup.subtree_control`。不写这一步，S5.4 的 `helmsman.scope` 里只有 `cgroup.*` 文件——`cgroup.events` 的 `populated` 照常能读（`KillMode=control-group` 靠的就是它），但 `pids.max`、`cpu.max` 一个都不存在，任何以为"scope 里有资源控制"的下游都会在运行时才发现文件不见了。
+
+- **名单从 `cgroup.controllers` 读，不硬编码**：没有 `CONFIG_IO_CGROUP` 的内核没有 `io`，写 `+io` 是对一个不存在的文件写，错在 errno 上而不是在"这台机器不支持"上。chimera 的 `cgroups.sh` 就是当年假定 `+cpu` 一定存在才学到这一条——读一个文件去写另一个文件，顺序就是诀窍。
+- **整批写失败就逐个重试**：`cpuset` 在 root 上还没分 cpus 时会拒，一个不听话的控制器不该让其余的一起失败。`boot S5.3: subtree control: …` 那行报的是**实际生效**的那些，不是我们请求的那些。
+- **必须在 S5.4 搬东西之前做**：root 是唯一"既有进程、又能有子树"的 cgroup（`no internal process` 规则不适用于它），一旦把 PID 1 写进 scope，root 上再启用控制器就是另一件事了。
+- 容器里这一阶段照旧 SKIP（宿主的 cgroup2 且通常只读）；真机上由 `tools/qemu-boot.sh` 断言那一行至少有一个 `+`。
 
 **S5.4 只做一件事：让"这次开机启动了哪些进程"变成内核的回答。** `helmsman.scope` 是一个 cgroup2 子目录，PID 1 自己走进去，之后派生的每个进程自动继承——不逐个搬孩子，也就没有"搬之前它已经 fork 了"的窗口。它的三个用途各不相同，缺一个仍能关机：
 

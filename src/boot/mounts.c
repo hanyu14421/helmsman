@@ -11,6 +11,7 @@
 #include "helmsman/log.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
+#include <unistd.h>
 
 #include "internal.h"
 
@@ -188,6 +190,119 @@ static int s53_pre(struct hs_boot *b)
     return 0;
 }
 
+/* One line into a cgroup file. O_WRONLY is what these files take: a read-write
+ * open of cgroup.subtree_control is an error on every kernel. */
+static int write_text(const char *path, const char *text, size_t len)
+{
+    int fd;
+    int rc;
+
+    fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    rc = hs_write_all(fd, text, len);
+    if (close(fd) != 0 && rc == 0)
+        rc = -errno;
+    return rc;
+}
+
+/*
+ * A controller reaches a child cgroup only if its parent enabled it in
+ * cgroup.subtree_control, so the scope S5.4 creates would otherwise hold
+ * nothing but cgroup.* files and KillMode=control-group would be the only thing
+ * it was good for.
+ *
+ * The list comes from cgroup.controllers and not from a fixed set: a kernel
+ * without CONFIG_IO_CGROUP has no io controller, and asking for it is an error
+ * about a file that does not exist rather than a no-op. Reading one file to
+ * write the other is the whole trick -- chimera's cgroups.sh carries the same
+ * lesson, having been written when +cpu was assumed present. Root is the one
+ * cgroup allowed to hold processes and have a subtree at the same time, which
+ * is why this can be done here, before anything is moved.
+ */
+static int s53_enable_controllers(struct hs_boot *b)
+{
+    char cpath[BOOT_PATH_MAX];
+    char spath[BOOT_PATH_MAX];
+    char wanted[256];
+    char one[32];
+    char *text;
+    const char *p;
+    size_t len = 0;
+    size_t used = 0;
+    int rc;
+
+    if (hs_boot_path(b, cpath, sizeof(cpath),
+                     CGROUPS_DIR "/cgroup.controllers") != 0 ||
+        hs_boot_path(b, spath, sizeof(spath),
+                     CGROUPS_DIR "/cgroup.subtree_control") != 0)
+        return -ENAMETOOLONG;
+    text = hs_file_read(cpath, 1024, &len);
+    if (!text)
+        return -errno;
+    p = text;
+    while (*p) {
+        const char *start;
+        size_t n;
+
+        if (*p == ' ' || *p == '\n' || *p == '\t') {
+            p++;
+            continue;
+        }
+        start = p;
+        while (*p && *p != ' ' && *p != '\n' && *p != '\t')
+            p++;
+        n = (size_t)(p - start);
+        if (used + n + 3 > sizeof(wanted))
+            break;
+        if (used > 0)
+            wanted[used++] = ' ';
+        wanted[used++] = '+';
+        memcpy(wanted + used, start, n);
+        used += n;
+    }
+    free(text);
+    if (used == 0) {
+        /* No controller is built in. Nothing to delegate, and saying so is
+         * better than an empty line that reads like a failure. */
+        hs_log(HS_LOG_WARN, "boot S5.3: no cgroup controllers to delegate");
+        return 0;
+    }
+    wanted[used] = '\0';
+    rc = write_text(spath, wanted, used);
+    if (rc != 0) {
+        /* One controller the kernel will not enable for this subtree (cpuset
+         * on a root that has no cpus assigned yet is the usual one) must not
+         * cost us the others: retry them one at a time and keep what works. */
+        size_t off = 1;
+
+        hs_log_errno(HS_LOG_WARN, -rc,
+                     "boot S5.3: cannot enable every controller at once");
+        used = 0;
+        while (off < strlen(wanted)) {
+            size_t n = 0;
+
+            while (wanted[off + n] && wanted[off + n] != ' ')
+                n++;
+            (void)snprintf(one, sizeof(one), "+%.*s", (int)n, wanted + off);
+            rc = write_text(spath, one, strlen(one));
+            if (rc != 0)
+                hs_log_errno(HS_LOG_WARN, -rc,
+                             "boot S5.3: controller %s refused", one);
+            else {
+                if (used > 0)
+                    wanted[used++] = ' ';
+                memcpy(wanted + used, one, strlen(one));
+                used += strlen(one);
+            }
+            off += n + 1;
+        }
+        wanted[used] = '\0';
+    }
+    hs_log(HS_LOG_INFO, "boot S5.3: subtree control: %s", wanted);
+    return 0;
+}
+
 static int s53_exec(struct hs_boot *b)
 {
     char path[BOOT_PATH_MAX];
@@ -206,6 +321,9 @@ static int s53_exec(struct hs_boot *b)
             return -errno;
     }
     hs_log(HS_LOG_INFO, "boot S5.3: cgroup2 mounted on %s", path);
+    /* Not fatal: a cgroup2 with no controllers still gives the scope its
+     * populated counter, and every other stage has already done its work. */
+    (void)s53_enable_controllers(b);
     return 0;
 }
 
