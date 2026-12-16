@@ -79,12 +79,17 @@ if [ -n "$lto" ]; then
     lto_args="-Dc_args=$lto -Dc_link_args=$lto"
 fi
 
+# b_lto is off on purpose, and the flag is ours. With b_lto=true meson appends
+# its own -flto=auto to the link line after our arguments, and on GCC 13 an
+# automatic partition count without a jobserver is eleven lines of
+# "lto-wrapper: warning: using serial compilation of N LTRANS jobs" -- a red
+# cell that says nothing about the program.
 meson setup "$bdir" --buildtype=release -Doptimization=3 \
-    -Db_lto=true -Dwerror=true -Dtests=true \
+    -Db_lto=false -Dwerror=true -Dtests=true \
     -Dstatic_link="$STATIC" $lto_args
 
-# The matrix is about LTO, so prove the flags reached the build: a silently
-# ignored -Db_lto would report success about -O3 alone.
+# The matrix is about LTO, so prove the flag reached the build: a cell that
+# quietly lost -flto would report success about -O3 alone.
 grep -q -- "-O3" "$bdir/build.ninja" || {
     echo "-O3 did not reach the build" >&2
     exit 1
@@ -152,14 +157,21 @@ diagnose() {
     "$CC_NAME" -Q --help=target 2>/dev/null | grep -E "march=|mtune=" ||
         echo "diagnosis: -Q --help=target said nothing about -march"
 
-    for bin in $(grep " FAIL " "$tlog" |
-        grep -oE "/work/bdir/[^ ]+/tests/unit/[A-Za-z0-9_.-]+" | sort -u); do
+    install_debugger || true
+    while IFS= read -r name; do
+        case "$name" in
+        "unit - helmsman:"*) ;;
+        *) continue ;;
+        esac
+        bin="$bdir/tests/unit/test-${name#unit - helmsman:}"
+        [ -x "$bin" ] || continue
         echo "::group::backtrace of ${bin##*/}"
         {
             echo
+            echo "backtrace of ${bin##*/}:"
             echo '```'
         } >>"$summary_file"
-        if install_debugger; then
+        if command -v gdb >/dev/null 2>&1; then
             gdb -batch -q -ex run -ex "bt 25" "$bin" 2>&1 | tail -45 |
                 tee -a "$summary_file" || true
         else
@@ -168,7 +180,7 @@ diagnose() {
         fi
         echo '```' >>"$summary_file"
         echo "::endgroup::"
-    done
+    done <"$names"
 
     set +e
     for spec in "O2-lto:2:true:$STATIC" "O3-nolto:3:false:$STATIC" \
@@ -190,7 +202,7 @@ diagnose() {
         {
             echo "=== $tag: -O$opt, LTO=$lt, static=$st ==="
             meson setup "$d" --buildtype=release -Doptimization="$opt" \
-                -Db_lto="$lt" -Dwerror=true -Dtests=true \
+                -Db_lto=false -Dwerror=true -Dtests=true \
                 -Dstatic_link="$st" $extra &&
                 while IFS= read -r name; do
                     meson test -C "$d" --print-errorlogs --num-processes 2 "$name"
