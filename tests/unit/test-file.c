@@ -105,7 +105,15 @@ static void test_directory(void)
  * the condition that actually stopped it. */
 static void test_write_short(void)
 {
-    char buf[65536];
+    /* 256 KiB, and it has to be 256 KiB of real bytes: an earlier version of
+     * this case filled a 64 KiB array and asked hs_write_all to send 256 KiB
+     * out of it, which is a read 192 KiB past the end. Every glibc build here
+     * shrugged -- the write returns short before the pointer gets there -- and
+     * alpine's GCC 15.2 turned it into a SIGILL in the cold part of this very
+     * function, at -O2 as well as -O3, with and without LTO. The gate was
+     * right and the test was wrong. It is static so that 256 KiB of stack is
+     * nobody's business. */
+    static char buf[256 * 1024];
     int p[2];
     int rc;
 
@@ -116,7 +124,7 @@ static void test_write_short(void)
      * the second finds the pipe full. The answer is EAGAIN -- the buffer, not
      * the write. A single-shot write would have said the same thing here, so
      * the point is that a short write is not treated as an error on the way. */
-    rc = hs_write_all(p[1], buf, 256 * 1024);
+    rc = hs_write_all(p[1], buf, sizeof(buf));
     HS_EQ_I64(rc, -EAGAIN);
     (void)close(p[0]);
     (void)close(p[1]);
