@@ -7,3 +7,5 @@ compile_commands.json
 .uml-boot/
 .qemu-boot/
 STAMP
+corpus-smoke/
+artifacts/

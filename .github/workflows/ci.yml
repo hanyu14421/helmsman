@@ -322,7 +322,7 @@ jobs:
           if-no-files-found: ignore
 
   fuzz-build:
-    name: Fuzz targets compile and smoke (Clang)
+    name: Fuzz targets get a campaign, not just a build (Clang)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -336,8 +336,10 @@ jobs:
           set -euo pipefail
           bash .github/scripts/apt-install.sh clang llvm lld meson ninja-build pkg-config python3
 
-      # Fuzzing itself runs on demand (.github/workflows/fuzz.yml). This job
-      # only keeps the targets from rotting between those runs.
+      # Two halves, and neither is the other: this job runs a short campaign
+      # on every push, so a commit that breaks a parser under some input is red
+      # on that commit; .github/workflows/fuzz.yml is where minutes per target
+      # are spent, when the parser, the escape code or the log path changes.
       - name: Build fuzz targets
         shell: bash
         run: |
@@ -353,20 +355,37 @@ jobs:
             test -x "build/tests/fuzz/fuzz-$target"
           done
 
-      - name: Smoke run each target
+      # The corpus is what makes a short campaign worth more than its clock:
+      # each push starts from every input the previous ones found. It is capped
+      # inside the script, because replay cost is linear in file count.
+      - name: Restore fuzz corpus
+        uses: actions/cache@v4
+        with:
+          path: corpus-smoke
+          key: fuzz-smoke-corpus-${{ github.sha }}
+          restore-keys: |
+            fuzz-smoke-corpus-
+
+      # The campaign is a script rather than a heredoc so that this exact code
+      # can be run locally against a clang build; a shell block that only ever
+      # ran inside a workflow is the same "compiles, therefore fine" this step
+      # exists to stop believing.
+      - name: Smoke campaign
         shell: bash
-        run: |
-          set -euo pipefail
-          for target in clock log-fields ini ctl; do
-            echo "--- $target ---"
-            seeds="tests/fuzz/seeds/$target"
-            if [ -d "$seeds" ]; then
-              "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1 \
-                "$seeds"
-            else
-              "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1
-            fi
-          done
+        env:
+          FUZZ_SMOKE_SECONDS: "20"
+        run: tools/fuzz-smoke.sh build
+
+      # A crash without its input costs another campaign to reproduce.
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-smoke-artifacts
+          path: |
+            artifacts/
+            corpus-smoke/
+          if-no-files-found: ignore
 
   sanitizer:
     name: ${{ matrix.sanitizer }} / x86_64
