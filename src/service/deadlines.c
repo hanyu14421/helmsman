@@ -101,15 +101,38 @@ void hs_service_deadline_kill_wait(struct hs_service *svc)
     arm(svc, HS_STOP_KILL_WAIT_MS, on_stop_deadline);
 }
 
-/* Only a oneshot is ever still STARTING when this can fire: a simple service
- * is STARTED as soon as it is forked, so it has no start to time out. A
- * oneshot that has not finished in the time its own unit allowed is a service
- * that will never finish, and it is holding the boot. */
+/* Only a oneshot and a forking unit's wait for its pid file are ever still
+ * STARTING when this can fire: a simple service is STARTED as soon as it is
+ * forked, so it has no start to time out. A oneshot that has not finished in
+ * the time its own unit allowed is a service that will never finish, and it is
+ * holding the boot.
+ *
+ * Type=forking is the one case where a budget of zero cannot mean "no
+ * deadline". A oneshot with no budget is a command the author wants to run to
+ * its end, however long that is; a forking unit with no budget is a start
+ * waiting for a pid file that may never be written, and a wait with no clock
+ * at either end is a unit stuck in STARTING until somebody notices by hand.
+ * Ninety seconds is systemd's default start budget, so a unit that said
+ * nothing gets the answer it would have got there (DESIGN 10.0.10). */
+#define HS_FORKING_START_BUDGET_MS 90000u
+
+static uint64_t start_budget_ms(const struct hs_service *svc)
+{
+    if (svc->cfg.start_timeout_ms == 0) {
+        if (svc->cfg.type != HS_SVC_TYPE_FORKING)
+            return 0; /* 0 is "no deadline", not "immediately" */
+        return HS_FORKING_START_BUDGET_MS;
+    }
+    return svc->cfg.start_timeout_ms;
+}
+
 void hs_service_deadline_start(struct hs_service *svc)
 {
-    if (svc->cfg.start_timeout_ms == 0)
-        return; /* 0 is "no deadline", not "immediately" */
-    arm(svc, svc->cfg.start_timeout_ms, on_start_deadline);
+    uint64_t ms = start_budget_ms(svc);
+
+    if (ms == 0)
+        return;
+    arm(svc, ms, on_start_deadline);
 }
 
 /* The oneshot's own process has finished and its start-up commands are now
@@ -134,7 +157,7 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
     if (svc->rt.state != HS_SVC_STARTING)
         return;
     hs_log(HS_LOG_WARN, "service %s: still starting after %llu ms, ending it",
-           svc->name, (unsigned long long)svc->cfg.start_timeout_ms);
+           svc->name, (unsigned long long)start_budget_ms(svc));
     (void)hs_state_apply(&svc->rt, HS_EV_START_TIMEOUT, NULL);
     if (svc->pid > 0) {
         /* Whatever the kill answers, the next exit of this pid is the one we
@@ -152,6 +175,17 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
             hs_log_errno(HS_LOG_WARN, errno,
                          "service %s: SIGKILL of ExecStartPre failed",
                          svc->name);
+    } else if (svc->pidfile_timer) {
+        /* Type=forking, and the launcher is long gone: what the start is still
+         * waiting for is a pid file that has not appeared. There is no process
+         * to kill -- the daemon was never named, or never existed -- so the
+         * only work left is to settle the unit: restart policy, dependents,
+         * and the record that says "timed out". */
+        hs_log(HS_LOG_WARN,
+               "service %s: no pid in %s after %llu ms", svc->name,
+               svc->cfg.pid_file, (unsigned long long)start_budget_ms(svc));
+        hs_forking_forget(svc);
+        hs_service_after_stop(svc);
     } else if (svc->start_post_pid > 0) {
         /* A oneshot whose own process already finished: the only thing still
          * holding the start is an ExecStartPost= command. Without this branch

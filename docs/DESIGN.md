@@ -766,9 +766,52 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 `/proc` 里的父子关系仍然可能比我们的记录更早消失（收养发生在父进程退出的瞬间），所以收养只用于"记录死亡"，身份判定留给 `PIDFile=` 那一步（读文件、校验、记 starttime、事后比对），不靠收养关系反推。
 
+### 10.0.10 `Type=forking`：`PIDFile=` 是身份，不是 PID
+
+其他每个类型都用"管理器 fork 出来的那个孩子"指认自己的进程。forking 正好相反：管理器 fork 出来的进程**故意退出**，真正的服务活在它的后代里。"它 fork 了"于是不等于"它起来了"，启动进程的退出也不是单元的退出——这是这个类型唯一的新问题，其余全是它的后果。
+
+**启动判据单独定义，不从"父进程退出"推**。四件事依次回答，每一件都有自己的失败措辞：
+
+| 问题 | 答"是" | 答"否" |
+| --- | --- | --- |
+| 启动进程退出 0 了吗 | 继续看 pid 文件 | `the launcher ended (exit 3, signal 0) without handing over a daemon`，reason 取它自己的状态 |
+| `PIDFile=` 里有 pid 吗 | 继续校验 | 文件还没出现 → 20ms 后再看，直到启动预算用完（`stopped (timed-out)`）；文件在、内容不是 pid → `start-failed` |
+| 那个 pid 还活着吗 | 继续校验 | `names pid N, which is not running`，`start-failed` |
+| 它比启动进程更早存在吗 | 采纳，`STARTED` | `which began before this start did`，`start-failed`；**且绝不向它发信号** |
+
+"文件还没出现"和"文件内容不对"必须分开：前者是 daemon 还在写（慢机器、helper 晚一步），等一等就对了；后者等一万年也还是那个内容。把它们合成一个"启动失败"，会让慢机器上正确的服务随机失败；合成一个"继续等"，会让写错路径的单元挂满整个启动预算。
+
+**身份用 starttime 绑定，不用 PID**。PID 是内核对名字的复用，不是身份。启动进程自己的 starttime（`/proc/<pid>/stat` 第 22 字段）就是上界：daemon 是它 fork 的，不可能比它更早存在。两个数出自同一个字段，是同一只钟的同一种度量，所以**不需要容差**——早哪怕一个 tick，它就是启动之前就已经在跑的进程，也就是仅有的两种坏情况：上一次开机留下的 pid 文件，或内核把号发给了别人。采纳时把 daemon 的 starttime 记进 `main_start_ticks`。
+
+**停止前再比一次，而且是精确相等**。停止时要发信号的是"这个号"，而号可能已经换了主人：daemon 刚死、内核把号发给一个无关进程。所以 `begin_stop` 与 `ExecStop=` 退出之后各查一次 `hs_forking_check_main()`：
+
+- 号码还是那个进程 → 照常发信号
+- 两个不同的答案都算"已经没了" → `pid` 置 -1、`STOPPED`、`after_stop`，日志一条 NOTICE 说明是哪种（gone / another process now）
+
+不是"发个信号试试、`ESRCH` 再说"：`kill()` 与"号被复用"之间存在窗口，而窗口里那一枪打死的是别人的进程。这是零容忍的一类错误，所以判据放在发信号之前。
+
+**等待用的是启动预算，不是第二只钟**。`TimeoutStartSec=0` 对别的类型是"不设预算"（一条想跑完的命令），对 forking 不能是这个意思：一个等 pid 文件的启动，若两头都没有钟，就永远停在 `starting`。所以 `0` 在这里被抬成 90 秒（systemd 的默认启动预算），到点仍由同一条启动 deadline 说话 `no pid in <file> after 90000 ms`、`timed-out`。这样"超时"只有一个定义、一处代码；forking 自己的重试只负责"再读一次文件"，不负责判断什么时候放弃。
+
+**太晚就等于没有**。启动已经失败之后才写出来的 pid 文件不会被采纳：那个 daemon 对这一代启动来说是陌生人，单元状态保持 `failed`，之后的 stop 也不会因为文件里有号就发信号。容器里没有 cgroup 可收尾，所以它活着是"没人认领"，不是"被漏杀"——该收的只有已采纳的那一代。
+
+**过程中的几个约定**：
+
+- 启动进程还在跑时收到 stop：pid 文件若已经写了 daemon 且校验通过，就采纳它再走正常停止；没有就不发任何信号，直接结束——一个陌生号不能因为一次 stop 就挨一枪
+- daemon 自己死了（先采纳、后退出）：它就是 `svc->pid`，走正常 reap、正常状态机、正常 `Restart=`；收养那条 NOTICE 只留给"不是任何单元主进程"的后代，否则每个 forking 单元都像在制造垃圾
+- `WatchdogSec=` 与 `Accept=yes`：前者照常（daemon 继承启动进程的 `$NOTIFY_SOCKET`，`SO_PEERCRED` 比的是采纳后的 pid）；后者在加载期就是 ERROR——实例是连接本身，不是一个藏在后面的 daemon
+- 没有 `PIDFile=` 的 `Type=forking` 是加载期 ERROR，相对路径也是；`PIDFile=` 配别的类型只给 WARN（键认得、但没人读它）
+
+**不做的**：不做 systemd 的 `GuessMainPID=`（猜出来的 pid 正是这一节要拒绝的东西）；不检测"是不是真的 daemonize 了"（`setsid`、双 fork 都无所谓，pid 文件说谁就是谁）；不因为采纳失败就去杀进程树里"看起来像"的那个——`KillMode=` 只管已采纳的那一代。
+
+`tests/integration/forking.sh` 二十格，每格一个"谁是单元"的回答：正常交接与停止、启动进程非零退出、pid 文件从不出现、pid 已是尸体、pid 比启动更早（**并且断言那个进程没被信号打到**）、启动进程还活着时被 stop、daemon 自己退出且不被记成收养、空文件等出 pid、启动进程死于信号、等待中被 stop、内容不是 pid、外层父进程还活着因而无法收养的 daemon（stop 时才发现它没了）、隔两代的 daemon、路径是目录、路径是 `/dev/zero`、第二代重启后仍能停、采纳后 `ExecStartPost=` 失败要把 daemon 一起结束、超时后才出现的 pid（**断言状态仍是 failed 且 stop 不碰它**）、pid 文件里写的是管理器自己（**断言管理器活下来了**）、上一个 generation 的身份不带到下一个（**第二代启动进程还活着时被 stop 必须真的被结束**）。
+
+`tests/unit/test-forking.c` 管纸面那一半：缺 `PIDFile=`、相对路径、`Accept=yes`、错配的 WARN，pid 文件的十种形状（无换行、CRLF、前导零、`pid_max` 两端、粘了字母、两个数字、超长、目录、`/dev/zero`），以及 starttime 比对的四个边界（相等、差一个 tick、未记录、已被 reap）。
+
+`tools/mutate-forking.py` 是这一套的照妖镜：十一条语义变异，先由单测判、单测没抓住才去起一个真的管理器跑集成脚本，要求十一条全部被抓。两个判官的分工写在脚本头上：纸面的错在纸面上抓，活得错才值得一次进程启动。
+
 ### 10.1 实现要点（M1 落地）
 
-- `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）
+- `Type=` 目前实现 `simple` / `exec` / `oneshot` / `internal` / `notify` / `forking`（`dbus` 预留，见 §9.2）
 - 就绪判定三种语义必须分清：管道关闭但无字节、管道有字节、环境变量持 fd 号——三条路径的失败处理各不相同
 - `SIGCHLD` 走 signalfd，**先派发信号再派发 fd 事件**；readiness EOF 分支在报失败前主动 `waitid(WNOHANG)` 收尸，否则事件里带不出退出状态
 - 重启限流是两个独立旋钮：重启间隔、以及"窗口内重启次数超限"

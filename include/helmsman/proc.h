@@ -35,6 +35,19 @@
 int hs_proc_become_subreaper(void);
 
 /*
+ * The kernel's own answer to "is this the same process": field 22 of
+ * /proc/<pid>/stat, the start time in clock ticks since boot. A pid is a name
+ * the kernel reuses; this number is not. It is how Type=forking decides that
+ * the pid in a pid file is the daemon this start produced rather than a
+ * stranger that inherited the number.
+ *
+ * Returns 0 and *ticks, -ESRCH when there is no such process (or it is a
+ * zombie: /proc/<pid>/stat still exists but the leader is gone from the
+ * system's point of view only after the reap), or -errno.
+ */
+int hs_proc_start_ticks(pid_t pid, unsigned long long *ticks);
+
+/*
  * Spawn the program described by cfg. On success *pid_out is the child and it
  * has exec'd (or is about to; the error pipe has already told us). On failure
  * returns a negative errno and reaps the child if one was created.

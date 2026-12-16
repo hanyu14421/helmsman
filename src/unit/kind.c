@@ -199,6 +199,37 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "[Socket] keys belong in a .socket unit, not a .service",
                     NULL);
     }
+    /* Type=forking names a process by a file the process writes, so the file
+     * is not optional and its path is not a guess: a relative pid path is
+     * resolved by whoever chdir()s, and the pid it holds is a claim about a
+     * process the manager must be able to check. Both refusals are errors
+     * rather than warnings: a forking unit without a pid file can never leave
+     * STARTING honestly, and a pid file without forking would be read by
+     * nobody. */
+    if (cfg->type == HS_SVC_TYPE_FORKING && cfg->kind == HS_UNIT_SERVICE) {
+        if (!cfg->pid_file || !cfg->pid_file[0])
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "Type=forking needs PIDFile=: the program's own exit "
+                        "says the fork happened, never which process lives on",
+                        "systemd's own default here is /run/<name>.pid, but a "
+                        "guessed path is a path nobody writes");
+        else if (cfg->pid_file[0] != '/')
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "PIDFile= must be an absolute path", NULL);
+        if (cfg->accept_connections)
+            hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                        "Type=forking cannot be used with Accept=yes: the "
+                        "instance is the connection, not a daemon behind it",
+                        NULL);
+    }
+    if (cfg->pid_file && cfg->pid_file[0] &&
+        cfg->type != HS_SVC_TYPE_FORKING)
+        hs_diag_add(diags, 0, HS_DIAG_WARN,
+                    "PIDFile= is read only for Type=forking; for every other "
+                    "type the process the manager spawned is the unit",
+                    "systemd honours it for other types too, by writing the "
+                    "manager's own child pid into the file");
+
     /* KillMode=none without a shutdown command means the only thing that will
      * ever end the service is the SIGKILL at the deadline: a stop that always
      * costs the full TimeoutStopSec=. */

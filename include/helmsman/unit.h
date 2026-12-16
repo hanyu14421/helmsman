@@ -88,6 +88,10 @@ enum hs_service_type {
     /* STARTING until the process says READY=1 on $NOTIFY_SOCKET: the only
      * type whose "up" is the program's opinion rather than the fork's return. */
     HS_SVC_TYPE_NOTIFY,
+    /* The program forks a daemon and the one it started exits: "up" is the
+     * daemon the unit names in PIDFile=, verified by identity, not the exit of
+     * the launcher. See docs/DESIGN.md 10.0.10. */
+    HS_SVC_TYPE_FORKING,
 };
 
 /* StandardInput= values. `tty`, `data` and `socket` are not here: the first
@@ -222,6 +226,10 @@ struct hs_service_config {
      * for"), so zero cannot double as "not named". */
     unsigned umask_mode;
     char *log_file;
+    /* PIDFile=: where a forking service's daemon writes its pid. Required by
+     * Type=forking and meaningless without it, because the launcher's exit
+     * says nothing about which process is now the unit. */
+    char *pid_file;
     /* StandardInput=: what the service reads on fd 0. Its own path, like
      * log_file, because `file:` names one file. */
     enum hs_stdin_target stdin_type;

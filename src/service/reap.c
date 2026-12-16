@@ -107,6 +107,11 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
             st.term_signal = WTERMSIG(status);
         else
             st.exit_code = -1;
+        /* Type=forking: the process that exited may be the launcher, not the
+         * unit. Its exit is answered there -- the pid file decides -- and the
+         * status sets below must not read it as the unit's own end. */
+        if (hs_forking_launcher_exit(svc, status))
+            continue;
         /* The two configured sets, read from the raw status before anything
          * is rewritten. RestartPreventExitStatus= names the end this
          * generation just had; SuccessExitStatus= may turn a nonzero exit

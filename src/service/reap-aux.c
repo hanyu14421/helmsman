@@ -47,6 +47,11 @@ static void on_stop_command_done(struct hs_service *svc, int status)
         hs_service_after_stop(svc);
         return;
     }
+    /* The command ran, and the daemon may have died while it did: a forking
+     * unit is signalled by a pid out of a file, so the number is checked
+     * again before it is used. */
+    if (hs_forking_stop_if_gone(svc))
+        return;
     {
         int rc = hs_service_send_stop_signal(svc, svc->cfg.kill_signal, false);
 

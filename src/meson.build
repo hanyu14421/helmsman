@@ -47,6 +47,7 @@ core_sources = files(
   'service/dirs.c',
   'service/spawn-main.c',
   'service/deadlines.c',
+  'service/forking.c',
   'service/exec-pre.c',
   'service/instance.c',
   'service/lookup.c',

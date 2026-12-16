@@ -53,6 +53,7 @@ test_sources = files(
   'integration/activation-deps.sh',
   'integration/aux-pids.sh',
   'integration/adopt.sh',
+  'integration/forking.sh',
   'integration/boot.sh',
   'integration/catlog.sh',
   'integration/check.sh',
@@ -113,6 +114,7 @@ test_sources = files(
   'unit/test-ids.c',
   'unit/test-install.c',
   'unit/test-kill-mode.c',
+  'unit/test-forking.c',
   'unit/test-leftover.c',
   'unit/test-limit.c',
   'unit/test-load-dirs.c',
@@ -218,6 +220,12 @@ test('aux-pids',
 
 test('adopt',
   find_program('integration/adopt.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('forking',
+  find_program('integration/forking.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
   suite: 'integration')

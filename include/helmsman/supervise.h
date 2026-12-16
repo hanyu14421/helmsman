@@ -151,6 +151,14 @@ struct hs_service {
     bool mount_stop_pending;
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
+    /* Type=forking: the wait for PIDFile= to appear, and the two readings that
+     * make the pid in it mean this start's daemon and not a stranger --
+     * `start_ticks` when this generation began, `main_start_ticks` what the
+     * adopted process said about itself. Zero means "not known", and an
+     * unknown never refuses anything. */
+    struct hs_loop_timer *pidfile_timer;
+    unsigned long long start_ticks;
+    unsigned long long main_start_ticks;
     struct hs_supervisor *sup;
     /* StandardOutput=pipe: the read end of the service's output pipe, and the
      * bytes kept from it (DESIGN 14.1, `catlog`). */

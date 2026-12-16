@@ -17,6 +17,7 @@ static const struct hs_field_choice service_types[] = {
     { "oneshot", HS_SVC_TYPE_ONESHOT },
     { "internal", HS_SVC_TYPE_INTERNAL },
     { "notify", HS_SVC_TYPE_NOTIFY },
+    { "forking", HS_SVC_TYPE_FORKING },
     { NULL, 0 },
 };
 
@@ -70,7 +71,9 @@ const struct hs_field hs_service_fields[] = {
       "simple: long-running process. exec: same as simple here -- the spawn "
       "already waits for execve(), so a missing program fails the start "
       "rather than a running unit. oneshot: runs to completion. internal: no "
-      "process, state only (our own type, a barrier node)."),
+      "process, state only (our own type, a barrier node). forking: the "
+      "program starts a daemon and exits; the start is over when the pid "
+      "named in PIDFile= answers, not when the launcher returns."),
     F("Service", "ExecStart", HS_FIELD_STRING, exec_start, NULL,
       "Absolute path to the program, followed by its arguments."),
     F("Service", "ExecStartPre", HS_FIELD_STRVEC, exec_start_pre, NULL,
@@ -262,6 +265,13 @@ const struct hs_field hs_service_fields[] = {
       "always gets its connection as fd 0, and a template that names a file "
       "is warned about at load; tty is RunAsConsole='s job; data and socket "
       "are channel handoffs this manager does not do."),
+    F("Service", "PIDFile", HS_FIELD_STRING, pid_file, NULL,
+      "Absolute path to a file holding the daemon's pid. Required by "
+      "Type=forking: the launcher's exit tells the manager that the fork "
+      "happened, never which process took over. The pid is checked by start "
+      "time, so a file left behind by a previous boot, or a pid the kernel has "
+      "since given to somebody else, fails the start instead of adopting a "
+      "stranger."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
       "Start this service when the manager starts, whether or not anything "
       "wants it. Default yes. Our own key: systemd's boot is driven by "

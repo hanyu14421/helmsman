@@ -25,6 +25,7 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->exec_user = NULL;
     cfg->exec_group = NULL;
     cfg->log_file = NULL;
+    cfg->pid_file = NULL;
     cfg->type = HS_SVC_TYPE_SIMPLE;
     cfg->kind = HS_UNIT_SERVICE;
     cfg->restart = HS_RESTART_NO;
@@ -97,6 +98,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     free(cfg->exec_user);
     free(cfg->exec_group);
     free(cfg->log_file);
+    free(cfg->pid_file);
     free(cfg->stdin_file);
     free(cfg->unit);
     free(cfg->mount_what);
@@ -135,6 +137,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     cfg->exec_stop = NULL;
     cfg->working_directory = NULL;
     cfg->log_file = NULL;
+    cfg->pid_file = NULL;
     cfg->unit = NULL;
     cfg->socket_user = NULL;
     cfg->socket_group = NULL;

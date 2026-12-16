@@ -461,6 +461,11 @@ static void begin_stop(struct hs_service *svc)
 {
     pid_t sp = -1;
 
+    /* Type=forking: the pid came out of a file, so it is checked before it is
+     * used. A stop must not signal a stranger, nor wait out its budget for a
+     * process that is already gone. */
+    if (hs_forking_stop_if_gone(svc))
+        return;
     if (svc->cfg.exec_stop &&
         hs_proc_spawn_stop(&svc->cfg, svc->name, &svc->sup->env, &sp) == 0) {
         svc->stop_pid = sp;
@@ -533,6 +538,10 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     if (svc->cfg.kind == HS_UNIT_MOUNT)
         return hs_service_mount_stop(svc);
 
+    /* A forking unit that is still waiting for its pid file has nothing the
+     * ordinary path below can see; the wait ends here, and a daemon that the
+     * file already names is adopted so the stop has something to end. */
+    hs_forking_stop_before_adopt(svc);
     if (svc->pid <= 0) {
         if (svc->pre_pid > 0) {
             /* The start never reached the main process: an ExecStartPre=

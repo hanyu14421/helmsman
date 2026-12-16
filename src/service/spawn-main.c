@@ -94,6 +94,13 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
         }
         svc->pid = pid;
         svc->started_ms = hs_clock_monotonic_msec();
+        /* Type=forking accepts a pid only if the process behind it began no
+         * earlier than this one: the launcher's own start time is the bound,
+         * read from the same field the check uses later, so the two numbers
+         * are the same clock and no tolerance is needed. Zero means "could
+         * not read it", and an unknown never refuses anything. */
+        svc->start_ticks = 0;
+        (void)hs_proc_start_ticks(pid, &svc->start_ticks);
         if (capture >= 0 && hs_capture_attach(svc, capture) != 0)
             hs_log(HS_LOG_WARN, "service %s: output is not captured", svc->name);
         if (svc->notify_fd >= 0 && hs_notify_watch(svc) != 0)
@@ -114,6 +121,9 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
         if (hs_start_post_begin(svc) < 0)
             hs_start_post_fail(svc, NULL);
     }
+    /* forking stays STARTING until the pid file names its daemon: the fork
+     * happened, the unit is not up. The launcher's exit is read in reap.c,
+     * which is the only place that sees it. */
     /* oneshot stays STARTING until it exits by itself -- and that is the only
      * state a start deadline can catch. */
     /* Already armed while ExecStartPre= ran: the budget covers the whole

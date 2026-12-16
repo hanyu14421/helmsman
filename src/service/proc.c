@@ -515,6 +515,60 @@ int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
                      cgroup);
 }
 
+int hs_proc_start_ticks(pid_t pid, unsigned long long *ticks)
+{
+    char path[64];
+    char buf[1024];
+    ssize_t n;
+    int fd;
+    char *p;
+
+    if (!ticks || pid <= 0)
+        return -EINVAL;
+    (void)snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+        return -EIO;
+    buf[n] = '\0';
+    /* The command name is in parentheses and may contain spaces and even
+     * parentheses of its own: the fields are counted from the LAST ')'. */
+    p = strrchr(buf, ')');
+    if (!p)
+        return -EINVAL;
+    p++;
+    /* After ')' comes field 3 (state); start time is field 22, so it is the
+     * twentieth token after the closing parenthesis. */
+    {
+        int field;
+
+        for (field = 3; field < 22; field++) {
+            while (*p == ' ')
+                p++;
+            if (!*p)
+                return -EINVAL;
+            while (*p && *p != ' ')
+                p++;
+        }
+    }
+    while (*p == ' ')
+        p++;
+    if (*p < '0' || *p > '9')
+        return -EINVAL;
+    {
+        char *end;
+
+        errno = 0;
+        *ticks = strtoull(p, &end, 10);
+        if (end == p || errno != 0)
+            return -EINVAL;
+    }
+    return 0;
+}
+
 int hs_proc_become_subreaper(void)
 {
     if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)

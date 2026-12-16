@@ -52,6 +52,11 @@ void hs_service_after_stop(struct hs_service *svc)
 
     /* Whatever ended it, the question "does it still answer" is over. */
     hs_service_watchdog_clear(svc);
+    /* Type=forking: this generation's process identity dies with it. A pid
+     * and a start time carried into the next start would describe a process
+     * that is not the one the next start produces -- and the stop of that
+     * generation would then refuse to signal its own daemon. */
+    hs_forking_forget(svc);
 
     /* And the unit's scope is settled here, before any decision to bring it
      * back: a restart gets a new directory, and the old one is where anything

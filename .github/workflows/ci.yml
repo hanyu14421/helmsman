@@ -250,9 +250,9 @@ jobs:
           exit "$status"
 
   mutation:
-    name: The suite must notice a wrong state machine
+    name: The suite must notice a wrong state machine or a wrong fork
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7
@@ -278,6 +278,15 @@ jobs:
         # has gone stale against the source. Both fail here, because a mutation
         # suite nobody runs decays into a comment.
         run: python3 tools/mutate-state.py
+
+      - name: Require every forking mutation to be caught
+        shell: bash
+        # Eleven mutations of Type=forking, spread over four files. This one has
+        # two judges: test-forking answers for the parsers and the identity
+        # comparison, and only a mutation it lets through costs a manager start
+        # of tests/integration/forking.sh. Same verdict: a survivor is a hole,
+        # a compile error is a stale list.
+        run: python3 tools/mutate-forking.py
 
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)

@@ -182,6 +182,35 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup,
                                struct hs_diag_list *diags, char *err,
                                size_t cap);
 
+/*
+ * Defined in forking.c: Type=forking. The launcher's exit is not the unit's,
+ * so it is read here before the ordinary reap logic rather than inside it.
+ * Returns true when the exit was the launcher's and has been answered.
+ */
+bool hs_forking_launcher_exit(struct hs_service *svc, int status);
+/* The pid in a rather small file, or why there is none yet: 0 and *out,
+ * -ENOENT / -EACCES / -EAGAIN for "not yet", -EINVAL for "not a pid". Exported
+ * for its own tests -- the parsing rules are the part that has to be right
+ * before any identity check can mean anything. */
+int hs_forking_read_pid(const char *path, pid_t *out);
+/* Which process holds the pid the unit claims: the same one this start
+ * produced, nobody, or a stranger that inherited the number. */
+enum hs_forking_pid {
+    HS_FORKING_PID_MAIN = 0,
+    HS_FORKING_PID_GONE,
+    HS_FORKING_PID_OTHER,
+};
+enum hs_forking_pid hs_forking_check_main(const struct hs_service *svc);
+/* A stop that arrives before a daemon was adopted: adopt the pid file's
+ * process if it verifies, so the stop has something to end. */
+void hs_forking_stop_before_adopt(struct hs_service *svc);
+/* The stop is about to signal the pid: true when it is already over because
+ * the number no longer names this generation's daemon. */
+bool hs_forking_stop_if_gone(struct hs_service *svc);
+/* A new generation starts here; the previous generation's identity is not
+ * the next one's. */
+void hs_forking_forget(struct hs_service *svc);
+
 /* Defined in after-stop.c: the exit path, after the child is reaped. */
 void hs_service_after_stop(struct hs_service *svc);
 
