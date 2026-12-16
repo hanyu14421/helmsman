@@ -52,10 +52,21 @@ static void on_act_timer(struct hs_loop *loop, void *user)
     arm_all(sock);
 }
 
+/* Two names for one fact: the exec never ran, or something before the exec
+ * refused. Whatever the word, no process was reached, so nothing drained the
+ * connection -- the listener is still readable and arming it now is the same
+ * fork loop. A unit naming a program that is not installed and a unit asking
+ * for a RuntimeDirectory= that cannot be made are the same bug seen twice. */
+static bool cannot_become_a_process(const struct hs_service *svc)
+{
+    return svc->rt.reason == HS_STOP_EXECFAILED ||
+           svc->rt.reason == HS_STOP_STARTFAILED;
+}
+
 void hs_socket_rearm(struct hs_service *svc)
 {
     struct hs_supervisor *sup = svc->sup;
-    bool failed = svc->rt.reason == HS_STOP_EXECFAILED;
+    bool failed = cannot_become_a_process(svc);
     size_t n;
 
     for (n = 0; n < sup->count; n++) {

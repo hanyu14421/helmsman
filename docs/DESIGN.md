@@ -379,9 +379,11 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 
 策略单独成模块 `src/service/socket-activate.c`：首次 `100ms`，每次翻倍，封顶 `5s`，第 `6` 次失败后放弃并在日志里留**一条** ERROR，之后这个监听不再自动拉起服务——连接留着，人可以 `helmsmanctl start` 手动再试。
 
-退避只在失败原因是 `EXECFAILED` 时生效：进程起来了、自己退出（`Restart=` 该管这件事），或者管理器这边根本没到 fork 就失败，都立刻清零重新武装。判据放在"停止原因"上而不是"放过几次"，因为这两类失败的恢复方式完全相反——一类是配置坏了，需要人；一类是运行时抖动，需要快。
+**判据是"有没有创建出一个进程"，不是某个词。** `EXECFAILED` 和 `STARTFAILED` 都走退避：前者是 `fork`/`exec` 失败，后者是 `RuntimeDirectory=` 建不出来、socket 的 `bind(2)` 被拒、`mount(2)` 拒绝挂载——两者都没有进程被创建，连接都没人拿走，fd 仍然可读，立刻重新武装就是同一个 fork 环。进程起来了、自己退出（`Restart=` 该管这件事）才立刻清零重新武装：那一类失败的恢复方式是快的，这一类需要人。
 
-`tests/integration/socket-exec-failure.sh` 盯三件事：1.2 秒内尝试次数落在 2–8（既退避了、也没退到像坏了），放弃只报一条，放弃后不再尝试，且管理器仍在应答。
+这个判据曾经写成 `svc->rt.reason == HS_STOP_EXECFAILED`，`start-failed` 落地后它没跟着改，于是 `.socket` 指向一个 `RuntimeDirectory=` 建不出来的服务时**每秒重新激活约 12.9 万次**——比 §8.1 开头那个 337 轮/50ms 还差两个数量级，而 CI 全绿，因为当时唯一的用例用的是"可执行文件不存在"，恰好还是 `EXECFAILED`。教训不是"漏了一个 `||`"，是**加一个 reason 等于给每个读它的判据加一条"要不要认"**：`-Werror=switch` 能逼所有 `switch` 认识新枚举，但 `if (reason == X)` 不在它的管辖范围内，而恰恰是这种判断决定了一次失败要不要进退避。往后加 reason 时，`grep -n "HS_STOP_" src/` 里每一处比较都要重新回答一次。
+
+`tests/integration/socket-exec-failure.sh` 盯三件事：1.2 秒内尝试次数落在 2–8（既退避了、也没退到像坏了），放弃只报一条，放弃后不再尝试，且管理器仍在应答。`tests/integration/socket-start-failure.sh` 是同一个判据的另一半：程序是好的（`/bin/true`），挡住它的是 `mkdir` 的 `EACCES`（`--runtime-dir=` 指向一个不可写的目录）。它**不数日志行**——没到进程的失败没有 `exec failed` 可数——它等"放弃"那一行：旧行为每轮把计数清零，那一行永远不出现，所以等待本身就是断言；另外还要求从连接到放弃至少过了 1 秒（不是一口气冲过去的），以及 `status` 说的是 `start-failed`。
 
 ---
 

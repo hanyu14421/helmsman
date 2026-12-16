@@ -70,6 +70,7 @@ test_sources = files(
   'integration/run-until-signal.sh',
   'integration/socket-activation.sh',
   'integration/socket-exec-failure.sh',
+  'integration/socket-start-failure.sh',
   'integration/start-post.sh',
   'integration/stop-post.sh',
   'integration/stop-restart.sh',
@@ -347,6 +348,11 @@ test('catlog',
 
 test('socket-exec-failure',
   find_program('integration/socket-exec-failure.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 90, suite: 'integration')
+
+test('socket-start-failure',
+  find_program('integration/socket-start-failure.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 90, suite: 'integration')
 
