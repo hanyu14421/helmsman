@@ -302,13 +302,13 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 
 **红不只长一个样子。** 结果词除了 `FAIL` 还有 `TIMEOUT`、`ERROR`、`INTERRUPT`，脚本一并抽出来。早先只认 `FAIL`，于是某格若死在超时上，旋钮拿到的是空名单、报"nothing to narrow"——读起来像"没什么可查"，其实是"什么都没查"。
 
-真正给 `test_write_short` 定案的是另一种证据：`3ce0cb5` 只动了那个夹具（`static char buf[256 * 1024]` 配 `sizeof(buf)`），红→绿之间没有第二个变量。改一处、只改一处、绿了——这比任何组合矩阵都硬。`-flto-partition=one` 一度是这件事的嫌疑犯（"同一 flag 在 glibc 全绿，在 musl 上把 `unit-file` 编成 `SIGILL`"），但这条嫌疑从头到尾没有一次测量支持过：说"关掉 LTO 也复现"的那个旋钮压根没跑起来，而夹具一改、flag 一个没动，格子就绿了。它今天不在 gcc 那一侧——那里写的是 `-flto=2`，理由是 jobserver 与那句警告，与误编译无关。
+真正给 `test_write_short` 定案的是另一种证据：`3ce0cb5` 只动了那个夹具（`static char buf[256 * 1024]` 配 `sizeof(buf)`），红→绿之间没有第二个变量。改一处、只改一处、绿了——这比任何组合矩阵都硬。`-flto-partition=one` 一度是这件事的嫌疑犯（"同一 flag 在 glibc 全绿，在 musl 上把 `unit-file` 编成 `SIGILL`"），但没有任何一次测量支持过它，倒有一次反对：`946ffa7` 把 gcc 侧换成 `-flto=2` 之后，同一格、同一用例照样 `killed by signal 4 SIGILL`。真正的变量是夹具——它一改，flag 一个没动，格子在 `3ce0cb5` 上绿。`-flto=2` 今天仍留在 gcc 那一侧，理由是 jobserver 与那句 `lto-wrapper` 警告，与误编译无关。
 
-两个"看着像 bug、其实不是"的形态，都已经在实现里处理过：
+三个"看着像 bug、其实不是"的形态，都已经在实现里处理过：
 
 - **`docker exec ... sh -euc '...'` 里的撇号**。注释里一个 `compiler's` 就把单引号字符串提前闭合了，后面的行全部跑在 runner 上，`meson setup` 明明已经成功，构建步骤却在 1 秒内死在 `EXPECTED_ARCH: unbound variable`。容器脚本因此放在 `tools/release-cell.sh`，传的是路径。
 - **`lto-wrapper: warning: using serial compilation of N LTRANS jobs`**。ninja 不提供 GNU make jobserver，gcc 想并行做 LTRANS 时只能串行并提示一句，命令行关不掉（`-flto=N` 仍要 jobserver，`-flto=jobserver` 要一个我们不存在的 Makefile）。门禁逐字让这一句，别的 `warning:` 照样红，且这句仍打印、仍进摘要。门禁是"零诊断"，不是"零字母 w"。
-- **日志里的测试名不是 `meson test` 的选择器**。显示名有两种拼法：meson 1.4 之后是 `unit - helmsman:file`（`<套件> - <项目>:<名字>`），再早是 `helmsman:integration / cgroup-scope`（`<项目>:<套件> / <名字>`）。两种都不能回喂给 `meson test`，它只收 `--suite <套件> <测试>`。这条不是程序的问题，但它让三个旋钮整整一个下午都在"跑 0 个测试然后报红"——所以现在的判据不看名字解析成不成功，只看这次运行有没有产出 `<n>/<m> <名字> <结论>` 那样的进度行：没有，就是没跑，不是红。
+- **日志里的测试名不是 `meson test` 的选择器**。显示名（`unit - helmsman:file`，或更早的 `helmsman:unit / file`）不能回喂给 `meson test`，它只收 `--suite <套件> <测试>`。派生这个名字的那段解析，现在由 `tests/tools/diagnose-names.sh` 在提交门上守着：它从 `release-cell.sh` 里抽出真函数、喂 meson 形状的假日志，并拒绝任何"还是显示名"的返回值。加这道门是因为同一处错误已经换两个方向各来过一次——先按空格拆参数，后把显示名当选择器——而两次都表现成一句读起来很像结论的沉默。
 
 ## 模糊测试
 
