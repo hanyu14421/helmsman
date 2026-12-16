@@ -258,8 +258,10 @@ const struct hs_field hs_service_fields[] = {
     F("Service", "StandardInput", HS_FIELD_STDIN, stdin_type, NULL,
       "null (default), inherit, or file:PATH. `inherit` reads the manager's "
       "own descriptor and is ours, not systemd's: nothing should need it, and "
-      "a unit that has it is the only one that can. tty is RunAsConsole='s "
-      "job; data and socket are channel handoffs this manager does not do."),
+      "a unit that has it is the only one that can. An Accept=yes instance "
+      "always gets its connection as fd 0, and a template that names a file "
+      "is warned about at load; tty is RunAsConsole='s job; data and socket "
+      "are channel handoffs this manager does not do."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
       "Start this service when the manager starts, whether or not anything "
       "wants it. Default yes. Our own key: systemd's boot is driven by "

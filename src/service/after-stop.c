@@ -32,8 +32,13 @@ static void on_restart_timer(struct hs_loop *loop, void *user)
         hs_supervisor_maybe_quit(svc->sup);
         return;
     }
-    hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)", svc->name,
-           svc->rt.restarts);
+    /* A forced restart follows a log line that reads "stopped (normal), exit
+     * 0" -- true, and yet a reader would take the restart for a mistake. The
+     * reason the policy overrode a clean end belongs on this line, the one
+     * that would otherwise contradict it. */
+    hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)%s", svc->name,
+           svc->rt.restarts,
+           svc->rt.restart_forced ? ", forced by RestartForceExitStatus=" : "");
     (void)hs_supervisor_start_with_deps(svc->sup, svc);
 }
 

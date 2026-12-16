@@ -165,8 +165,12 @@ grep -q "plain.service: restarting" "$wrk/mgr.log" ||
     fail "the control never restarted, so the test proves nothing"
 
 # RestartForceExitStatus=0: the clean end came back, and its control did not.
-grep -q "force0.service: restarting (attempt 1)" "$wrk/mgr.log" ||
+grep -q "force0.service: restarting (attempt 1), forced" "$wrk/mgr.log" ||
     fail "RestartForceExitStatus=0 was ignored"
+# The restart line says why it contradicts the one above it: a reader who sees
+# "stopped (normal), exit 0" followed by a restart should not have to guess.
+grep -q "quiet0.service: restarting (attempt 1), forced" "$wrk/mgr.log" &&
+    fail "a plain restart was labelled as forced"
 # It came back once and then gave up: the limit is not overruled by the key,
 # and the end state is the clean one the unit actually had.
 grep -q "force0.service: giving up after 1 restart" "$wrk/mgr.log" ||

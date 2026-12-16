@@ -214,6 +214,38 @@ static void test_quiescent_counts_aux_children(void)
     fixture_close(&f);
 }
 
+/* A template that names a file for its input is warned about at load: an
+ * Accept=yes instance is handed the connection as fd 0, so the file is never
+ * opened there. Not an error, because a manually started instance does read
+ * it -- and a warning is the only severity that can say both. */
+static void test_template_stdin_warning(void)
+{
+    struct fixture f;
+    struct hs_diag_list diags;
+    const char *tmpl = "[Service]\nType=simple\n"
+                       "StandardInput=file:/etc/answers\n"
+                       "ExecStart=/bin/true\n";
+    const char *plain = "[Service]\nType=internal\n"
+                        "StandardInput=file:/etc/answers\n";
+
+    if (!fixture_open(&f))
+        return;
+    hs_diag_init(&diags);
+    HS_EQ_I64(hs_supervisor_load_text(f.sup, "foo@.service", tmpl,
+                                      strlen(tmpl), &diags, NULL, 0),
+              0);
+    HS_CHECK(diags.warnings >= 1);
+
+    /* An ordinary service reads that file, and saying anything about it would
+     * be noise in every unit that uses the key for its real purpose. */
+    hs_diag_init(&diags);
+    HS_EQ_I64(hs_supervisor_load_text(f.sup, "bar.service", plain,
+                                      strlen(plain), &diags, NULL, 0),
+              0);
+    HS_EQ_U64(diags.warnings, 0);
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -223,6 +255,7 @@ int main(int argc, char **argv)
         { "missing-requirement-revives", test_missing_requirement_revives },
         { "quiescent-counts-aux-children",
           test_quiescent_counts_aux_children },
+        { "template-stdin-warning", test_template_stdin_warning },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

@@ -1415,7 +1415,7 @@ systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a cont
 - 状态行不带 `helmsman: ` 前缀（该前缀只用于主日志）
 - 日志输出格式**是对外接口**：一旦有人 grep 它，就冻结了。格式版本写进控制协议，新增字段只能追加
 - 默认不捕获服务输出（`StandardOutput=none`）；写了 `StandardOutput=file:` / `append:` 才落文件，默认权限 0600
-- 服务的**输入**默认接 `/dev/null`（`StandardInput=null`，与 systemd 同）。这是有意的默认值，不是缺席：继承管理器的 fd 0 意味着服务会读走串口控制台的下一行命令行，或控制客户端的管道。单位里要读某个文件就写 `StandardInput=file:/path`，要旧行为写 `inherit`（自有值，systemd 无此拼法——没有单元应该需要它）。`file:` 打不开**让启动失败**，与 `StandardOutput=` 的"打不开就继续用继承的 fd"相反：输出还有地方可去，输入退回去读的就是管理器自己的描述符。`tty` 归 `RunAsConsole=`，`data` / `socket` 是管理器不做的通道交接，都不在解析器里
+- 服务的**输入**默认接 `/dev/null`（`StandardInput=null`，与 systemd 同）。这是有意的默认值，不是缺席：继承管理器的 fd 0 意味着服务会读走串口控制台的下一行命令行，或控制客户端的管道。单位里要读某个文件就写 `StandardInput=file:/path`，要旧行为写 `inherit`（自有值，systemd 无此拼法——没有单元应该需要它）。`file:` 打不开**让启动失败**，与 `StandardOutput=` 的"打不开就继续用继承的 fd"相反：输出还有地方可去，输入退回去读的就是管理器自己的描述符。`tty` 归 `RunAsConsole=`，`data` / `socket` 是管理器不做的通道交接，都不在解析器里。`Accept=yes` 的实例永远拿到连接当 fd 0，所以模板里的 `StandardInput=file:` 在加载期给一条 WARN 而不是 ERROR：手动起的实例仍然读那个文件，用一条 ERROR 把「一半情况下正确」的单元整份拒掉不是诚实的报错
 - 捕获缓冲区是**有界且允许丢**的：每个服务 32 KiB 环形缓冲，写超了的旧字节被丢弃并计数，`catlog` 的收尾摘要里报 `<N> dropped`。一个刷屏的服务最多浪费 32 KiB 内存，不会拖垮 PID 1；丢弃数是次数统计，不是"日志被静默吞了"
 - 服务退出时先读完管道再关闭，`catlog` 因此能读到"最后的话"——崩溃现场正是最需要它的时刻
 - 轮转：按大小上限 + 保留份数，自己实现，不依赖外部 `logrotate`（早期启动阶段它还不存在）

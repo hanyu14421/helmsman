@@ -59,6 +59,24 @@ static void first_error(const struct hs_diag_list *diags, char *err, size_t cap)
     (void)snprintf(err, cap, "rejected");
 }
 
+/* Accept=yes hands each connection over as fd 0, so an instance never opens
+ * the file its StandardInput= names. Only a template can be started that way
+ * (the socket loader insists Service= be one), which is why the warning sits
+ * on the template at load time: the file is not wrong for a manually started
+ * instance, so an error would refuse a unit that is right half the time. */
+static void note_template_stdin(const char *name,
+                                const struct hs_service_config *cfg,
+                                struct hs_diag_list *diags)
+{
+    if (!hs_unit_name_is_template(name) ||
+        cfg->stdin_type != HS_STDIN_FILE)
+        return;
+    hs_diag_add(diags, 0, HS_DIAG_WARN,
+                "StandardInput=file: is ignored by Accept=yes instances: the "
+                "connection is their stdin",
+                "a manually started instance still reads the file");
+}
+
 /*
  * "foo@.service" is not a unit: it is the shape every `foo@<id>.service` is
  * made from. Loading it into the service table would create something that can
@@ -80,7 +98,8 @@ static int add_template(struct hs_supervisor *sup, const char *name,
     }
     for (i = 0; i < sup->ntemplates; i++) {
         if (strcmp(sup->templates[i].name, name) == 0) {
-            /* A reload of the same file replaces the stamp; instances already
+
+/* A reload of the same file replaces the stamp; instances already
              * running keep the config they were cloned from. */
             hs_service_config_free(&sup->templates[i].cfg);
             sup->templates[i].cfg = *cfg;
@@ -133,6 +152,8 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
     rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(name), diags);
     if (rc == 0)
         hs_unit_check_mount_name(&cfg, name, diags);
+    if (rc == 0)
+        note_template_stdin(name, &cfg, diags);
     if (rc == 0 && has_error(diags))
         rc = -EINVAL;
     if (rc != 0) {
@@ -211,6 +232,8 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup, struct hs_service *svc
     rc = hs_unit_load_kind(text, len, &cfg, hs_unit_kind_of_name(svc->name),
                            diags);
     free(text);
+    if (rc == 0)
+        note_template_stdin(svc->name, &cfg, diags);
     if (rc == 0 && has_error(diags))
         rc = -EINVAL;
     if (rc != 0) {

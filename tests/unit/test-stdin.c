@@ -26,6 +26,37 @@
 /* `read line` exits 1 at EOF and 0 when it got a line. */
 #define READS_ONE_LINE "/bin/sh -c 'read line'"
 
+/* The manager's own fd 0, holding one readable line.
+ *
+ * Without this, `null` and `inherit` cannot be told apart: the runner already
+ * gives the test process /dev/null as stdin (meson test and CI both do), so a
+ * child that inherited it sees EOF exactly like a child given /dev/null. A
+ * mutation that turned the default into inheritance survived the first
+ * version of this file for that reason. */
+static int probe_saved = -1;
+
+static void probe_install(void)
+{
+    int p[2];
+
+    HS_REQUIRE(probe_saved < 0);
+    probe_saved = dup(STDIN_FILENO);
+    HS_REQUIRE(probe_saved >= 0);
+    HS_REQUIRE(pipe(p) == 0);
+    HS_REQUIRE(write(p[1], "manager's line\n", 15) == 15);
+    (void)close(p[1]);
+    HS_REQUIRE(dup2(p[0], STDIN_FILENO) == STDIN_FILENO);
+    (void)close(p[0]);
+}
+
+static void probe_drop(void)
+{
+    HS_REQUIRE(probe_saved >= 0);
+    HS_REQUIRE(dup2(probe_saved, STDIN_FILENO) == STDIN_FILENO);
+    (void)close(probe_saved);
+    probe_saved = -1;
+}
+
 static void parse_values(void)
 {
     struct hs_service_config cfg;
@@ -120,18 +151,23 @@ static long run(const struct hs_service_config *cfg)
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-/* A service with no StandardInput= reads EOF: read() fails, so `read` exits
- * 1. If the descriptor were the manager's, this would block and the test
- * would time out -- which is the failure mode, and a loud one. */
+/* A service with no StandardInput= reads EOF even when the manager's own
+ * descriptor has a line waiting: read() fails, so `read` exits 1 while the
+ * same script under `inherit` exits 0. That contrast is the whole point of
+ * the key -- the service does not read what the manager was reading. */
 static void default_is_null(void)
 {
     struct hs_service_config cfg;
 
+    probe_install();
     hs_service_config_init(&cfg);
     cfg.exec_start = hs_strdup(READS_ONE_LINE);
     HS_REQUIRE(cfg.exec_start != NULL);
     HS_EQ_I64(run(&cfg), 1);
+    cfg.stdin_type = HS_STDIN_INHERIT;
+    HS_EQ_I64(run(&cfg), 0);
     hs_service_config_free(&cfg);
+    probe_drop();
 }
 
 /* file: hands over a line, and read succeeds. */
@@ -179,37 +215,23 @@ static void missing_file_fails_the_start(void)
     hs_service_config_free(&cfg);
 }
 
-/* inherit: the descriptor the manager had. Proven by putting a pipe with one
- * line on fd 0 for the duration of the spawn, and putting the manager's own
- * descriptor back afterwards whatever happened. */
+/* inherit: the descriptor the manager had, line and all. The mirror image of
+ * default_is_null(), and the reason neither case can pass without the key
+ * being read: the script and the line are the same, only the key differs. */
 static void inherit_passes_the_descriptor(void)
 {
     struct hs_service_config cfg;
-    int saved = dup(STDIN_FILENO);
-    int pipefd[2];
-    ssize_t n;
 
-    HS_REQUIRE(saved >= 0);
-    HS_REQUIRE(pipe(pipefd) == 0);
-    n = write(pipefd[1], "line\n", 5);
-    HS_CHECK(n == 5);
-    (void)close(pipefd[1]);
-    HS_REQUIRE(dup2(pipefd[0], STDIN_FILENO) == STDIN_FILENO);
-    (void)close(pipefd[0]);
-
+    probe_install();
     hs_service_config_init(&cfg);
     cfg.exec_start = hs_strdup(READS_ONE_LINE);
     cfg.stdin_type = HS_STDIN_INHERIT;
     HS_REQUIRE(cfg.exec_start != NULL);
     HS_EQ_I64(run(&cfg), 0);
-    /* null would have seen EOF here: the same script, the same line, only
-     * the key different. */
     cfg.stdin_type = HS_STDIN_NULL;
     HS_EQ_I64(run(&cfg), 1);
     hs_service_config_free(&cfg);
-
-    HS_REQUIRE(dup2(saved, STDIN_FILENO) == STDIN_FILENO);
-    (void)close(saved);
+    probe_drop();
 }
 
 int main(int argc, char **argv)
