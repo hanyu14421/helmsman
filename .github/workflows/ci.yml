@@ -190,6 +190,15 @@ jobs:
           done < <(find src tools include tests -type f \( -name '*.c' -o -name '*.h' \) -print0)
           exit $fail
 
+      - name: Every file a meson.build names is in the tree
+        shell: bash
+        # A working copy can hold files that were never committed. Meson then
+        # agrees the file list is fine and every job here dies in setup with
+        # "File ... does not exist" -- which reads like a broken checkout. This
+        # ran green on the commit that added such a line; it exists for the next
+        # one. See tools/check-sources-listed.py.
+        run: python3 tools/check-sources-listed.py
+
       - name: Forbid glibc-only and GNU-extension constructs
         shell: bash
         run: |
