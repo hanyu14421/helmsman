@@ -505,6 +505,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     hs_supervisor_stop_dependents(sup, svc);
     svc->start_pending = false;
     svc->waiting_deps = false;
+    svc->waiting_conflicts = false;
     hs_supervisor_disarm_restart(svc);
     svc->stop_requested = true;
     if (svc->start_post_pid > 0) {

@@ -200,7 +200,12 @@ bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
                      size_t whycap)
 {
     if (rc == -EAGAIN) {
-        (void)snprintf(why, whycap, "waiting for dependencies");
+        /* The two waits have different fixes: a dependency is a unit that has
+         * to come up, a conflict is a unit that has to go down. Saying the
+         * first for the second sends the reader to the wrong file. */
+        (void)snprintf(why, whycap, svc->waiting_conflicts
+                           ? "waiting for conflicts"
+                           : "waiting for dependencies");
         return false;
     }
     /* "A requirement did not come up" and "this unit did not come up" are

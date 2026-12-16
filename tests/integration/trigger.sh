@@ -228,13 +228,22 @@ grep -q "service keep.service: OnFailure=" "$log" &&
 # 5. Conflicting units. y starts first and stays; x starts second and stops it.
 start y.service
 wait_state "y.service=started"
-start x.service
+# x is the unit asked for and y is the one that has to go; x is held until y is
+# gone, so the answer is "waiting" and the state arrives a moment later. The
+# second half below reads that answer.
+"$ctl" --socket="$sock" start x.service >/dev/null 2>&1 || true
 wait_state "x.service=started"
 wait_state "y.service=stopped"
 grep -q "service x.service: conflicts with y.service, stopping it" "$log" ||
     fail "the conflict was not reported from the side that started"
 # And the other way round: y is declared nowhere, the edge is the same fact.
-start y.service
+# Starting y is what ends x, and the start is held until x is gone -- so the
+# answer is "waiting", not "done". A start that returned here would have run
+# next to x, which is the one thing the key promises never happens.
+"$ctl" --socket="$sock" start y.service >"$wrk/out" 2>&1 &&
+    fail "a start that has to stop its conflict answered as if it were up"
+grep -q "waiting for conflicts" "$wrk/out" ||
+    fail "the start did not say what it was waiting for: $(cat "$wrk/out")"
 wait_state "y.service=started"
 wait_state "x.service=stopped"
 

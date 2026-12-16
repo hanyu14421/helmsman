@@ -57,13 +57,16 @@ MUTATIONS = [
         "            (void)other;",
     ),
     (
-        "conflicts-not-stopped",
+        # The wait is the key, not the stop: sending SIGTERM and proceeding is
+        # exactly the window tests/integration/conflict.sh exists to catch, and
+        # this suite's own cell 5 reads the answer the second starter gets.
+        "conflicts-not-waited-for",
         "src/service/deps.c",
-        "    stop_conflicts(sup, svc);\n"
-        "    rc = hs_deps_gate(sup, svc);",
-        "    if (svc->ncon == 0)\n"
-        "        stop_conflicts(sup, svc);\n"
-        "    rc = hs_deps_gate(sup, svc);",
+        "    if (hs_conflicts_hold(sup, svc)) {\n"
+        "        svc->waiting_conflicts = true;\n"
+        "        return -EAGAIN;\n"
+        "    }\n",
+        "    (void)hs_conflicts_hold(sup, svc);\n",
     ),
 ]
 

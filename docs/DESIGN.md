@@ -354,13 +354,21 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 
 | 键 | 语义 | 生效时机 |
 |---|---|---|
-| `Conflicts=` | 两个单元不许同时在线，**双向**：谁后起来谁把对方按下去 | 启动前，闸门之前 |
+| `Conflicts=` | 两个单元不许同时在线，**双向**：谁后起来谁把对方按下去，并等到对方真的下去 | 启动前，闸门之前；启动等对方停完 |
 | `OnFailure=` | 这一代以失败结束时，拉起点名者 | 重启策略判定"不再回来"之后 |
 | `OnSuccess=` | 这一代以非失败结束时，拉起点名者 | 同上 |
 
 **`Conflicts=` 在闸门之前读。** "这两样不能同时在机器上"是关于机器的事实，不是本单元要满足的某个条件：如果冲突方还开着，无论闸门的结论是什么、要等多久，它都得先下去。放在闸门之后就等于"依赖满足得慢的时候两个冲突单元可以共存一会儿"，而那一会儿正好是有人在用它们的文件系统的时候。被按下去的对方走普通停止，所以它自己的停止边照常传播——和一次请求产生的级联是同一条路。
 
 **两个方向都要登记。** `link_conflicts()` 写两份：`x` 声明 `Conflicts=y`，`y` 的 `con` 数组里也出现 `x`，因为"不许共存"这句话从哪边读都一样。少写一份的后果是单向的：先起 `y` 再起 `x` 会按下去，反过来不会，而写配置文件的人以为自己写的是对称的。两个单元都没声明时没有边——不做一个全局"两两比较"的O(n²)扫描。
+
+**"不许共存"承诺的是窗口，不是状态。** `stopping` 也是一个进程还活着的状态：发出 SIGTERM 就返回，两个单元会一起活到对方真的停完——`TimeoutStopSec=` 默认 10 秒，`ExecStop=` 再长一点，这个窗口可以以分钟计，而它正好是有人在用同一份文件的时候。所以冲突方还开着时，`start` 不只按下去，还**等**：置 `waiting_conflicts`、返回 `-EAGAIN`（调用方看到 `waiting for conflicts`，和依赖等待是同一类"请求记住了"），对方停完的那一刻由 `hs_conflicts_wake()` 经 `hs_supervisor_start_with_deps()` 把全部闸门重新过一遍——第二个冲突、还没起来的依赖，都在这条路上重新回答，而不是在唤醒处再写一份规则。停机中的冲突方不去再发一次 stop：会重置它的停止预算，而它已经在路上。
+
+**等待可以被取消。** 排在队里的启动在 `stop` 到达时清掉 `waiting_conflicts`（`hs_supervisor_stop()` 里与 `start_pending` 同行），否则"对方停完就拉起"会把一个刚被叫停的单元拉起来。关机同样清掉：关机结束等待，不等待冲突。
+
+**代价：`start` 不再同步回答"起来了"。** 与"停止中 `start` 返回 `-EBUSY`"同一条约定——请求被记住，不是被拒绝；socket 激活与触发器走同一个 `hs_supervisor_start_with_deps()`，因此自动获得这条规则。
+
+**这一格是真抓到 bug 的。** `e3d97da` 的实现只停不等：`b` 停在 `stopping`（`trap "" TERM`，`TimeoutStopSec=3`）时起 `a`，`a.started` 与 `b` 的 pid 同时活着，窗口长到超时用完为止，日志里也没有"conflicts ... stopping it"——`stop_conflicts()` 对 `STOPPING` 直接 `continue`。`tests/integration/conflict.sh` 的第一格就是这么红的；修法是把"按下去"与"等"合成一件事。
 
 **自我引用与尚未加载的名字只记 DEBUG 级。** 依赖链接在**每次 load 之后**重建（新载入的单元可能正是别处点名的那个），所以"此刻找不到"通常是"还没轮到它"，写 WARN 会让每次启动刷一片假警。真正需要说的是运行时的那一句，而它说的是结果：一个点名了 `OnFailure=` 却一份都解析不出来的单元，在它自己失败时**照常失败**，没有第二句话可补——那种情况仍然是 `status` 能看见的事实（列表为空），不是一条被吞掉的日志。
 
@@ -374,7 +382,7 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 
 **`OnFailure=` 不改变本单元的结论。** 它不参与 `hs_state_apply()`，失败后的记录、退出原因、`status` 的输出都不变；被拉起的单元自己起不来也只是它自己的一条 `start-failed`。触发器是通知，不是第二个依赖系统。
 
-`tests/integration/trigger.sh` 五格：失败扇出、干净退出扇出、请求的停止不扇出、触发器启动的不再扇出、冲突双向且不共存。第三格与第四格各踩过一个坑，两个都不在代码里：**停一个从未启动过的单元是空操作**，那一格原本"什么都没触发"，所以对任何一个实现都是绿的；**点名一个已经在跑的单元会掩盖触发**，因为下游会跳过"启动一个已启动的单元"，所以那一格换成了一个没被别处点名的目标，两个列表都点名（被杀死的请求性停止在记录里是 `failed`，只写 `OnSuccess=` 是在问错的列表）。`tools/mutate-trigger.py` 五条变异全部被抓：`onfailure-ignored`、`onfailure-fires-on-requested-stop`、`triggered-fires-its-own`、`conflicts-one-way`、`conflicts-not-stopped`——第一条变异的活口正是第三格那个空操作，改完才堵上。
+`tests/integration/trigger.sh` 五格：失败扇出、干净退出扇出、请求的停止不扇出、触发器启动的不再扇出、冲突双向且不共存。第三格与第四格各踩过一个坑，两个都不在代码里：**停一个从未启动过的单元是空操作**，那一格原本"什么都没触发"，所以对任何一个实现都是绿的；**点名一个已经在跑的单元会掩盖触发**，因为下游会跳过"启动一个已启动的单元"，所以那一格换成了一个没被别处点名的目标，两个列表都点名（被杀死的请求性停止在记录里是 `failed`，只写 `OnSuccess=` 是在问错的列表）。`tools/mutate-trigger.py` 五条变异全部被抓：`onfailure-ignored`、`onfailure-fires-on-requested-stop`、`triggered-fires-its-own`、`conflicts-one-way`、`conflicts-not-waited-for`——第一条变异的活口正是第三格那个空操作，改完才堵上。冲突的窗口另有一套：`tests/integration/conflict.sh` 八格（停止窗口、STARTED 也要等、排队不被丢弃、取消的排队不起、三冲突等最后一个、等待是按单元的、冲突在闸门之前但不替代闸门、关机结束等待），`tools/mutate-conflict.py` 四条（`stopping-is-not-a-window`、`wait-not-recorded`、`wake-skips-the-gate`、`wake-on-any-stop`）全部被抓。
 
 ---
 

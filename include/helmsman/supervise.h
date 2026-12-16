@@ -181,6 +181,12 @@ struct hs_service {
     struct hs_loop_timer *watchdog;
     uint64_t watchdog_last_ms;
     bool start_pending; /* start requested while stopping */
+    /* Held back because a unit this one conflicts with is still up, or still
+     * on its way down. Conflicts= promises the two are never both up, and a
+     * unit in `stopping` is still a process: this flag is what turns the
+     * promise from a state into a window. Cleared by the conflict's own stop,
+     * which retries the start through the same gate. */
+    bool waiting_conflicts;
     /* Someone asked for this stop -- the control plane, a dependent, or the
      * shutdown path. It survives until the next start, so the restart policy
      * can tell "it died" from "it was ended": a service that exits nonzero

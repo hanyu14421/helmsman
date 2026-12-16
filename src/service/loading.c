@@ -291,6 +291,7 @@ bool hs_service_is_quiescent(const struct hs_service *svc)
            svc->start_post_pid <= 0 && svc->stop_post_pid <= 0 &&
            svc->reload_pid <= 0 &&
            !svc->start_pending && !svc->waiting_deps &&
+           !svc->waiting_conflicts &&
            !svc->restart_timer && !svc->deadline;
 }
 
