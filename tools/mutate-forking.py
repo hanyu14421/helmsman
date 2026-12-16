@@ -132,10 +132,22 @@ MUTATIONS = [
     (
         "one-process-two-units",
         "src/service/forking.c",
-        "        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING)\n"
+        "        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING ||\n"
+        "            o->rt.state == HS_SVC_STOPPING)\n"
         "            return o;",
-        "        if (o->rt.state != HS_SVC_STARTED && o->rt.state != HS_SVC_STARTING)\n"
-        "            continue;",
+        "        if (0)\n"
+        "            return o;",
+    ),
+    # The other half of ownership: units whose main process the manager forked
+    # itself record no start time. Ask for one anyway and those units are
+    # invisible -- the file's pid falls through to the clock, which is on the
+    # wrong side of it here, and a forking unit adopts a simple unit's main
+    # process.
+    (
+        "owner-with-no-clock",
+        "src/service/forking.c",
+        "        if (o->main_start_ticks != 0 && o->main_start_ticks != ticks)",
+        "        if (o->main_start_ticks != ticks)",
     ),
     (
         "self-guard-dropped",

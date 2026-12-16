@@ -230,9 +230,22 @@ static const struct hs_service *adopted_elsewhere(const struct hs_service *svc,
 
         if (!o || o == svc)
             continue;
-        if (o->pid != pid || o->main_start_ticks != ticks)
+        if (o->pid != pid)
             continue;
-        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING)
+        /* A unit whose main process the manager forked itself -- simple,
+         * oneshot, notify -- never records a start time for it, because there
+         * is nothing to record. Its number is therefore the whole identity,
+         * and asking for a second number would make exactly those units
+         * invisible to this question: the file's pid would fall through to the
+         * clock, and a forking unit would adopt a simple unit's main process.
+         * Where a number exists, both must match. */
+        if (o->main_start_ticks != 0 && o->main_start_ticks != ticks)
+            continue;
+        /* Stopping counts: the signal has been sent and the process may still
+         * be there, so a start that adopts it has adopted a process on its way
+         * out -- and the stop that ends that unit would signal it too. */
+        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING ||
+            o->rt.state == HS_SVC_STOPPING)
             return o;
     }
     return NULL;
@@ -242,10 +255,11 @@ static const struct hs_service *adopted_elsewhere(const struct hs_service *svc,
  * What the file's pid turns out to be: every question about it, asked in one
  * place and in one order, so that a given mistake always gets one answer.
  *
- * The order is what makes the answer deterministic. "Not running" comes first
- * because a number without a process is not evidence of anything. "This
- * manager" comes next because it is the one answer whose price is a stop that
- * signals the supervisor. "Another unit's daemon" comes before the start-time
+ * The order is what makes the answer deterministic. "This manager" comes first
+ * because it is a fact about the number alone, and because it is the one answer
+ * whose price is a stop that signals the supervisor. "Not running" comes next:
+ * a number without a process is not evidence of anything. "Another unit's
+ * daemon" comes before the start-time
  * bound because it is the more specific fact and the one a shared PIDFile=
  * produces: on a fast machine two launchers share a tick, so the bound would
  * let the file through, and only ownership refuses it -- while on a slow
@@ -268,12 +282,15 @@ static enum hsf_discovery discover(const struct hs_service *svc, pid_t pid,
     unsigned long long ticks = 0;
     const struct hs_service *owner;
 
+    /* Asked before anything is read: "this is the manager" is a fact about a
+     * number, not about a clock, and /proc being unreadable must not turn it
+     * into "nothing is running". */
+    if (pid == getpid())
+        return HSF_SELF;
     if (hs_proc_start_ticks(pid, &ticks) != 0)
         return HSF_GONE;
     if (ticks_out)
         *ticks_out = ticks;
-    if (pid == getpid())
-        return HSF_SELF;
     owner = adopted_elsewhere(svc, pid, ticks);
     if (owner) {
         if (owner_out)

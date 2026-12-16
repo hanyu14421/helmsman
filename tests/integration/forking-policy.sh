@@ -124,6 +124,25 @@ AutoStart=false
 ExecStart=/bin/sh -c 'sleep 300 & echo \$! >$wrk/late.pid; exit 0'
 UNIT
 
+# 8. The other half of ownership: a unit whose main process the manager forked
+# itself. A simple unit never records a start time for it -- there is nothing to
+# compare -- so a rule that asks for both numbers can never see that unit as the
+# owner, and the file's pid falls through to the clock and is adopted.
+cat >"$units/plain.service" <<UNIT
+[Service]
+Type=simple
+AutoStart=false
+ExecStart=/bin/sh -c 'echo \$\$ >$wrk/plain.pid; exec sleep 300'
+UNIT
+cat >"$units/forker.service" <<UNIT
+[Service]
+Type=forking
+PIDFile=$wrk/plain.pid
+AutoStart=false
+TimeoutStartSec=30
+ExecStart=/bin/sh -c 'touch $wrk/f-late; while [ ! -f $wrk/go8 ]; do sleep 0.02; done; exit 0'
+UNIT
+
 # 6. A reload command that takes a moment, so the cell can look at the unit
 # while it runs.
 cat >"$units/reload.service" <<UNIT
@@ -350,6 +369,35 @@ kill -0 "$late2" 2>/dev/null || fail "late-c's daemon is not running"
     fail "stopping late-c.service failed"
 wait_gone "$late2"
 wait_state "late-c.service=stopped"
+
+# 8. A forking unit whose file names a simple unit's main process. The simple
+# unit recorded no start time, so "same pid and same ticks" cannot see it; the
+# pid is also younger than the forking unit's own launcher, so the clock says
+# "yours" too. Only a rule that compares numbers where there is a number and
+# names where there is not can refuse this -- and refusing it is the difference
+# between a failed start and a stop that ends another unit's service.
+"$ctl" --socket="$sock" start forker.service >/dev/null 2>&1 ||
+    fail "could not start forker.service"
+wait_path "$wrk/f-late"
+wait_state "forker.service=starting"
+"$ctl" --socket="$sock" start plain.service >/dev/null 2>&1 ||
+    fail "could not start plain.service"
+wait_state "plain.service=started"
+wait_file "$wrk/plain.pid"
+plain=$(cat "$wrk/plain.pid")
+kill -0 "$plain" 2>/dev/null || fail "plain.service has no process"
+: >"$wrk/go8"
+wait_state "forker.service=failed"
+grep -q "names pid $plain, which is already the main process of plain.service" "$log" ||
+    fail "a simple unit's main process was adopted as a forking unit's daemon: $(grep "names pid $plain" "$log" | tail -1)"
+state_of "plain.service=started" ||
+    fail "the refusal moved plain.service out of started: $(cat "$wrk/one")"
+kill -0 "$plain" 2>/dev/null ||
+    fail "the refusal ended the other unit's service"
+"$ctl" --socket="$sock" stop plain.service >/dev/null 2>&1 ||
+    fail "stopping plain.service failed"
+wait_gone "$plain"
+wait_state "plain.service=stopped"
 
 # 6. A reload in flight is not a new generation: the unit stays started while
 # the command runs, and the stop that follows still reaches the daemon the unit
