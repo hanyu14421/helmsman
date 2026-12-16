@@ -414,6 +414,7 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 - **信号只认表内的名字**：短名（`TERM`）、长名（`SIGTERM`）、小写与 1..64 的十进制都接受；`SEGV`/`BUS`/`FPE` 这类"事故型"信号不在表内，`0` 与 `64` 之外的值也不接受，所以打错一个字母得到的是拒绝，而不是把 0 号信号（存活探测）发给进程。
 - **对未运行的服务发信号回 `not running`**：pid 已回收后发信号等于赌 pid 没被重用，宁可不做。
 - **`setenv` 只影响之后启动的子进程**：管理器环境是最外层（DESIGN 9.4 的第一层），单元的 `Environment=` 在它之上，所以单元文件作者的决定不会被控制客户端覆盖。值可以含空格，空值是合法值；同名覆盖、表满（`HS_ENV_MAX`）报错、非法名（数字开头、含 `-`）报错。
+- **`start` 失败时回的是这个单元自己的词**：`FAILED <id> <reason>` 里，只有 `rt.reason` 真的是 `dep-failed` 才说 `dependency failed`；单元自己失败时给的是 `status` 会打印的同一个词——`.mount` 是 `mount(2)` 的 errno 名（`badopt`、`eperm`），进程类是停止原因（`exec-failed`）。两种失败指向两份不同的文件：拿依赖的词说一个被 `mount(2)` 拒掉的挂载，读者会去改一个原本没问题的依赖。
 - **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
 - **运行时加载与卸载（`load` / `unload`）**：`load` 只登记定义，绝不启动——启动是另一个动词，`load` + `start` 必须可以分别重试。`load` 走的是与启动期完全相同的 `hs_unit_load()`，所以控制面不会接受文件加载器拒绝的东西。每次加载/卸载后整张依赖图重算：迟到的单元可以补上别人缺的 `Requires=`。重算会把"由于依赖缺失判定的失败"复位——那是对图的一个结论，不是事实；文件补上之后依赖方必须能复活（`test-loading` 的 `missing-requirement-revives` 就是钉这个）。`unload` 只接受静止的服务（`stopped`、无 pid、无待重启/待启动/等待依赖/定时器），且没有任何别的单元还在 `Requires=`/`Depends-ms=`/`Wants=` 里命名它，否则回 `still active` / `still required by another unit`，不做"顺手停掉"的惊喜。
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
@@ -907,6 +908,8 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 **关机时不看 `LazyUnmount=`**：`hs_mount_unit_stop()` 的第二个参数是关机覆盖（`hs_service_mount_stop()` 在 `shutting_down` 时置真），`EBUSY` 上一律允许 `MNT_DETACH`。理由在 §11.4：写 `no` 的单元不能让整台机器卡在 EBUSY 上，而那时已经没人能改配置。走了懒路径的记为 `detached`，不是 `ok`——报告里"卸掉了"和"先脱开、引用消失后内核收尾"不是同一句话。
 
 **socket 和日志读的是挂载的词**：`hs_unit_state_name()` 把转移表的四个状态按 kind 读出来——`.mount`/`.swap` 是 `unmounted`/`mounting`/`mounted`/`unmounting`，其它 kind 仍旧是 `stopped`/`starting`/`started`/`stopping`。`status`、`list`、事件行和日志都走它，所以"日志说同一句话"这条还成立；转移表本身没动，这是读法，不是第二张表。`HS_MOUNT_OK` 的 reason 名是 `ok` 而不是 `mounted`：状态词已经说了 `mounted`，reason 再说一遍等于没说。`status <unit>` 这一行对 `.mount` 也就没有 `pid=`/`restarts=`：一个文件系统没有可 signal 的进程，也没有重启计数，把 `-1` 和 `0` 打出来是拿进程的词说"没在跑"，而它恰恰不是一个进程。行里留 `state`、`reason`、`install=` 三项，形状由 `hs_ctl_unit_line()` 一处决定（`test-control` 的 `unit-line` 两种形状并排钉住）。事件行同理：`EVENT srv-data.mount mounted reason=ok` 到 reason 就结束，没有 `exit=`/`signal=`——`struct hs_event` 的 `has_process` 是这件事唯一的来源（`hs_service_announce()` 按 kind 填，`hs_ctl_reply_event()` 按它选两种形状），所以"一个挂载报了个退出码"在线上是看不见的，而不是被读的人忽略。
+
+**`mounting` 和 `unmounting` 是状态词，不是事件**：状态机真的经过 `STARTING`/`STOPPING`——`hs_supervisor_start()` 第一步就是 `HS_EV_START`，所以这两个词不是空壳。但事件流只报落点（`started`/`stopped`/`failed`，与 service 同一条规矩），订阅者因此在线上看不到 `mounting`。这不是漏了一条事件：`mount(2)` 是同步调用、管理器单线程，那个窗口里没有任何客户端读得到状态；而进入 `STARTING` 的那一刻 `reason` 还是上一代的，把 `reason=eperm` 挂到"正在挂"上，等于教读者把一次成功的重试读成失败。`stopping`/`unmounting` 在强制关机路径上会出现：那一路先把每个单元写进 `STOPPING` 再发信号，那条事件说的是"它正在下去"，本身就是要说的话。
 
 busy 的 umount 是 `unmounted` 加 `reason=ebusy`，**不是第五个状态**——"它还在挂着"和"我们说它不挂着"的区别由 reason 承担，多一个状态只会让每个读状态的地方多一个分支。
 

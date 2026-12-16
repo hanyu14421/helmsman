@@ -208,8 +208,22 @@ static bool do_start(struct hs_control *ctl, const char *name, char *why,
         (void)snprintf(why, whycap, "waiting for dependencies");
         return false;
     }
-    if (hs_state_is_failed(&svc->rt)) {
+    /* "A requirement did not come up" and "this unit did not come up" are
+     * different facts, and only the first is the dependencies' fault. Saying
+     * the first in the second's words sends the reader to the wrong file: a
+     * mount that mount(2) refused came back as "dependency failed". */
+    if (svc->rt.reason == HS_STOP_DEPFAILED) {
         (void)snprintf(why, whycap, "dependency failed");
+        return false;
+    }
+    if (hs_state_is_failed(&svc->rt)) {
+        /* The unit's own word, the one `status` prints: mount(2)'s errno for a
+         * .mount, the stop reason for a process. One word for one fact. */
+        const char *word = svc->cfg.kind == HS_UNIT_MOUNT
+                               ? hs_mount_reason_name(svc->mount_reason)
+                               : hs_stop_reason_name(svc->rt.reason);
+
+        (void)snprintf(why, whycap, "%s", word);
         return false;
     }
     if (rc < 0 && rc != -EBUSY) {

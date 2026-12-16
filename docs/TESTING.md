@@ -200,15 +200,18 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 | `list` 里是 `<unit>=mounted` | 列表和状态行是两条路，都会各自读错 |
 | `stop` 后 `status` 是 `unmounted`，`where/probe` **消失** | 懒卸（`MNT_DETACH`）之后 mountinfo 也可能读不到，而文件内容消失才是"这层真的不在了" |
 | 再 `stop` 一次是 `unmounted ok`，挂载点目录还在 | 幂等，而且目录是单元的、不是挂载的：卸掉不该删它 |
+| 第二个单元写出 `Options=nosuchoption`：`start` 回 `badopt`，`status` 是 `failed badopt`，事件是 `EVENT ... failed reason=badopt`（无 `exit=`），`list` 是 `failed` | 四态的第四态第一次端到端；而 `start` 的 `FAILED` 回的是单元自己的词，不是 `dependency failed`——这里根本没有依赖 |
 
 开始前先 `stop` 一次：单元在 boot 阶段就已经挂上了，脚本要的不是"也许挂着"，而是一个
 已知的"没挂"起点。
 
-三个变异确认过它真能红：`hs_ctl_reply_event()` 忽略 `has_process`（恒打印 `exit=`）→
+四个变异确认过它真能红：`hs_ctl_reply_event()` 忽略 `has_process`（恒打印 `exit=`）→
 脚本的 `exit=` 断言红，`test-control` 的 `event-line` 也红；`announce()` 恒把
 `has_process` 置 true → `test-announce` 的 `mount-words` 红，脚本同样红；把
 `hs_service_mount_stop()` 里的 `hs_mount_unit_stop()` 删掉 → 脚本在 `stop` 之后的
-`status` 上红（顺带说明为什么下一个 start 报 `already`——它真的还挂着）。
+`status` 上红（顺带说明为什么下一个 start 报 `already`——它真的还挂着）；把
+`do_start()` 里 `reason == HS_STOP_DEPFAILED` 的判断换回 `hs_state_is_failed()` →
+脚本在 `start said 'helmsmanctl: dependency failed'` 上红。
 
 还有一条**故意没进自动化**：`Where=` 指向一个已存在的符号链接时拒载（`reason=symlink`）。
 它需要真的建一个链接，而 `test-mount-point` 的 `where-ok` 已经把

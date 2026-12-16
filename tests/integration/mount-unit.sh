@@ -57,13 +57,26 @@ fail() {
     exit 1
 }
 
-mkdir -p "$where" "$units"
+# A second unit, which the kernel will refuse: an option mount(2) does not
+# know, with SloppyOptions= left at its default "no". Written before the
+# manager starts, because the unit directory is read once.
+bad=$wrk/mnt2
+badname=$(printf '%s' "${bad#/}" | sed 's|/|-|g')
+
+mkdir -p "$where" "$bad" "$units"
 cat >"$units/$name.mount" <<UNIT
 [Mount]
 What = tmpfs
 Where = $where
 Type = tmpfs
 Options = size=1m
+UNIT
+cat >"$units/$badname.mount" <<UNIT
+[Mount]
+What = tmpfs
+Where = $bad
+Type = tmpfs
+Options = nosuchoption
 UNIT
 
 sock=$wrk/control
@@ -153,6 +166,34 @@ wait_for_line "$wrk/events" "EVENT $name.mount unmounted" \
 [ -f "$where/probe" ] && fail "the tmpfs is still mounted: $where/probe survived"
 # The directory is the unit's, not the mount's: umount does not remove it.
 [ -d "$where" ] || fail "stop removed the mount point itself"
+
+# --- the fourth state: a mount the kernel refuses ---------------------------
+# `start` must say what the unit said, not "dependency failed": nothing here
+# has a dependency, and the reader following that sentence edits the wrong file.
+out=$("$ctl" --socket="$sock" start "$badname.mount" 2>&1) &&
+    fail "a mount with an unknown option started"
+case $out in
+*"badopt"*) ;;
+*) fail "start said '$out', which is not the unit's own reason" ;;
+esac
+
+line=$("$ctl" --socket="$sock" status "$badname.mount" 2>&1) ||
+    fail "status of the failed unit failed: $line"
+case $line in
+"$badname.mount failed badopt "*) ;;
+*) fail "a refused mount was reported as '$line'" ;;
+esac
+
+wait_for_line "$wrk/events" "EVENT $badname.mount failed reason=badopt" \
+    "the refusal was not published"
+grep -F "EVENT $badname.mount failed" "$wrk/events" | grep -q "exit=" &&
+    fail "a mount's failure reported a process"
+
+out=$("$ctl" --socket="$sock" list 2>&1) || fail "list failed"
+case $out in
+*"$badname.mount=failed"*) ;;
+*) fail "list said '$out', not $badname.mount=failed" ;;
+esac
 
 # A second stop has nothing to do, which is `ok` rather than a complaint: the
 # unit is not mounted and the caller asked for it not to be.
