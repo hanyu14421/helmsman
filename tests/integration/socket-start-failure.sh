@@ -20,7 +20,6 @@ wrk=$(mktemp -d)
 mgr=""
 cleanup() {
     [ -n "$mgr" ] && kill "$mgr" 2>/dev/null || true
-    chmod 700 "$wrk/ro" 2>/dev/null || true
     rm -rf "$wrk"
 }
 trap cleanup EXIT
@@ -52,10 +51,11 @@ cat >"$units/bad.socket" <<UNIT
 ListenStream=$wrk/bad.sock
 UNIT
 
-# Readable and searchable, not writable: mkdir under it fails for anyone who
-# is not root, and the manager is not root in this test.
-mkdir -p "$wrk/ro"
-chmod 500 "$wrk/ro"
+# A plain file where the runtime root should be. Not a mode trick: the CI
+# containers run as root, and root ignores a 0500 directory -- mkdir(2) would
+# succeed and the service would start. A file is refused by the kernel for
+# everyone, root included, with ENOTDIR.
+: >"$wrk/ro"
 
 ctl_sock=$wrk/control
 "$bin" --allow-non-pid1 --unit-dir="$units" --runtime-dir="$wrk/ro" \
