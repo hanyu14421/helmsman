@@ -125,6 +125,24 @@ MUTATIONS = [
         "    if (svc->main_start_ticks == 0)\n        return HS_FORKING_PID_MAIN;",
         "    if (svc->main_start_ticks == 0)\n        return HS_FORKING_PID_UNBOUND;",
     ),
+    # Ownership is a question about the other units, not about time. Flip the
+    # state test so that no unit can ever answer it, and the file's pid is taken
+    # by whichever start happens to be running -- including one that is already
+    # another unit's main process.
+    (
+        "one-process-two-units",
+        "src/service/forking.c",
+        "        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING)\n"
+        "            return o;",
+        "        if (o->rt.state != HS_SVC_STARTED && o->rt.state != HS_SVC_STARTING)\n"
+        "            continue;",
+    ),
+    (
+        "self-guard-dropped",
+        "src/service/forking.c",
+        "    if (pid == getpid())\n        return HSF_SELF;",
+        "    if (0)\n        return HSF_SELF;",
+    ),
     # A request to stop is held final twice -- by the decision (a TERMREQUEST
     # reason is not a failure) and by the caller (a stop_requested flag) -- so
     # disabling one of them changes nothing any test can see. This mutation

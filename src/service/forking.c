@@ -202,20 +202,94 @@ enum hs_forking_pid hs_forking_bind(unsigned long long launcher_ticks,
                                       : HS_FORKING_PID_MAIN;
 }
 
-/* The file's pid, read as a process and then asked about: this is where the
- * two numbers finally meet. `ticks_out` is what the adoption records, so a
- * later stop can demand the very same process rather than an equally young
- * one. */
-static enum hs_forking_pid pid_verdict(const struct hs_service *svc, pid_t pid,
-                                       unsigned long long *ticks_out)
+/*
+ * Is this process already some other unit's daemon?
+ *
+ * "Which process is this unit" is only half of identity; the other half is that
+ * one process is one unit. Two units naming one pid file is a configuration
+ * that would otherwise be adopted twice -- and both units would then hold the
+ * same number, so either stop ends a process the other one believes is its
+ * own. The comparison is the pair (pid, start ticks), because that pair is what
+ * tells one process from another, and because the same number with a different
+ * start time is a different process that may legitimately belong to a unit.
+ *
+ * Time alone cannot see this one: two launchers started a few milliseconds
+ * apart share a tick, and equality of ticks is allowed on purpose (a daemon
+ * forked inside its launcher's tick is still its child). Ownership is not a
+ * question about time, so it is answered by looking at the other units.
+ */
+static const struct hs_service *adopted_elsewhere(const struct hs_service *svc,
+                                                  pid_t pid,
+                                                  unsigned long long ticks)
+{
+    size_t i;
+    size_t n = hs_supervisor_service_count(svc->sup);
+
+    for (i = 0; i < n; i++) {
+        const struct hs_service *o = hs_supervisor_service_at(svc->sup, i);
+
+        if (!o || o == svc)
+            continue;
+        if (o->pid != pid || o->main_start_ticks != ticks)
+            continue;
+        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING)
+            return o;
+    }
+    return NULL;
+}
+
+/*
+ * What the file's pid turns out to be: every question about it, asked in one
+ * place and in one order, so that a given mistake always gets one answer.
+ *
+ * The order is what makes the answer deterministic. "Not running" comes first
+ * because a number without a process is not evidence of anything. "This
+ * manager" comes next because it is the one answer whose price is a stop that
+ * signals the supervisor. "Another unit's daemon" comes before the start-time
+ * bound because it is the more specific fact and the one a shared PIDFile=
+ * produces: on a fast machine two launchers share a tick, so the bound would
+ * let the file through, and only ownership refuses it -- while on a slow
+ * machine the bound would refuse it first with a different sentence. One
+ * misconfiguration, one sentence.
+ */
+enum hsf_discovery {
+    HSF_GONE,    /* no such process: it ended before the start could take it */
+    HSF_SELF,    /* the manager itself */
+    HSF_OWNED,   /* already the main process of another unit */
+    HSF_OTHER,   /* began before this start did: an older generation's file */
+    HSF_UNBOUND, /* this start could not read its own start time */
+    HSF_MAIN,    /* this start's daemon */
+};
+
+static enum hsf_discovery discover(const struct hs_service *svc, pid_t pid,
+                                   unsigned long long *ticks_out,
+                                   const struct hs_service **owner_out)
 {
     unsigned long long ticks = 0;
+    const struct hs_service *owner;
 
     if (hs_proc_start_ticks(pid, &ticks) != 0)
-        return HS_FORKING_PID_GONE;
+        return HSF_GONE;
     if (ticks_out)
         *ticks_out = ticks;
-    return hs_forking_bind(svc->start_ticks, ticks);
+    if (pid == getpid())
+        return HSF_SELF;
+    owner = adopted_elsewhere(svc, pid, ticks);
+    if (owner) {
+        if (owner_out)
+            *owner_out = owner;
+        return HSF_OWNED;
+    }
+    switch (hs_forking_bind(svc->start_ticks, ticks)) {
+    case HS_FORKING_PID_UNBOUND:
+        return HSF_UNBOUND;
+    case HS_FORKING_PID_OTHER:
+        return HSF_OTHER;
+    case HS_FORKING_PID_MAIN:
+    case HS_FORKING_PID_GONE: /* bind never says gone; MAIN is the only answer */
+        return HSF_MAIN;
+    }
+    return HSF_MAIN;
 }
 
 /* The stop clock is not a start clock: from here on the number must name the
@@ -322,6 +396,7 @@ static void adopt(struct hs_service *svc, pid_t pid, unsigned long long ticks)
  */
 static void look(struct hs_service *svc)
 {
+    const struct hs_service *owner = NULL;
     char detail[HS_SERVICE_NAME_MAX + 256];
     unsigned long long ticks = 0;
     pid_t pid = -1;
@@ -362,9 +437,18 @@ static void look(struct hs_service *svc)
         fail_start(svc, detail);
         return;
     }
-    if (pid == getpid()) {
+    switch (discover(svc, pid, &ticks, &owner)) {
+    case HSF_GONE:
+        (void)snprintf(detail, sizeof(detail),
+                       "PIDFile= %s names pid %ld, which is not running: the "
+                       "daemon it describes ended before the start could take "
+                       "it over",
+                       svc->cfg.pid_file, (long)pid);
+        fail_start(svc, detail);
+        return;
+    case HSF_SELF:
         /* The one process a service is never allowed to be. Time cannot say
-         * so on a fast machine -- see the note on pid_verdict() -- and the
+         * so on a fast machine -- see the note on discover() -- and the
          * consequence of getting it wrong is a stop that signals the manager
          * itself. */
         (void)snprintf(detail, sizeof(detail),
@@ -373,17 +457,15 @@ static void look(struct hs_service *svc)
                        svc->cfg.pid_file, (long)pid);
         fail_start(svc, detail);
         return;
-    }
-    switch (pid_verdict(svc, pid, &ticks)) {
-    case HS_FORKING_PID_GONE:
+    case HSF_OWNED:
         (void)snprintf(detail, sizeof(detail),
-                       "PIDFile= %s names pid %ld, which is not running: the "
-                       "daemon it describes ended before the start could take "
-                       "it over",
-                       svc->cfg.pid_file, (long)pid);
+                       "PIDFile= %s names pid %ld, which is already the main "
+                       "process of %s: one process cannot be two units, and "
+                       "the stop of either would signal it",
+                       svc->cfg.pid_file, (long)pid, owner->name);
         fail_start(svc, detail);
         return;
-    case HS_FORKING_PID_OTHER:
+    case HSF_OTHER:
         (void)snprintf(detail, sizeof(detail),
                        "PIDFile= %s names pid %ld, which began before this "
                        "start did: a file left from an earlier generation, or "
@@ -391,7 +473,7 @@ static void look(struct hs_service *svc)
                        svc->cfg.pid_file, (long)pid);
         fail_start(svc, detail);
         return;
-    case HS_FORKING_PID_UNBOUND:
+    case HSF_UNBOUND:
         /* /proc could not say when this start began (not mounted yet, or
          * hidden). Without that number the file's pid cannot be tied to this
          * generation, and adopting on its word alone is the one thing the
@@ -404,7 +486,7 @@ static void look(struct hs_service *svc)
                        svc->cfg.pid_file, (long)pid);
         fail_start(svc, detail);
         return;
-    case HS_FORKING_PID_MAIN:
+    case HSF_MAIN:
         adopt(svc, pid, ticks);
         return;
     }
@@ -468,30 +550,17 @@ bool hs_forking_launcher_exit(struct hs_service *svc, int status)
  */
 void hs_forking_stop_before_adopt(struct hs_service *svc)
 {
-    unsigned long long ticks = 0;
-    pid_t pid = -1;
-
     if (!svc || svc->cfg.type != HS_SVC_TYPE_FORKING || svc->pid > 0)
         return;
+    /* A unit still waiting for its file holds nothing but the launcher this
+     * manager forked itself, and the pid file's number is already being read
+     * every twenty milliseconds by the retry that armed the wait. A stop that
+     * read it again would be a second reader with a second chance to hand out
+     * an identity -- and two readers with one rule end up disagreeing about
+     * who owns a number. So the stop only ends the wait; a daemon that appears
+     * in the last tick before it is left unclaimed, which is the same boundary
+     * as a pid that arrives after the start gave up. */
     cancel_retry(svc);
-    if (!svc->cfg.pid_file || hs_forking_read_pid(svc->cfg.pid_file, &pid) != 0)
-        return;
-    if (pid == getpid()) {
-        hs_log(HS_LOG_NOTICE,
-               "service %s: the pid in %s is this manager; the stop will not "
-               "signal it",
-               svc->name, svc->cfg.pid_file);
-        return;
-    }
-    if (pid_verdict(svc, pid, &ticks) != HS_FORKING_PID_MAIN) {
-        hs_log(HS_LOG_NOTICE,
-               "service %s: the pid in %s is not this start's daemon; the stop "
-               "will not signal it",
-               svc->name, svc->cfg.pid_file);
-        return;
-    }
-    svc->pid = pid;
-    svc->main_start_ticks = ticks;
 }
 
 /*

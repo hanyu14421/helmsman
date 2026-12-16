@@ -97,6 +97,33 @@ AutoStart=false
 ExecStart=/bin/sh -c 'exit 0'
 UNIT
 
+# 7. The case the clock cannot see: a launcher that is already running when
+# another unit's daemon starts. The daemon in the file is newer than this
+# launcher's own start, so every time-based rule says "yours"; only the rule
+# that asks the other units can say no.
+cat >"$units/late-a.service" <<UNIT
+[Service]
+Type=forking
+PIDFile=$wrk/late.pid
+AutoStart=false
+ExecStart=/bin/sh -c 'sleep 300 & echo \$! >$wrk/late.pid; exit 0'
+UNIT
+cat >"$units/late-b.service" <<UNIT
+[Service]
+Type=forking
+PIDFile=$wrk/late.pid
+AutoStart=false
+TimeoutStartSec=30
+ExecStart=/bin/sh -c 'touch $wrk/b-late; while [ ! -f $wrk/go ]; do sleep 0.02; done; exit 0'
+UNIT
+cat >"$units/late-c.service" <<UNIT
+[Service]
+Type=forking
+PIDFile=$wrk/late.pid
+AutoStart=false
+ExecStart=/bin/sh -c 'sleep 300 & echo \$! >$wrk/late.pid; exit 0'
+UNIT
+
 # 6. A reload command that takes a moment, so the cell can look at the unit
 # while it runs.
 cat >"$units/reload.service" <<UNIT
@@ -143,6 +170,15 @@ wait_state() {
     while ! state_of "$1"; do
         i=$((i + 1))
         [ "$i" -gt 300 ] && fail "$1 never appeared: $(cat "$wrk/one" 2>/dev/null)"
+        sleep 0.05
+    done
+}
+
+wait_path() {
+    i=0
+    while [ ! -e "$1" ]; do
+        i=$((i + 1))
+        [ "$i" -gt 200 ] && fail "$1 never appeared: $(tail -3 "$log")"
         sleep 0.05
     done
 }
@@ -250,9 +286,11 @@ grep -q "always.service: restarting (attempt" "$log" || true
 [ "$(grep -c "always.service: starting" "$log")" -le 12 ] ||
     fail "the unit kept restarting after it was stopped"
 
-# 5. Two units, one file. The second launcher's own start is newer than the
-# daemon the file names, so that pid cannot be its child: refused, and the first
-# unit's daemon is not signalled on the way out.
+# 5. Two units, one file. Which rule refuses depends on the clock: on a slow
+# machine the daemon the file names began before this start, on a fast one both
+# land in the same tick and only ownership can tell. Both are refusals, and the
+# cell asks for a refusal -- the sentence that pins ownership to the clock-free
+# rule is cell 7, which puts the clock on the wrong side on purpose.
 "$ctl" --socket="$sock" start shared-a.service >/dev/null 2>&1 ||
     fail "could not start shared-a.service"
 wait_state "shared-a.service=started"
@@ -262,14 +300,56 @@ kill -0 "$shared" 2>/dev/null || fail "shared-a's daemon is not running"
 "$ctl" --socket="$sock" start shared-b.service >/dev/null 2>&1 ||
     fail "could not start shared-b.service"
 wait_state "shared-b.service=failed"
-grep -q "names pid $shared, which began before this start did" "$log" ||
-    fail "a pid file written by another unit was adopted"
+grep -qE "names pid $shared, which (began before this start did|is already the main process of shared-a.service)" \
+    "$log" ||
+    fail "a pid file written by another unit was adopted: $(grep "names pid $shared" "$log" | tail -1)"
 kill -0 "$shared" 2>/dev/null ||
     fail "the refusal signalled the other unit's daemon"
 "$ctl" --socket="$sock" stop shared-a.service >/dev/null 2>&1 ||
     fail "stopping shared-a.service failed"
 wait_gone "$shared"
 wait_state "shared-a.service=stopped"
+
+# 7. Ownership is the rule the clock cannot replace. b is already waiting when
+# a's daemon is born, so a's pid is younger than b's own start -- time says it is
+# b's child. It is not: a holds it, and the refusal has to come from that.
+"$ctl" --socket="$sock" start late-b.service >/dev/null 2>&1 ||
+    fail "could not start late-b.service"
+wait_path "$wrk/b-late"
+wait_state "late-b.service=starting"
+"$ctl" --socket="$sock" start late-a.service >/dev/null 2>&1 ||
+    fail "could not start late-a.service"
+wait_state "late-a.service=started"
+wait_file "$wrk/late.pid"
+late=$(cat "$wrk/late.pid")
+kill -0 "$late" 2>/dev/null || fail "late-a's daemon is not running"
+# a's daemon is younger than b's launcher: only ownership can refuse this one.
+: >"$wrk/go"
+wait_state "late-b.service=failed"
+grep -q "names pid $late, which is already the main process of late-a.service" "$log" ||
+    fail "a daemon that began after the launcher was adopted as its child: $(grep "names pid $late" "$log" | tail -1)"
+grep -q "one process cannot be two units" "$log" ||
+    fail "the refusal did not say what the rule is"
+kill -0 "$late" 2>/dev/null ||
+    fail "the refusal signalled the other unit's daemon"
+
+# Ownership ends with the unit: once a is gone, the number it held belongs to
+# nobody, and a third unit may take it. A check that outlived the stop would
+# make the file unusable for everyone afterwards.
+"$ctl" --socket="$sock" stop late-a.service >/dev/null 2>&1 ||
+    fail "stopping late-a.service failed"
+wait_gone "$late"
+wait_state "late-a.service=stopped"
+"$ctl" --socket="$sock" start late-c.service >/dev/null 2>&1 ||
+    fail "could not start late-c.service"
+wait_state "late-c.service=started"
+wait_file "$wrk/late.pid"
+late2=$(cat "$wrk/late.pid")
+kill -0 "$late2" 2>/dev/null || fail "late-c's daemon is not running"
+"$ctl" --socket="$sock" stop late-c.service >/dev/null 2>&1 ||
+    fail "stopping late-c.service failed"
+wait_gone "$late2"
+wait_state "late-c.service=stopped"
 
 # 6. A reload in flight is not a new generation: the unit stays started while
 # the command runs, and the stop that follows still reaches the daemon the unit

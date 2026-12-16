@@ -539,8 +539,9 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         return hs_service_mount_stop(svc);
 
     /* A forking unit that is still waiting for its pid file has nothing the
-     * ordinary path below can see; the wait ends here, and a daemon that the
-     * file already names is adopted so the stop has something to end. */
+     * ordinary path below can see; the wait ends here, and nothing is adopted
+     * from the file -- the retry that was already reading it owns that answer
+     * (see hs_forking_stop_before_adopt). */
     hs_forking_stop_before_adopt(svc);
     if (svc->pid <= 0) {
         if (svc->pre_pid > 0) {
