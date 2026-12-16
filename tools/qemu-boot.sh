@@ -300,7 +300,9 @@ exec switch_root /newroot /init
 EOF
     # The device name is the host's business, not the guest's: qemu does not
     # pass its environment into the machine.
-    sed -i "s|@ROOTDEV@|$rootdev|" "$ir/init"
+    # Redirected rather than -i: the same line has to work on a BSD sed.
+    sed "s|@ROOTDEV@|$rootdev|" "$ir/init" >"$ir/init.tmp"
+    mv "$ir/init.tmp" "$ir/init"
     chmod +x "$ir/init"
     python3 "$here/tools/mkcpio.py" "$ir" "$work/initramfs.cpio" ||
         fail "cannot write the initramfs"

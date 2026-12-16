@@ -150,7 +150,11 @@ AutoStart=false
 ExecStart=/bin/sh -c 'sleep 300'
 UNIT
 
-sed -i "s|@WRK@|$wrk|g" "$units/revive.service"
+# No `sed -i`: BSD sed reads the suffix straight after -i as the backup suffix
+# and then takes the file name for the script, so the same line that works on
+# GNU sed edits nothing on chimera and prints "undefined label" instead.
+sed "s|@WRK@|$wrk|g" "$units/revive.service" >"$units/revive.tmp"
+mv "$units/revive.tmp" "$units/revive.service"
 
 sock=$wrk/control
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$sock" \
