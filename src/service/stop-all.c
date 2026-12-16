@@ -6,6 +6,7 @@
  * more of them, and every row of it is a rule about that decision.
  */
 #include "helmsman/compat.h"
+#include "helmsman/helper.h"
 #include "helmsman/kill-mode.h"
 #include "helmsman/log.h"
 #include "helmsman/supervise.h"
@@ -96,6 +97,15 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
             svc->stop_post_abandoned = true;
             svc->stop_post_done = svc->cfg.exec_stop_post.len;
             (void)kill(svc->stop_post_pid, SIGKILL);
+        }
+        /* A kernel call out of process: the one child that can outlive every
+         * deadline here, because mount(2) on a broken server never returns.
+         * "Stop now" includes it, and the stop it was going to be asked for
+         * is not needed -- the machine is going down, and DESIGN 11.4 unmounts
+         * from mountinfo. */
+        if (svc->mount_helper) {
+            (void)hs_helper_kill(svc->mount_helper, SIGKILL);
+            svc->mount_stop_pending = false;
         }
         /* The SIGKILL about to go out is ours: the record it produces is a
          * stop, not a crash. Without this the reap sees a SIGKILL nobody

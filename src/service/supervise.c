@@ -205,6 +205,11 @@ bool hs_supervisor_settled(const struct hs_supervisor *sup)
             svc->stop_post_pid > 0 || svc->start_post_pid > 0 ||
             svc->reload_pid > 0)
             return false;
+        /* A mount(2) out of process is a live child of ours, and a stop that is
+         * waiting for it has not happened yet: the state would say `stopping`
+         * with a mount still up. Both are "not settled". */
+        if (svc->mount_helper || svc->mount_stop_pending)
+            return false;
         if (svc->rt.state == HS_SVC_STARTING || svc->rt.state == HS_SVC_STOPPING)
             return false;
     }

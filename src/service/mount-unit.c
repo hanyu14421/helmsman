@@ -42,13 +42,33 @@ static int unmount_in_child(void *user)
 static void mount_start_done(void *user, int rc)
 {
     struct hs_service *svc = user;
+    /* A stop arrived while the kernel was being asked. The unit is already in
+     * `stopping`; what that stop wanted was for the mount not to be there
+     * after it, so the answer decides nothing on its own (DESIGN 10.5). */
+    bool stopping = svc->mount_stop_pending;
 
     svc->mount_helper = NULL;
+    svc->mount_stop_pending = false;
     if (hs_mount_unit_finish(svc, rc) != 0) {
         /* failed, with the reason already set: mount(2) said no, or the mount
          * point could not be made, and either way there is nothing to adopt. */
-        (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
+        if (stopping) {
+            /* The stop is satisfied by the refusal: nothing was mounted, so
+             * there is nothing to take down. The reason still says why the
+             * start failed, which is what `status` should read afterwards. */
+            (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
+        } else {
+            (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
+        }
         hs_service_after_stop(svc);
+    } else if (stopping) {
+        /* It is mounted and it must not stay that way. The unmount is the next
+         * child; if one cannot be made, the stop finishes here on its own. */
+        if (hs_service_mount_stop(svc) == -EINPROGRESS) {
+            hs_deps_notify(svc->sup);
+            hs_supervisor_maybe_quit(svc->sup);
+            return; /* mount_stop_done answers whoever is waiting */
+        }
     } else {
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
         hs_supervisor_report_state(svc);
@@ -63,6 +83,9 @@ static void mount_stop_done(void *user, int rc)
     struct hs_service *svc = user;
 
     svc->mount_helper = NULL;
+    /* A second stop during the unmount asked for the same thing this one is
+     * finishing; it is answered here. */
+    svc->mount_stop_pending = false;
     (void)hs_mount_unit_finish_stop(svc, rc);
     /* Either way the unit is no longer mounted by us, so the state is stopped;
      * a busy umount is recorded in mount_reason, where `status` reads it,
@@ -112,8 +135,14 @@ int hs_service_mount_stop(struct hs_service *svc)
 {
     int rc;
 
-    if (svc->mount_helper)
+    if (svc->mount_helper) {
+        /* A kernel call is in flight. This cannot become a second syscall yet,
+         * and dropping it is worse: the child may already have made the mount,
+         * and `stopping` over a mount nobody takes down never converges. The
+         * answer handler picks it up (mount_start_done / mount_stop_done). */
+        svc->mount_stop_pending = true;
         return -EINPROGRESS;
+    }
 
     /* During shutdown the key is not consulted: the machine has to be able to
      * go down even if a unit wrote LazyUnmount=no (DESIGN 11.4). */

@@ -143,6 +143,12 @@ struct hs_service {
      * before the fork, because the child reads a frozen copy of this struct
      * and must not go looking at the supervisor's flags. */
     bool mount_detach;
+    /* A stop that arrived while a mount(2) was still in flight. The request
+     * cannot become a second syscall yet and must not be dropped: the child
+     * may already have made the mount, and a unit in `stopping` holding a
+     * mount nobody will take down is the one state that never converges. The
+     * answer handler runs the stop as soon as the child is reaped. */
+    bool mount_stop_pending;
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
     struct hs_supervisor *sup;

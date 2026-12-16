@@ -14,6 +14,10 @@ unit_tests = {
   # Real mounts, in a namespace of the test's own; skips where mounting is
   # forbidden rather than stubbing the kernel's answer.
   'mount-unit-runtime': {'src': files('test-mount-unit-runtime.c')},
+  # The same mounts, asked through the supervisor: a stop that arrives while
+  # the kernel call is in flight has to be answered, not dropped.
+  'mount-supervise': {'src': files('test-mount-supervise.c'),
+                      'inc': include_directories('../../src/service')},
   # Shares the supervisor fixture: the event stream is what a subscriber sees.
   'helper': {'src': files('test-helper.c')},
   'announce': {'src': files('test-announce.c'),

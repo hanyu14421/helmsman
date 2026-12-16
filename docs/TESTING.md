@@ -260,6 +260,23 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 `hs_mount_where_ok()` 的 `-ELOOP` 钉住了，加载期只是把它接上去——重复造一个同样
 结论的夹具，只会多一处要跟着改的地方。
 
+### 挂载途中收到 `stop`：`test-mount-supervise`（需要命名空间）
+
+`mount-async` 问的是"客户端在等的时候管理器还在不在转"，这一节问的是同一段时间里
+**第二个请求**发生了什么。前面几节都没法回答它：`test-mount-unit-runtime` 直接调同步层，
+根本没有"在飞"这个状态；`test-mount-supervise` 因此走 `hs_supervisor_start/stop` 这两个
+客户端入口，再用 `hs_loop_run` 跑到落定。
+
+| 用例 | 断言 |
+|---|---|
+| `stop-during-mount` | `start` 回 `-EINPROGRESS`（孩子已在飞，答案还不存在）；紧接着 `stop` 也回 `-EINPROGRESS`，状态是 `STOPPING`；循环跑到落定后状态是 `STOPPED`、`hs_mount_point()` 归零、reason 是 `ok`/`notmounted` 之一（挂载真做成了，只是没人要它） |
+
+变异确认过：把 `hs_service_mount_stop()` 里 `mount_stop_pending = true` 那一行删掉，
+用例在 10 秒看门狗上红，三格断言一起红（`!timed_out`、`state == STOPPED`、
+挂载点归零），报的是"卡在 unmounting 且挂载还在"——正是 `HS_EV_STARTED` 在 `STOPPING`
+下非法的那条死路。夹具里 `[Mount]` 的字符串要 `strdup`：配置释放会 `free()` 它们，
+指字面量时 glibc 报的是 `free(): invalid size`，错在夹具而不在被测代码。
+
 ### 夹具里的 pid 不能是"我们自己"
 
 `hs_scope_pids()` 按设计丢掉本进程的 pid（没人有权结束 PID 1 或它自己）。于是夹具里写死一个假 pid（`903`）就有一个必然踩中的窗口：容器里 **测试进程自己的 pid 恰好是 903** 时，整张子树的列表读出来是空的，没人被信号，而失败信息长得像"清扫没动手"，不像"夹具点名了自己"。`test-scope-cgroup` 的 `fp()` 就是这条规则的写法——假 pid 与 `getpid()` 相同时挪开 100000，写进 `cgroup.procs` 的那份用同一个函数，断言里也是它。CI 的 alpine 容器里连中两次（`scope_cannot_leave` 的 `terms`/`kills` 都是 0）。这条不是靠推理定的：把测试进程推到 pid 903 再 exec——`unshare(CLONE_NEWUSER)` 写 uid/gid 映射，再 `unshare(CLONE_NEWPID|CLONE_NEWNS)`，在命名空间里先 fork 901 个短命子进程把 pid 烧到 902，最后一个 exec 测试——旧二进制就在同两行上红，新二进制九例全过。本机直接跑永远复现不了，因为本机的 903 是别的进程。
