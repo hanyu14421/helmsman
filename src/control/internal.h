@@ -19,6 +19,25 @@
 /* One accepted connection; defined in server.c. */
 struct conn;
 
+/* What a held command is waiting for. A restart is two waits in one: the
+ * unmount settles first, and only then does the mount start. */
+enum hs_ctl_wait_want {
+    HS_CTL_WAIT_STOP,
+    HS_CTL_WAIT_START,
+    HS_CTL_WAIT_RESTART
+};
+
+/* One command whose answer is not ready yet. The unit's kernel call runs in a
+ * helper child; the connection is held open until that child reports, and the
+ * manager keeps running in the meantime. */
+struct hs_ctl_wait {
+    bool used;
+    struct conn *c;
+    unsigned long id;
+    char unit[HS_CTL_ARG_MAX];
+    enum hs_ctl_wait_want want;
+};
+
 struct hs_control {
     struct hs_loop *loop;
     struct hs_supervisor *sup;
@@ -37,6 +56,9 @@ struct hs_control {
     /* Written by the power verbs, read once at the end of main(). NULL when
      * the caller did not ask: a control plane with nobody to tell. */
     struct hs_final_request *final_p;
+    /* Starts and stops waiting on a unit to settle. A client that goes away
+     * frees its slot; the operation it asked for keeps running. */
+    struct hs_ctl_wait waits[HS_CTL_MAX_CONNS];
 };
 
 /*
@@ -44,6 +66,29 @@ struct hs_control {
  * it. Returns 0, or -ENOSPC after dropping the connection: the caller must
  * not touch `c` again on a negative return.
  */
+/* Defined in commands.c: a connection is gone, so its held commands have
+ * nobody left to answer. The operations themselves are not cancelled. */
+void hs_ctl_drop_waits(struct hs_control *ctl, const struct conn *c);
+
+/* Defined in commands.c: the same decisions a start makes, for a reply that is
+ * written after the request was read. */
+struct hs_service;
+bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
+                     size_t whycap);
+int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
+                    size_t whycap);
+
+/* Defined in waits.c: hold this command until the unit settles. False when the
+ * table is full, which is a refusal, not a silence. */
+struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
+                                     unsigned long id, const char *unit,
+                                     enum hs_ctl_wait_want want);
+
+/* Defined in waits.c: the supervisor's settled sink, registered while the
+ * control plane is open. */
+void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
+                       void *user);
+
 int hs_ctl_conn_send(struct hs_control *ctl, struct conn *c, const char *buf,
                      size_t len);
 

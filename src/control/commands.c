@@ -193,17 +193,12 @@ static size_t send_list_sockets(struct hs_control *ctl, struct conn *c,
     return failed ? (size_t)-1 : rows;
 }
 
-static bool do_start(struct hs_control *ctl, const char *name, char *why,
+/* The words a start that did not take deserves, in one place: a .mount start
+ * answers long after the request was read, and the held reply must describe the
+ * same failure the same way the immediate one would. True when the unit is up. */
+bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
                      size_t whycap)
 {
-    struct hs_service *svc = hs_supervisor_find(ctl->sup, name);
-    int rc;
-
-    if (!svc) {
-        (void)snprintf(why, whycap, "no such unit");
-        return false;
-    }
-    rc = hs_supervisor_start_with_deps(ctl->sup, svc);
     if (rc == -EAGAIN) {
         (void)snprintf(why, whycap, "waiting for dependencies");
         return false;
@@ -231,6 +226,26 @@ static bool do_start(struct hs_control *ctl, const char *name, char *why,
         return false;
     }
     return true;
+}
+
+/* 0 = the unit is up, -EINPROGRESS = the answer is still coming, <0 = it never
+ * will be. On a negative return `why` holds the reason. */
+int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
+                    size_t whycap)
+{
+    struct hs_service *svc = hs_supervisor_find(ctl->sup, name);
+    int rc;
+
+    if (!svc) {
+        (void)snprintf(why, whycap, "no such unit");
+        return -ENOENT;
+    }
+    rc = hs_supervisor_start_with_deps(ctl->sup, svc);
+    if (rc == -EINPROGRESS)
+        return -EINPROGRESS;
+    if (!hs_ctl_start_ok(svc, rc, why, whycap))
+        return rc < 0 ? rc : -EPERM;
+    return 0;
 }
 
 void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
@@ -323,24 +338,57 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;
     }
-    case HS_CTL_START:
-        n = do_start(ctl, req.arg, payload, sizeof(payload))
+    case HS_CTL_START: {
+        int src;
+
+        src = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
+
+        if (src == -EINPROGRESS) {
+            /* The kernel call is in a child: hold the connection, and answer
+             * from the settle callback. n stays 0, so nothing is sent now. */
+            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START))
+                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                        "too many waits in flight");
+            break;
+        }
+        n = src == 0
                 ? hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok")
                 : hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
         break;
+    }
     case HS_CTL_STOP:
     case HS_CTL_RESTART: {
         struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+        int src;
 
         if (!svc) {
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "no such unit");
             break;
         }
-        (void)hs_supervisor_stop(ctl->sup, svc);
-        if (req.verb == HS_CTL_RESTART && !do_start(ctl, req.arg, payload,
-                                                    sizeof(payload))) {
-            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+        src = hs_supervisor_stop(ctl->sup, svc);
+        if (src == -EINPROGRESS) {
+            enum hs_ctl_wait_want want = req.verb == HS_CTL_RESTART
+                                             ? HS_CTL_WAIT_RESTART
+                                             : HS_CTL_WAIT_STOP;
+
+            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, want))
+                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                        "too many waits in flight");
             break;
+        }
+        if (req.verb == HS_CTL_RESTART) {
+            int drc = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
+
+            if (drc == -EINPROGRESS) {
+                if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START))
+                    n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                            "too many waits in flight");
+                break;
+            }
+            if (drc != 0) {
+                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+                break;
+            }
         }
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
         break;

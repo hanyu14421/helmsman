@@ -59,6 +59,8 @@ struct hs_listen {
     char spec[HS_LISTEN_SPEC_MAX];
 };
 
+struct hs_helper;
+
 struct hs_service {
     char name[HS_SERVICE_NAME_MAX];
     struct hs_service_config cfg;
@@ -133,6 +135,14 @@ struct hs_service {
      * "nothing to add" -- a clean mount, a clean unmount, or a unit that never
      * mounted anything. */
     enum hs_mount_reason mount_reason;
+    /* The mount(2) or umount2(2) running out of process, while the unit is in
+     * the middle of a start or a stop (DESIGN 10.0.3, helmsman/helper.h). NULL
+     * when nothing is in flight; the answer arrives through the reap path. */
+    struct hs_helper *mount_helper;
+    /* The shutdown override for the unmount that is in flight: computed once,
+     * before the fork, because the child reads a frozen copy of this struct
+     * and must not go looking at the supervisor's flags. */
+    bool mount_detach;
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
     struct hs_supervisor *sup;
@@ -245,6 +255,14 @@ void hs_supervisor_counts(struct hs_supervisor *sup,
  */
 void hs_supervisor_set_event_sink(struct hs_supervisor *sup,
                                   hs_event_publish_fn fn, void *user);
+
+/* Where to say "this unit settled": a .mount start or stop answers when its
+ * helper child is done, not when the request is accepted (DESIGN 10.0.3). The
+ * control plane is the only user; a manager without one is a normal manager. */
+typedef void (*hs_settled_fn)(struct hs_supervisor *sup,
+                              struct hs_service *svc, void *user);
+void hs_supervisor_set_settled_sink(struct hs_supervisor *sup,
+                                    hs_settled_fn fn, void *user);
 void hs_supervisor_free(struct hs_supervisor *sup);
 
 struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name);

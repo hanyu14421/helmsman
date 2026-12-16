@@ -142,6 +142,12 @@ struct hs_supervisor {
      * NULL until a control plane opens; the manager runs fine without one. */
     hs_event_publish_fn publish;
     void *publish_user;
+    /* Called after every state that is reported, so a client waiting on a
+     * start can be answered when the unit settles. The control plane owns it;
+     * the manager works without one. */
+    void (*settled)(struct hs_supervisor *sup, struct hs_service *svc,
+                    void *user);
+    void *settled_user;
 };
 
 /* Defined in supervise.c: tell subscribers a service changed state. */
@@ -156,6 +162,8 @@ void hs_dirs_maybe_teardown(struct hs_service *svc);
  * it changed state. Both are used by the shutdown pass in stop-all.c. */
 void hs_supervisor_disarm_restart(struct hs_service *svc);
 void hs_supervisor_report_state(const struct hs_service *svc);
+/* Defined in supervise.c: tell a waiting client that a unit settled. */
+void hs_supervisor_unit_settled(struct hs_service *svc);
 
 /* Defined in supervise.c: quit the loop if the configured condition holds.
  * Used by deps.c and commands.c too, so it is not static. */
@@ -182,7 +190,8 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
                         void *user);
 
 /* .mount units: start or stop the mount and move the unit's state with it.
- * Both are synchronous (DESIGN 10.5). */
+ * -EINPROGRESS means a helper child is asking the kernel and the answer is
+ * still coming; 0 means it is already here, <0 that it failed (DESIGN 10.0.3). */
 int hs_service_mount_start(struct hs_service *svc);
 int hs_service_mount_stop(struct hs_service *svc);
 

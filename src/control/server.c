@@ -252,6 +252,9 @@ static void drop_conn(struct hs_control *ctl, struct conn *c)
      */
     if (c->src)
         hs_loop_del_fd(c->src);
+    /* A command this connection was waiting on has nobody left to answer. The
+     * operation itself is not cancelled -- only a stop request cancels it. */
+    hs_ctl_drop_waits(ctl, c);
     (void)close(c->fd);
     free(c);
 }
@@ -517,6 +520,7 @@ of resources, which the caller reports and does not retry differently. */
     /* GCOVR_EXCL_STOP */
     ctl->listen_fd = fd;
     hs_supervisor_set_event_sink(sup, publish, ctl);
+    hs_supervisor_set_settled_sink(sup, hs_ctl_on_settled, ctl);
     *out = ctl;
     return 0;
 }
@@ -526,6 +530,7 @@ void hs_control_close(struct hs_control *ctl)
     if (!ctl)
         return;
     hs_supervisor_set_event_sink(ctl->sup, NULL, NULL);
+    hs_supervisor_set_settled_sink(ctl->sup, NULL, NULL);
     while (ctl->nconns > 0)
         drop_conn(ctl, ctl->conns[ctl->nconns - 1]);
     if (ctl->listen_fd >= 0) {

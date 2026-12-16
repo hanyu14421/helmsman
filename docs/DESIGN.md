@@ -661,7 +661,17 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **第六类子进程不属于任何服务：`hs_helper` 的那个。** `include/helmsman/helper.h` 把一次可能阻塞的调用放进子进程，答案走管道——不是退出状态，因为 `EPERM` 与 `ENOTSUP` 的区别塞不进八位，而那个区别正是挂载为什么失败的全部内容。它**不注册 fd**：答案由已有的 SIGCHLD 带来，`hs_reap_aux()` 的最后一行认领它，所以一个卡在 `mount(2)` 里的子进程只占表里一格，管理器照常转、照常响应 `stop` 和信号。没有答案（段错误、被启动截止 `SIGKILL`）记 `-EIO`——"没说话"不等于"`mount(2)` 说不行"。表满八个是 `-EAGAIN`，这不是调参位而是"同时八个在飞说明有事不对"。子进程 `_exit` 而不是 `exit`：它是管理器地址空间的副本，不能让 atexit 和 stdio 缓冲跑第二遍。
 
-**形状已落地，`mount` 还没接线。** 接线会改变一件对外可见的事：`mounting` 现在是可观察的状态（§10.5 说它永不上线，前提恰恰是同步调用——窗口只有一次系统调用那么长，没人能读到）。异步之后启动应答、依赖闸门、事件流都要重新回答"此刻算不算开始了"，所以那一步单独做，不和基础设施混在一起。
+**接线是怎么接的。** `.mount` 的 start/stop 现在把 `mount(2)`/`umount2(2)` 交给这个子进程：`hs_mount_unit_prepare()` 在父进程里做完（adopt 比对、建挂载点之前的所有判断），子进程只跑 `hs_mount_unit_call()`，`hs_helper_claim()` 在 SIGCHLD 路径上把 errno 读回来交给 `hs_mount_unit_finish()`。
+
+**对外同步，对内异步**——这条契约是用户定的，两个方向都要成立：
+
+- 对外：`helmsmanctl start/stop x.mount` 仍然等到 `mounted`/`unmounted` 或 `failed <reason>`。客户端因此在线的期间一直持有连接，`emit_reply()` 本来就读到 `DONE`/`FAILED` 才返回，所以挂起应答在客户端侧零成本。
+- 对内：PID 1 在请求进入后立刻回到循环，`mounting` 成为真实可观察的状态（另一个客户端 `status` 能读到），epoll、SIGCHLD、stop、watchdog 全都继续工作。
+- 客户端断开不取消挂载：只清 `hs_control` 里那条挂起表项——那张表是"谁还欠一个答复"，不是"谁拥有这次挂载"。取消必须是显式 `stop`。
+- 语义边界：start 请求本来就为真时（`-EALREADY`），父进程 `mount_helper != NULL` 说明子进程正在问内核，此时回 `-EINPROGRESS` 而不是 `0`——"正在挂"不等于"已经挂上"，说 `0` 就是提前交答案。
+- 不新增"已开始"这类中间成功语义：协议里仍然只有 `DONE`/`FAILED`。`--wait`/`--no-wait` 是以后的 CLI 扩展，不靠现在改协议腾地方。
+
+`restart` 对 `.mount` 是两次等待：卸载落定后才发下一次 start，同一条连接、同一个请求号。
 
 三条由这张表直接读出来的规则：
 
@@ -917,7 +927,7 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 **socket 和日志读的是挂载的词**：`hs_unit_state_name()` 把转移表的四个状态按 kind 读出来——`.mount`/`.swap` 是 `unmounted`/`mounting`/`mounted`/`unmounting`，其它 kind 仍旧是 `stopped`/`starting`/`started`/`stopping`。`status`、`list`、事件行和日志都走它，所以"日志说同一句话"这条还成立；转移表本身没动，这是读法，不是第二张表。`HS_MOUNT_OK` 的 reason 名是 `ok` 而不是 `mounted`：状态词已经说了 `mounted`，reason 再说一遍等于没说。`status <unit>` 这一行对 `.mount` 也就没有 `pid=`/`restarts=`：一个文件系统没有可 signal 的进程，也没有重启计数，把 `-1` 和 `0` 打出来是拿进程的词说"没在跑"，而它恰恰不是一个进程。行里留 `state`、`reason`、`install=` 三项，形状由 `hs_ctl_unit_line()` 一处决定（`test-control` 的 `unit-line` 两种形状并排钉住）。事件行同理：`EVENT srv-data.mount mounted reason=ok` 到 reason 就结束，没有 `exit=`/`signal=`——`struct hs_event` 的 `has_process` 是这件事唯一的来源（`hs_service_announce()` 按 kind 填，`hs_ctl_reply_event()` 按它选两种形状），所以"一个挂载报了个退出码"在线上是看不见的，而不是被读的人忽略。
 
-**`mounting` 和 `unmounting` 是状态词，不是事件**：状态机真的经过 `STARTING`/`STOPPING`——`hs_supervisor_start()` 第一步就是 `HS_EV_START`，所以这两个词不是空壳。但事件流只报落点（`started`/`stopped`/`failed`，与 service 同一条规矩），订阅者因此在线上看不到 `mounting`。这不是漏了一条事件：`mount(2)` 是同步调用、管理器单线程，那个窗口里没有任何客户端读得到状态；而进入 `STARTING` 的那一刻 `reason` 还是上一代的，把 `reason=eperm` 挂到"正在挂"上，等于教读者把一次成功的重试读成失败。`stopping`/`unmounting` 在强制关机路径上会出现：那一路先把每个单元写进 `STOPPING` 再发信号，那条事件说的是"它正在下去"，本身就是要说的话。
+**`mounting` 和 `unmounting` 是状态词，不是事件**：状态机真的经过 `STARTING`/`STOPPING`——`hs_supervisor_start()` 第一步就是 `HS_EV_START`，所以这两个词不是空壳。但事件流只报落点（`started`/`stopped`/`failed`，与 service 同一条规矩），订阅者因此在线上看不到 `mounting`。这不是漏了一条事件：进入 `STARTING` 的那一刻 `reason` 还是上一代的，把 `reason=eperm` 挂到"正在挂"上，等于教读者把一次成功的重试读成失败。**内核调用搬进子进程之后这个窗口是真的**（`DeviceWait=` 或一个慢文件系统可以有几秒），`status` 和 `list` 在那期间读得到 `mounting`——`tests/integration/mount-async.sh` 就靠 `DeviceWait=` 撑开窗口来钉住这一点；事件流仍然只报落点，所以"开始了吗"要问 `status`，不是等一条事件。`stopping`/`unmounting` 在强制关机路径上会出现：那一路先把每个单元写进 `STOPPING` 再发信号，那条事件说的是"它正在下去"，本身就是要说的话。
 
 busy 的 umount 是 `unmounted` 加 `reason=ebusy`，**不是第五个状态**——"它还在挂着"和"我们说它不挂着"的区别由 reason 承担，多一个状态只会让每个读状态的地方多一个分支。
 
@@ -991,7 +1001,8 @@ Type = swap
 - **`Where=` 必须绝对、已简化、不含 `.`/`..`/`//`、不含符号链接**，四条都在加载期查，**不静默规范化**。规范化一次就等于允许两个名字指向同一个挂载点，而名字是依赖的输入。
 - **未知键默认报错**并给编辑距离建议（§5.3），`[Mount]` 不例外。**不做自动挂载，也不预留键**：`TimeoutIdleSec=`、`AutomountMinIdle=` 之类是未知键，直接报错——理由见 §2，要监听内核、维护超时卸载、处理占用竞态，复杂度远超收益。
 - **没有 `TimeoutStartSec=`**：挂载是同步系统调用，唯一会等的地方是 `DeviceWait=`。给一个不等待的单元配超时，只会制造一条永远不成立的规则。
-- **同步调用是唯一的偏离，形状已经有了**：start/stop 在调用方栈上一次做完，因此 `mounting`/`unmounting` 的持续时间是一次系统调用。要多进程化，用的不是"另起线程"（PID 1 里线程会把信号语义弄成两套），而是 §10.0.3 第六类那个 helper：fork 一个子进程调同一个 `mount(2)`，答案走管道，管理器留在循环里。**它已经存在并测过（`test-helper`），但没有接线**——接线会让 `mounting` 变成可观察状态，需要同时回答启动应答与依赖闸门，所以是独立的一步。
+- **同步调用已经不在了**：start/stop 把 `mount(2)`/`umount2(2)` 交给 §10.0.3 第六类那个 helper——fork 一个子进程调同一个系统调用，errno 走管道回来，管理器留在循环里。多进程化的备选是"另起线程"，那在 PID 1 里会把信号语义弄成两套，不做。`mounting`/`unmounting` 因此是真实可观察的状态，客户端要等的那一个答复由 §10.0.3 的挂起表在落定时写回。
+- **两个方向必须分开看**：客户端等待是契约（`start` 等到 `mounted`/`failed`），管理器等待才是缺陷。这条区分是 helper 的整个理由，写得乱一点就会退回同步。
 - **没有自动重试，恢复要一次显式 `start`**：挂载失败之后不重试。`DeviceWait=` 负责"设备可能晚到"这一种，而且只对 `ENOENT`、有上限；`EPERM`/`ENOTSUP`/`EBADTYPE`/`EACCES` 不会因为再等一会儿而消失，重试只是把"配置错了"重复成"配置错了 N 次"。`Restart=` 是**进程生命周期**策略——进程退出、按退出原因决定要不要再拉起、`restart_interval` 控制节奏——挂载没有进程可退出，复用它等于让管进程的策略去管资源操作。让无进程单元进重启循环，得先回答：重试窗口里单元是 `stopped` 还是 `starting`？依赖方在那段时间看到的是什么？手动 `stop` 能不能取消重试、关机时谁撤销它？重试期间别人已经把挂载点挂上了（adopt 的上位情形）算谁的？连续失败如何影响依赖它的服务？这些答案凑起来是一套新的生命周期机制，不是一次扩展。**`.swap` 同一条规则**：`Type=swap` 走 `swapon(2)`，它也没有进程，`[Mount]` 段不能因为 `Type=` 不同就有两条重试语义。加载期已经把这条路封住：`.mount`/`.swap` 里出现 `[Service]` 段是错误（`Restart=` 属于它），所以"写了 `Restart=` 却被静默忽略"这种半吊子状态不会出现。
 - **`Options=` 里写 `remount` 时丢弃并 WARN**：reload 才是 remount 的唯一来源（理由见下）。
 
@@ -1032,7 +1043,7 @@ Type = swap
 
 **四态落在哪里**：`.mount` 不往状态机里加状态，四态是既有状态机的读法——`unmounted` 是 `stopped`，`mounting` 是 `starting`，`mounted` 是 `started`，`failed` 是 `stopped` 带一个非 `ok` 的 reason。reason 单独一个枚举（`enum hs_mount_reason`，`include/helmsman/mount.h`）而不是塞进 `hs_stop_reason`："挂载失败在哪个 errno 上"和"服务为什么停"是两个问题，混成一个枚举会让两边都得容纳对方的取值。`hs_service_announce()` 因此对 `.mount` 发挂载的 reason，事件流里 `failed(busy)` 的括号里就是它。
 
-**同步调用是这里唯一的偏离**：start/stop 在调用方栈上一次做完，`mounting`/`unmounting` 的持续时间是一次系统调用，观察不到，所以没有为它们造让出点。代价写在明处：`DeviceWait=` 的等待期间事件循环不转（等待本身有上限）；替代做法是起子进程加状态管道，那要在 PID 1 里多一个所有者（§10.0.3），在没有需要之前不加。
+**内核调用在子进程里**：start/stop 的 `mount(2)`/`umount2(2)` 由 helper 子进程执行（§10.0.3），管理器不阻塞，`mounting`/`unmounting` 是真实窗口。父进程仍然做全部判断——adopt 比对、挂载点、`DeviceWait=` 的预算都记在单元上，子进程只执行并报告 errno。`DeviceWait=` 期间不再有"事件循环不转"这件事：它在子进程里睡，PID 1 照常处理 epoll 与 SIGCHLD。代价换成两条：一次 fork，以及"客户端等、管理器不等"这条必须在应答路径上一直成立。
 
 **出处**（只借形状）：S5 那三段 `ro → fsck → rw` 的次序、`rshared`、`-O no_netdev` 的过滤来自 Artix 的 `dinit-rc` 单元图，它自己的 `fsck` 脚本头标着来自 Chimera Linux（q66）；`statx(MOUNT_ROOT)` 判据的三个标志、`chase_and_open_parent` + 只建最后一级 + 按 bind 源建目录或文件、`LazyUnmount=`/`ForceUnmount=` 的语义来自 systemd 262（`src/basic/mountpoint-util.c` 的 `is_mount_point_at()`、`src/core/mount.c` 的 `mount_enter_mounting()`）；选项表的形状来自 libmount 的 `MNT_LINUX_MAP`（`src/shared/mount-util.c` 的 `mount_option_mangle()`）；fstab 导入、`x-systemd.*` 忽略、`DeviceWait=` 与 shutdown 时的 EBUSY 兜底来自 faro；`prepare` 的三个动作（remount / 成 `ro,rshared`，然后 proc/sys/dev/pts/shm）与 `mnt try|is|umount` 的动词划分来自 Chimera 的 `early/helpers/mnt.cc`。**两处明确偏离 systemd**：不 exec `mount(8)`/`umount(8)` 而是直接系统调用（理由见上），以及 `remount` 只留 reload 一个来源。代码是新写的。
 

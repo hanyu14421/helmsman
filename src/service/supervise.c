@@ -254,6 +254,15 @@ void hs_supervisor_set_event_sink(struct hs_supervisor *sup,
     sup->publish_user = fn ? user : NULL;
 }
 
+void hs_supervisor_set_settled_sink(struct hs_supervisor *sup,
+                                    hs_settled_fn fn, void *user)
+{
+    if (!sup)
+        return;
+    sup->settled = fn;
+    sup->settled_user = fn ? user : NULL;
+}
+
 void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
 {
     if (!sup)
@@ -296,6 +305,16 @@ void hs_service_announce(const struct hs_service *svc, bool failed)
     ev.exit_code = svc->rt.last.exit_code;
     ev.term_signal = svc->rt.last.term_signal;
     svc->sup->publish(svc->sup->publish_user, &ev);
+}
+
+/* A unit that was waiting for something outside the manager has its answer:
+ * a client holding a connection for it can be answered now. Separate from
+ * report_state because report_state takes a const view -- it describes a
+ * state, it does not finish a transition. */
+void hs_supervisor_unit_settled(struct hs_service *svc)
+{
+    if (svc->sup->settled)
+        svc->sup->settled(svc->sup, svc, svc->sup->settled_user);
 }
 
 void hs_supervisor_report_state(const struct hs_service *svc)
@@ -342,8 +361,16 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
      * a running service, so "is there anything to do" has to be answered
      * before the side effects rather than after them. */
     rc = hs_state_apply(&svc->rt, HS_EV_START, NULL);
-    if (rc == -EALREADY)
-        return 0; /* the request is already true; nothing to do */
+    if (rc == -EALREADY) {
+        /* The request is already true -- but "starting" is not "started". A
+         * .mount mid-mount has a child asking the kernel right now, and a
+         * client told "ok" here would be told it before the answer exists.
+         * Joining the wait is the honest answer: the same state, the same
+         * reply, one child. */
+        if (svc->mount_helper)
+            return -EINPROGRESS;
+        return 0;
+    }
     if (rc == -EBUSY) {
         /* Stopping: queue the start for when the stop settles. */
         svc->start_pending = true;

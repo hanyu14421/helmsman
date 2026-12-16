@@ -1,12 +1,13 @@
 /*
- * A .mount unit as the manager sees it: one synchronous call on start, one on
- * stop, and a reason for whatever happened.
+ * A .mount unit as the manager sees it: prepare, call, finish around each of
+ * start and stop, and a reason for whatever happened.
  *
- * Synchronous is the honest description, not an oversight: mount(2) blocks
- * until the filesystem is up, and DeviceWait= is a bounded sleep in the same
- * place. DESIGN 10.5 lists that as a known debt -- the alternative is a child
- * process and a status pipe, which is what faro did and what §10.0.3's rule
- * about owning every process is meant to prevent until there is a reason.
+ * The three pieces of each call are split so the kernel part can run in a
+ * child: prepare() decides in the manager, call() only touches the filesystem
+ * and the kernel, finish() reads the answer back where the state lives
+ * (DESIGN 10.0.3, helmsman/helper.h). The synchronous wrappers at the bottom
+ * keep the straight-line shape for callers that hold no loop -- the reload
+ * path and the tests.
  */
 #include "helmsman/mount.h"
 
@@ -192,23 +193,6 @@ static bool is_swap(const struct hs_service_config *cfg)
     return cfg->mount_type && strcmp(cfg->mount_type, "swap") == 0;
 }
 
-static int start_swap(struct hs_service *svc)
-{
-    const struct hs_service_config *cfg = &svc->cfg;
-
-    if (!is_mounted_swap(cfg->mount_what)) {
-        if (swapon(cfg->mount_what, 0) != 0) {
-            svc->mount_reason = reason_of(errno);
-            hs_log_errno(HS_LOG_ERR, errno, "mount unit %s: swapon %s",
-                         svc->name, cfg->mount_what);
-            return -errno;
-        }
-    } else {
-        svc->mount_reason = HS_MOUNT_ALREADY;
-    }
-    return 0;
-}
-
 /*
  * Ask the machine, twice, and only then believe it.
  *
@@ -248,24 +232,33 @@ static int verify_after_mount(struct hs_service *svc)
     return 0;
 }
 
-int hs_mount_unit_start(struct hs_service *svc)
+/* The half of a start that must happen in the manager: reading options (a
+ * refused one is the unit's own answer, not the kernel's), and asking whether
+ * the thing is already there. Neither can hang -- mountinfo and statx are
+ * reads of a table, not waits on a filesystem.
+ *
+ * 1 = there is nothing to call (already mounted, or already the same swap):
+ * the reason says which. 0 = call mount(2)/swapon(2). -errno = refused here. */
+int hs_mount_unit_prepare(struct hs_service *svc)
 {
     const struct hs_service_config *cfg;
     char data[HS_MOUNT_DATA_MAX];
-    unsigned long flags;
     bool unknown = false;
-    uint64_t waited = 0;
-    int rc;
 
     if (!svc)
         return -EINVAL;
     cfg = &svc->cfg;
     svc->mount_reason = HS_MOUNT_OK;
 
-    if (is_swap(cfg))
-        return start_swap(svc);
+    if (is_swap(cfg)) {
+        if (is_mounted_swap(cfg->mount_what)) {
+            svc->mount_reason = HS_MOUNT_ALREADY;
+            return 1;
+        }
+        return 0;
+    }
 
-    flags = hs_mount_flags(cfg->mount_options, data, sizeof(data), &unknown);
+    (void)hs_mount_flags(cfg->mount_options, data, sizeof(data), &unknown);
     /* An option we do not know is a mount wider than the unit asked for:
      * dropping `nosymfollow` silently is the one thing worse than refusing. */
     if (unknown && !cfg->mount_sloppy) {
@@ -300,17 +293,36 @@ int hs_mount_unit_start(struct hs_service *svc)
                                                              : "-");
             }
         }
-        return 0;
+        return 1;
     }
+    return 0;
+}
 
+/* The part that may not return: everything the kernel does on our behalf, and
+ * the mkdir in the mount point's parent, which lives on the same filesystem
+ * and hangs with it. Safe to run in a child (see helmsman/helper.h): it reads
+ * the unit's configuration and calls the kernel, and touches no manager state.
+ *
+ * 0 or -errno, and nothing else: the reason is derived in the manager, where
+ * the log line is written with one pid. */
+int hs_mount_unit_call(const struct hs_service_config *cfg)
+{
+    char data[HS_MOUNT_DATA_MAX];
+    unsigned long flags;
+    bool unknown = false;
+    uint64_t waited = 0;
+    int rc;
+
+    if (!cfg)
+        return -EINVAL;
+    if (is_swap(cfg))
+        return swapon(cfg->mount_what, 0) == 0 ? 0 : -errno;
+
+    flags = hs_mount_flags(cfg->mount_options, data, sizeof(data), &unknown);
     rc = make_point(cfg->mount_where, cfg->mount_directory_mode,
                     point_should_be_dir(cfg->mount_what));
-    if (rc != 0) {
-        svc->mount_reason = reason_of(-rc);
-        hs_log_errno(HS_LOG_ERR, -rc, "mount unit %s: cannot make %s",
-                     svc->name, cfg->mount_where);
+    if (rc != 0)
         return rc;
-    }
 
     for (;;) {
         rc = mount(cfg->mount_what, cfg->mount_where,
@@ -323,16 +335,40 @@ int hs_mount_unit_start(struct hs_service *svc)
          * refused permission or an unknown filesystem will say the same thing
          * a hundred milliseconds later. */
         if (errno != ENOENT || cfg->mount_device_wait_ms == 0 ||
-            waited >= cfg->mount_device_wait_ms) {
-            svc->mount_reason = reason_of(errno);
-            hs_log_errno(HS_LOG_ERR, errno, "mount unit %s: mount %s on %s",
-                         svc->name, cfg->mount_what, cfg->mount_where);
+            waited >= cfg->mount_device_wait_ms)
             return -errno;
-        }
         sleep_ms(100);
         waited += 100;
     }
+    return 0;
+}
+
+/* The answer, read in the manager: the reason, the log line, and the check
+ * that mount(2) returning 0 is not the same as the filesystem being there. */
+int hs_mount_unit_finish(struct hs_service *svc, int rc)
+{
+    if (rc != 0) {
+        svc->mount_reason = reason_of(-rc);
+        hs_log_errno(HS_LOG_ERR, -rc, "mount unit %s: %s", svc->name,
+                     svc->cfg.mount_where);
+        return rc;
+    }
+    if (is_swap(&svc->cfg))
+        return 0;
     return verify_after_mount(svc);
+}
+
+/* The same three parts, run back to back: what a reload-less call path uses,
+ * and what every test of this file exercises. */
+int hs_mount_unit_start(struct hs_service *svc)
+{
+    int rc = hs_mount_unit_prepare(svc);
+
+    if (rc > 0)
+        return 0;
+    if (rc < 0)
+        return rc;
+    return hs_mount_unit_finish(svc, hs_mount_unit_call(&svc->cfg));
 }
 
 int hs_mount_unit_reload(struct hs_service *svc)
@@ -391,11 +427,13 @@ int hs_mount_unit_reload(struct hs_service *svc)
     return 0;
 }
 
-int hs_mount_unit_stop(struct hs_service *svc, bool detach_ok)
+/* The manager's half of a stop: notice that there is nothing to unmount, and
+ * refuse to call umount2(2) about a path that is not mounted -- EINVAL is not
+ * news. 1 = done, 0 = call, -errno = could not tell. */
+int hs_mount_unit_prepare_stop(struct hs_service *svc)
 {
     const struct hs_service_config *cfg;
     int mounted;
-    int flags = 0;
 
     if (!svc)
         return -EINVAL;
@@ -403,49 +441,76 @@ int hs_mount_unit_stop(struct hs_service *svc, bool detach_ok)
     svc->mount_reason = HS_MOUNT_OK;
 
     if (is_swap(cfg)) {
-        if (!is_mounted_swap(cfg->mount_what))
+        if (!is_mounted_swap(cfg->mount_what)) {
             svc->mount_reason = HS_MOUNT_NOTMOUNTED;
-        else if (swapoff(cfg->mount_what) != 0) {
-            svc->mount_reason = reason_of(errno);
-            hs_log_errno(HS_LOG_ERR, errno, "mount unit %s: swapoff %s",
-                         svc->name, cfg->mount_what);
-            return -errno;
+            return 1;
         }
         return 0;
     }
 
     mounted = hs_mount_point(cfg->mount_where);
-    /* Already gone is the answer we wanted. Asking umount2(2) about it would
-     * only produce EINVAL, which is not news. */
     if (mounted == 0) {
         svc->mount_reason = HS_MOUNT_NOTMOUNTED;
-        return 0;
+        return 1;
     }
     if (mounted < 0) {
         svc->mount_reason = reason_of(-mounted);
         return mounted;
     }
+    return 0;
+}
+
+/* The part that may not return: umount2(2), and the lazy second try. 0 =
+ * unmounted, 1 = detached, -errno = refused. */
+int hs_mount_unit_call_stop(const struct hs_service_config *cfg, bool detach_ok)
+{
+    int flags = 0;
+
+    if (!cfg)
+        return -EINVAL;
+    if (is_swap(cfg))
+        return swapoff(cfg->mount_what) == 0 ? 0 : -errno;
+
     if (cfg->mount_force_unmount)
         flags |= MNT_FORCE;
-    if (umount2(cfg->mount_where, flags) != 0) {
-        if (errno == EBUSY && (cfg->mount_lazy_unmount || detach_ok)) {
-            /* Asked for in advance -- by the unit, or by the shutdown that
-             * cannot wait -- so it is not a failure: detach and let the users
-             * keep their handles until they close them. */
-            if (umount2(cfg->mount_where, flags | MNT_DETACH) == 0) {
-                svc->mount_reason = HS_MOUNT_DETACHED;
-                hs_log(HS_LOG_NOTICE,
-                       "mount unit %s: %s was busy, detached", svc->name,
-                       cfg->mount_where);
-                return 0;
-            }
-        }
-        svc->mount_reason = reason_of(errno);
+    if (umount2(cfg->mount_where, flags) == 0)
+        return 0;
+    if (errno == EBUSY && (cfg->mount_lazy_unmount || detach_ok)) {
+        /* Asked for in advance -- by the unit, or by the shutdown that cannot
+         * wait -- so it is not a failure: detach and let the users keep their
+         * handles until they close them. */
+        if (umount2(cfg->mount_where, flags | MNT_DETACH) == 0)
+            return 1;
+    }
+    return -errno;
+}
+
+int hs_mount_unit_finish_stop(struct hs_service *svc, int rc)
+{
+    if (rc == 1) {
+        svc->mount_reason = HS_MOUNT_DETACHED;
+        hs_log(HS_LOG_NOTICE, "mount unit %s: %s was busy, detached", svc->name,
+               svc->cfg.mount_where);
+        return 0;
+    }
+    if (rc < 0) {
+        svc->mount_reason = reason_of(-rc);
         /* Who is holding it is not answerable here: each process's mountinfo is
          * not a reliable reverse index, and a guessed pid is worse than EBUSY. */
-        hs_log_errno(HS_LOG_ERR, errno, "mount unit %s: umount %s", svc->name,
-                     cfg->mount_where);
-        return -errno;
+        hs_log_errno(HS_LOG_ERR, -rc, "mount unit %s: %s", svc->name,
+                     svc->cfg.mount_where);
     }
-    return 0;
+    return rc;
+}
+
+int hs_mount_unit_stop(struct hs_service *svc, bool detach_ok)
+{
+    int rc = hs_mount_unit_prepare_stop(svc);
+
+    if (rc > 0)
+        return 0;
+    if (rc < 0)
+        return rc;
+    return hs_mount_unit_finish_stop(
+        svc, hs_mount_unit_call_stop(&svc->cfg, detach_ok));
 }

@@ -1,0 +1,157 @@
+#!/bin/sh
+# A .mount whose kernel call takes time -- which is the whole point of moving
+# that call into a helper child. Until a mount can be slow, "PID 1 does not
+# block" and "mounting is a state you can see" are claims about code, not about
+# behaviour. DeviceWait= makes a mount slow on purpose: What= names a device
+# that will never appear, so mount(2) says ENOENT and the child sleeps for the
+# budget before giving up.
+#
+# What is asserted here, in the user's words (DESIGN 10.0.3):
+#   1. the request enters `mounting`, and another client can read that state;
+#   2. while that is true the manager answers other commands -- a blocked PID 1
+#      would make the status below time out;
+#   3. the answer still arrives, and it is the same one the immediate path would
+#      give: `failed enoent`;
+#   4. a client that goes away does not cancel the mount; only a stop does.
+#
+# Runs in a private user+mount namespace like mount-unit.sh: no privilege, and
+# the machine's mount table is never touched.
+set -eu
+
+if [ "${1:-}" != "--inside" ]; then
+    if ! unshare -Urm true 2>/dev/null; then
+        echo "mount-async: skipped (no unprivileged user+mount namespace)" >&2
+        exit 0
+    fi
+    exec unshare -Urm sh "$0" --inside "$@"
+fi
+shift
+
+bin=$1
+ctl=$2
+wrk=$(mktemp -d)
+units=$wrk/units
+fast=$wrk/mnt/fast
+slow=$wrk/mnt2/slow
+mgr=""
+
+escaper() {
+    printf '%s' "$1" | sed 's|/|-|g'
+}
+
+fastname=$(escaper "${fast#/}")
+slowname=$(escaper "${slow#/}")
+
+cleanup() {
+    [ -n "$mgr" ] && kill "$mgr" 2>/dev/null || true
+    umount -l "$fast" 2>/dev/null || true
+    rm -rf "$wrk"
+}
+trap cleanup EXIT
+
+fail() {
+    echo "FAIL: $*" >&2
+    if [ -f "$wrk/mgr.log" ]; then
+        echo "--- manager log ---" >&2
+        cat "$wrk/mgr.log" >&2
+    fi
+    exit 1
+}
+
+mkdir -p "$fast" "$slow" "$units"
+cat >"$units/$fastname.mount" <<UNIT
+[Mount]
+What = tmpfs
+Where = $fast
+Type = tmpfs
+UNIT
+# The wait is the clock: mount(2) is refused at once with ENOENT, and the child
+# spends the whole DeviceWait= budget before it says so.
+cat >"$units/$slowname.mount" <<UNIT
+[Mount]
+What = /dev/helmsman-no-such-device
+Where = $slow
+Type = none
+Options = bind
+DeviceWait = 2s
+UNIT
+
+sock=$wrk/control
+"$bin" --allow-non-pid1 --unit-dir="$units" --control="$sock" \
+    >"$wrk/mgr.log" 2>&1 &
+mgr=$!
+
+i=0
+while [ ! -S "$sock" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "the control socket never appeared"
+    sleep 0.05
+done
+
+# Waited for, not sampled: the state is entered by the request and left by the
+# child, and this test can only observe the window in between.
+wait_for_state() {
+    unit=$1
+    state=$2
+    n=0
+    while :; do
+        line=$("$ctl" --socket="$sock" status "$unit" 2>&1) || true
+        case $line in
+        "$unit $state "*) return 0 ;;
+        esac
+        n=$((n + 1))
+        [ "$n" -gt 200 ] && fail "$unit never reached '$state' (last: $line)"
+        sleep 0.02
+    done
+}
+
+# --- 1/2: a mount in flight, and a manager that still answers --------------
+"$ctl" --socket="$sock" start "$slowname.mount" >"$wrk/slow.out" 2>&1 &
+slowpid=$!
+
+wait_for_state "$slowname.mount" "mounting"
+
+# The child is inside its sleep now. A PID 1 that made this call itself would
+# be unable to answer this at all; a second of budget is a wide margin over the
+# milliseconds a reply costs.
+timeout 1 "$ctl" --socket="$sock" status "$fastname.mount" >/dev/null 2>&1 ||
+    fail "status did not answer while a mount was in flight"
+
+# --- 3: the answer still arrives, in the words the immediate path uses ------
+if wait "$slowpid"; then
+    fail "a mount of a device that does not exist succeeded"
+fi
+case $(cat "$wrk/slow.out") in
+*enoent*) ;;
+*) fail "the failure was not named enoent: $(cat "$wrk/slow.out")" ;;
+esac
+wait_for_state "$slowname.mount" "failed"
+
+# --- 4: the client leaving is not a cancellation ----------------------------
+# The request is sent, the client is killed while the child is still inside its
+# wait, and the unit must still settle on its own.
+timeout 0.2 "$ctl" --socket="$sock" start "$slowname.mount" >/dev/null 2>&1 || true
+n=0
+while :; do
+    line=$("$ctl" --socket="$sock" status "$slowname.mount" 2>&1) || true
+    case $line in
+    "$slowname.mount failed enoent "*) break ;;
+    esac
+    n=$((n + 1))
+    [ "$n" -gt 200 ] && fail "the mount did not settle after its client left: $line"
+    sleep 0.02
+done
+
+# --- and the manager is still there, with a working mount -------------------
+"$ctl" --socket="$sock" restart "$fastname.mount" >/dev/null 2>&1 ||
+    fail "restart of a mount unit failed"
+line=$("$ctl" --socket="$sock" status "$fastname.mount" 2>&1) ||
+    fail "status after restart failed: $line"
+case $line in
+"$fastname.mount mounted ok "*) ;;
+*) fail "after restart the unit said '$line'" ;;
+esac
+grep -qF " $fast " /proc/self/mountinfo ||
+    fail "the restarted mount is not in mountinfo"
+
+echo "mount-async: ok"

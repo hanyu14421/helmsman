@@ -206,6 +206,29 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 开始前先 `stop` 一次：单元在 boot 阶段就已经挂上了，脚本要的不是"也许挂着"，而是一个
 已知的"没挂"起点。
 
+### 挂载在飞：`integration/mount-async.sh`（需要命名空间）
+
+`mount(2)` 通常几毫秒就回来，所以"PID 1 不阻塞"和"`mounting` 看得到"在没有慢挂载之前
+只是关于代码的说法。这一段造一个慢挂载：`What=` 指向一个永远不会出现的设备、`Type=none`
+加 `Options=bind`，内核立刻回 `ENOENT`，而 `DeviceWait=` 让子进程按 100ms 一步把这个
+预算睡完——两秒的窗口，足够测试去戳它。
+
+窗口里问三件事，各对应一条契约：
+
+| 断言 | 为什么不能只靠单测 |
+|---|---|
+| `status` 在这个窗口里读得到 `<unit> mounting ...` | `mounting` 是"请求已进入、答案还没回"的状态；同步实现下这个窗口只有一次系统调用那么长，永远读不到 |
+| 窗口里另发一条 `status <别的单元>`，**1 秒内**必须有答复 | 这是"PID 1 不等"唯一的黑盒证据：管理器若自己调 `mount(2)`，这条命令会排在那两秒后面 |
+| 后台那个 `start` 最终**失败**且词是 `enoent`，`status` 是 `failed enoent` | 对外同步：客户端等到的是落点，不是"请求已受理" |
+| `timeout 0.2 helmsmanctl start` 被杀死之后，单元仍然自己落定成 `failed enoent` | 客户端断开是"没人听答案了"，不是"取消挂载"；取消只有 `stop` |
+| `restart` 一个挂着的单元 → `mounted ok`，`mountinfo` 里那一行在 | restart 对 `.mount` 是两次等待（卸完再挂），不是"发两个请求就走" |
+
+它还顺带钉住一条不显眼的路：单元在 boot 阶段就已经被启动过，`start` 到达时子进程往往
+还在飞，`hs_supervisor_start()` 的 `-EALREADY` 分支必须回 `-EINPROGRESS` 而不是 `0`——
+回 `0` 就是提前交答案（这条是写测试时抓到的真 bug，第一版 `start` 14ms 就答 `ok`，
+而 `status` 还是 `mounting`）。
+
+
 四个变异确认过它真能红：`hs_ctl_reply_event()` 忽略 `has_process`（恒打印 `exit=`）→
 脚本的 `exit=` 断言红，`test-control` 的 `event-line` 也红；`announce()` 恒把
 `has_process` 置 true → `test-announce` 的 `mount-words` 红，脚本同样红；把
@@ -259,7 +282,7 @@ helmsman 当前（M3 前三块完成）：
 | `.timer` 定时触发 | 后缀定 kind、五个触发器、`OnCalendar=` 完整语法 | `test-calendar`（文档里的全部规范化例子逐条比对、非法输入、严格大于、闰年/月末/跨月/星期跳周末、亚秒步长）；`test-timer`（名字双向映射、kind 识别、`AutoStart=false` 下的触发器、无触发器/坏日历/触发器写进 service 的拒绝）；`timer-activation`（真管理器：`OnActiveSec=` 与 `OnBootSec=` 各触发一次、`OnUnitActiveSec=` 周期重复、停止 timer 后不再触发、无同名服务的 timer 只警告）；`timer-persistent`（真管理器：无 stamp 时补跑、2020 年的 stamp 补跑、刚写过的 stamp 不补、`Persistent=no` 不补、补跑后 stamp 被刷新、重启 timer 单元不重复补） |
 | `.socket` 按需激活 | 后缀定 kind、地址解析、fd 经 `$LISTEN_FDS` 传 | `test-socket`（名字双向映射、`hs_unit_name_normalize` 不吞 `.socket`、kind 双向校验、`bind` 的四类坏地址、`0600`/`0666` 两种模式、非阻塞）；`socket-activation`（真管理器：socket 单元自动绑定、第一/第二个连接各得到一次 `pong`、服务读到的 `LISTEN_FDS=1` 且 `LISTEN_PID` 不是管理器、oneshot 停止后 `socket` 仍是 `started`、`stop` 后 socket 文件消失）；`socket-exec-failure`（`ExecStart=` 指向不存在的程序：1.2 秒内 2–8 次、放弃只报一条、放弃后静默、管理器仍在应答）与 `socket-start-failure`（程序是好的、`RuntimeDirectory=` 建不出来：`start-failed` 同样必须进退避，等的是"放弃"那一行而不是日志计数——旧行为每轮清零计数，永远等不到） |
 | `Type=notify` | `$NOTIFY_SOCKET` 的 systemd 协议 | `test-supervise` 两例 + `tests/helpers/notify-ready.c`：`notify-ready`（服务 `starting`、别人 pid 发的 `READY=1` 被拒、服务自己的 `READY=1` 让它 `started`；helper 通过 `HS_NOTIFY_READY` 找到，不写死构建路径）、`notify-never-ready`（从不说话的 `notify` 服务被 `TimeoutStartSec=` 收掉，记 `timed-out`、`signal 9`、fd 归零） |
-| 阻塞调用移出进程（helper） | 无（systemd 为 `mount(2)` 专门 fork helper，理由同样是"PID 1 永远能收尸"） | `test-helper`（6 例：真 errno 穿过管道而不是八位状态；子进程先死记 `-EIO` 而不是成功；调用跑在另一个进程里且它写的东西不会回到父进程；两个在飞可任意顺序认领；未注册的 pid 不被认领；缺参数被拒） |
+| 阻塞调用移出进程（helper） | 无（systemd 为 `mount(2)` 专门 fork helper，理由同样是"PID 1 永远能收尸"） | `test-helper`（6 例：真 errno 穿过管道而不是八位状态；子进程先死记 `-EIO` 而不是成功；调用跑在另一个进程里且它写的东西不会回到父进程；两个在飞可任意顺序认领；未注册的 pid 不被认领；缺参数被拒）+ `mount-async`（真管理器：`DeviceWait=` 把 `mount(2)` 拖成 2 秒，`mounting` 在此期间读得到、同一时刻别的命令照常应答、客户端断开不取消挂载、答案仍是 `enoent`、`restart` 是两次等待）+ 挂起表的生命周期只有一条规矩：连接走了清表项，操作继续 |
 | 模糊测试 | 单文件骨架 | 独立工作流 + 种子语料 + 已抓到真 bug |
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |

@@ -43,6 +43,7 @@ test_sources = files(
   'integration/cgroup-scope.sh',
   'integration/fstab.sh',
   'integration/mount-unit.sh',
+  'integration/mount-async.sh',
   'integration/notify-replacement.sh',
   'integration/notify-user.sh',
   'integration/notify-twice.sh',
@@ -331,6 +332,15 @@ test('dep-failure',
 # them, inside a private user+mount namespace so nothing outside is touched.
 test('mount-unit',
   find_program('integration/mount-unit.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+# The one test that can see a mount in flight: DeviceWait= makes the kernel call
+# slow on purpose, so "mounting" is observable and a blocked manager would fail
+# the status it asks for in the middle of it (DESIGN 10.0.3).
+test('mount-async',
+  find_program('integration/mount-async.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
   suite: 'integration')

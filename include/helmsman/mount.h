@@ -95,13 +95,33 @@ enum hs_mount_reason {
 const char *hs_mount_reason_name(enum hs_mount_reason r);
 
 struct hs_service;
+struct hs_service_config;
+
+/* The same start, in the three pieces it is made of, for a caller that runs
+ * the middle one somewhere else (see helmsman/helper.h). prepare() answers
+ * whether a call is needed at all -- 1 = already there, 0 = call, -errno =
+ * refused; it reads options and the mount table, and cannot hang. call() is
+ * the part that can: make_point() and mount(2)/swapon(2), no manager state,
+ * safe in a child. finish() turns the answer into a reason, a log line and
+ * the after-the-fact check. */
+int hs_mount_unit_prepare(struct hs_service *svc);
+int hs_mount_unit_call(const struct hs_service_config *cfg);
+int hs_mount_unit_finish(struct hs_service *svc, int rc);
+
+/* The stop's three pieces. call_stop() answers 0 = unmounted, 1 = detached
+ * (busy, lazy fallback took the layer), -errno = refused. */
+int hs_mount_unit_prepare_stop(struct hs_service *svc);
+int hs_mount_unit_call_stop(const struct hs_service_config *cfg, bool detach_ok);
+int hs_mount_unit_finish_stop(struct hs_service *svc, int rc);
 
 /* Start or stop the mount this unit calls for, and set svc->mount_reason.
  *
- * Both are synchronous: mount(2) blocks, and DeviceWait= is a bounded sleep in
- * the same call. 0 means the unit is now mounted (start) or unmounted (stop);
- * -errno means it is not, and the reason says which step refused. A .swap unit
- * goes through swapon(2)/swapoff(2) instead. */
+ * These are the straight-line wrappers: prepare, call, finish on one stack. The
+ * supervisor does not use them -- it hands call() to a helper child and answers
+ * a client when the child reports (DESIGN 10.0.3) -- but a caller with no event
+ * loop to keep turning can. 0 means the unit is now mounted (start) or
+ * unmounted (stop); -errno means it is not, and the reason says which step
+ * refused. A .swap unit goes through swapon(2)/swapoff(2) instead. */
 int hs_mount_unit_start(struct hs_service *svc);
 
 /* `detach_ok` is the shutdown override: during shutdown LazyUnmount= is not

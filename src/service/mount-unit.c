@@ -5,40 +5,134 @@
  * It lives beside supervise.c rather than inside it because the supervisor is
  * the state machine, not the place where each kind of unit explains its own
  * body. The call itself (and the reason it failed) is src/mount/unit.c.
+ *
+ * The kernel call runs in a helper child (DESIGN 10.0.3). PID 1 asks and
+ * returns -EINPROGRESS; the answer arrives through the SIGCHLD path like every
+ * other child's, and only then does the unit move. Both halves are needed: the
+ * manager never blocks on mount(2), and a client still gets one answer at the
+ * end of it.
  */
+#include <errno.h>
+
+#include "helmsman/log.h"
+
 #include "supervisor-internal.h"
 
+#include "helmsman/helper.h"
 #include "helmsman/mount.h"
 
-int hs_service_mount_start(struct hs_service *svc)
+/* The child side. `user` is the unit's config, which the fork copied: the child
+ * only reads it, and it must not touch the loop, the service table or a
+ * descriptor the parent still owns. */
+static int mount_in_child(void *user)
 {
-    int rc = hs_mount_unit_start(svc);
+    return hs_mount_unit_call(user);
+}
 
-    if (rc != 0) {
+static int unmount_in_child(void *user)
+{
+    const struct hs_service *svc = user;
+
+    /* mount_detach was written before the fork for exactly this reader: the
+     * child cannot ask whether the machine is shutting down, only what it was
+     * told when it was made. */
+    return hs_mount_unit_call_stop(&svc->cfg, svc->mount_detach);
+}
+
+static void mount_start_done(void *user, int rc)
+{
+    struct hs_service *svc = user;
+
+    svc->mount_helper = NULL;
+    if (hs_mount_unit_finish(svc, rc) != 0) {
         /* failed, with the reason already set: mount(2) said no, or the mount
          * point could not be made, and either way there is nothing to adopt. */
         (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
         hs_service_after_stop(svc);
-        return rc;
+    } else {
+        (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+        hs_supervisor_report_state(svc);
     }
-    (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
-    hs_supervisor_report_state(svc);
     hs_deps_notify(svc->sup);
     hs_supervisor_maybe_quit(svc->sup);
-    return 0;
+    hs_supervisor_unit_settled(svc);
 }
 
-int hs_service_mount_stop(struct hs_service *svc)
+static void mount_stop_done(void *user, int rc)
 {
-    /* During shutdown the key is not consulted: the machine has to be able to
-     * go down even if a unit wrote LazyUnmount=no (DESIGN 11.4). */
-    bool detach_ok = svc->sup && svc->sup->shutting_down;
+    struct hs_service *svc = user;
 
-    (void)hs_mount_unit_stop(svc, detach_ok);
+    svc->mount_helper = NULL;
+    (void)hs_mount_unit_finish_stop(svc, rc);
     /* Either way the unit is no longer mounted by us, so the state is stopped;
      * a busy umount is recorded in mount_reason, where `status` reads it,
      * rather than invented as a fifth state. */
     (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
     hs_service_after_stop(svc);
-    return 0;
+    hs_supervisor_unit_settled(svc);
+}
+
+int hs_service_mount_start(struct hs_service *svc)
+{
+    int rc;
+
+    /* A second start while the first is still in flight joins it: a child is
+     * already asking the kernel about this mount point, and a second mount(2)
+     * would only race it for the same answer. */
+    if (svc->mount_helper)
+        return -EINPROGRESS;
+
+    rc = hs_mount_unit_prepare(svc);
+    if (rc > 0) {
+        (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
+        hs_supervisor_report_state(svc);
+        hs_deps_notify(svc->sup);
+        hs_supervisor_maybe_quit(svc->sup);
+        return 0;
+    }
+    if (rc < 0) {
+        (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
+        hs_service_after_stop(svc);
+        return rc;
+    }
+    rc = hs_helper_spawn(mount_in_child, &svc->cfg, mount_start_done, svc,
+                         &svc->mount_helper);
+    if (rc != 0) {
+        /* No child could be made. Doing the call here would block the loop,
+         * which is the thing the helper exists to prevent; a start that cannot
+         * be attempted is a start that failed. */
+        (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
+        hs_service_after_stop(svc);
+        return rc;
+    }
+    return -EINPROGRESS;
+}
+
+int hs_service_mount_stop(struct hs_service *svc)
+{
+    int rc;
+
+    if (svc->mount_helper)
+        return -EINPROGRESS;
+
+    /* During shutdown the key is not consulted: the machine has to be able to
+     * go down even if a unit wrote LazyUnmount=no (DESIGN 11.4). */
+    svc->mount_detach = svc->sup && svc->sup->shutting_down;
+
+    rc = hs_mount_unit_prepare_stop(svc);
+    if (rc != 0) {
+        /* Nothing to unmount, or the question could not be asked: the unit was
+         * never mounted by this generation either way. */
+        (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
+        hs_service_after_stop(svc);
+        return 0;
+    }
+    rc = hs_helper_spawn(unmount_in_child, svc, mount_stop_done, svc,
+                         &svc->mount_helper);
+    if (rc != 0) {
+        (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
+        hs_service_after_stop(svc);
+        return 0;
+    }
+    return -EINPROGRESS;
 }

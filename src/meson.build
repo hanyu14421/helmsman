@@ -19,6 +19,7 @@ core_sources = files(
   'control/protocol.c',
   'control/server.c',
   'control/commands.c',
+  'control/waits.c',
   'core/clock.c',
   'core/loop.c',
   'core/loop-timer.c',
