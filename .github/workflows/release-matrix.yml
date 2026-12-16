@@ -16,10 +16,12 @@ name: release-matrix
 # "full LTO" has no single spelling. Clang says -flto=full (which is also its
 # default, thin is the special case). GCC has no `full` argument at all --
 # `-flto=full` is rejected outright by cc1 ("unrecognized argument to '-flto='").
-# What GCC calls the same promise is one partition: -flto-partition=one, the
-# whole program in a single WPA run instead of balanced splitting. Both are
-# spelled out per compiler below, because a matrix that silently degrades to
-# no LTO is a matrix that reports success about nothing.
+# What GCC does have is whole-program WPA, which every -flto implies; the number
+# after it is how many LTRANS jobs to run, not whether the program is seen whole.
+# The gcc cell therefore says -flto=2: one WPA pass, two LTRANS jobs matching
+# -j2, and no request for a jobserver that ninja does not hand out. The spelling
+# lives in tools/release-cell.sh next to the reasoning, because a matrix that
+# silently degrades to no LTO is a matrix that reports success about nothing.
 #
 # Warnings are counted, not assumed. -Werror turns our own diagnostics into
 # errors, but it does not cover the linker's `ld: warning:`, and it cannot see
