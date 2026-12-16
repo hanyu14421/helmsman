@@ -289,6 +289,23 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 
 `hs_scope_pids()` 按设计丢掉本进程的 pid（没人有权结束 PID 1 或它自己）。于是夹具里写死一个假 pid（`903`）就有一个必然踩中的窗口：容器里 **测试进程自己的 pid 恰好是 903** 时，整张子树的列表读出来是空的，没人被信号，而失败信息长得像"清扫没动手"，不像"夹具点名了自己"。`test-scope-cgroup` 的 `fp()` 就是这条规则的写法——假 pid 与 `getpid()` 相同时挪开 100000，写进 `cgroup.procs` 的那份用同一个函数，断言里也是它。CI 的 alpine 容器里连中两次（`scope_cannot_leave` 的 `terms`/`kills` 都是 0）。这条不是靠推理定的：把测试进程推到 pid 903 再 exec——`unshare(CLONE_NEWUSER)` 写 uid/gid 映射，再 `unshare(CLONE_NEWPID|CLONE_NEWNS)`，在命名空间里先 fork 901 个短命子进程把 pid 烧到 902，最后一个 exec 测试——旧二进制就在同两行上红，新二进制九例全过。本机直接跑永远复现不了，因为本机的 903 是别的进程。
 
+## 发行版矩阵（`release-matrix`）
+
+手动触发（`workflow_dispatch`，带 `ref`），14 格：ubuntu / arch（含 `menci/archlinuxarm`）/ alpine / chimera × x86-64 / arm64，前三个发行版 gcc 与 clang 都有，chimera 只有 clang（它没有 gcc 包）。每格一个 `--privileged` 容器，`-O3` + 整程序 LTO + `-Werror`，跑完全部测试。它比 `distro-ci`（每次 push、`-O2`）慢且严，是发版前手点的那一道，红是工作项而不是主干坏了。
+
+**红的时候先看诊断摘要，不要先看日志。** 每格失败会把"哪个测试红了、它死在哪个函数、以及三个旋钮各自的结论"写进 run 页面（`evidence/summary-*.md`，由 `Publish the diagnosis` 步骤贴上去）。三个旋钮是 `-O2`+LTO、`-O3` 无 LTO、`-O3`+LTO 动态链接——**四个组合里有几个红，说明是谁的错**：
+
+- 只有一格红（比如只有 `-O3`+static），是这一格的组合问题，看编译器。
+- 三格全红，与优化、LTO、静态链接都无关，回去看代码或测试自己。
+
+这一条判据是换来的，不是想出来的：`test_write_short` 曾经往一个 64 KiB 的数组里读 256 KiB（越界读 192 KiB），glibc 每一格都过——第一次 `write` 早早就短写返回，指针没走到越界处；alpine 的 GCC 15.2 + musl 把它编译成冷区里的 `SIGILL`，`-O2`、`-O3`、有无 LTO、静态与动态**四格全红**。诊断先说明"与旋钮无关"，才没有继续怀疑编译选项。
+
+三个"看着像 bug、其实不是"的形态，都已经在实现里处理过：
+
+- **`docker exec ... sh -euc '...'` 里的撇号**。注释里一个 `compiler's` 就把单引号字符串提前闭合了，后面的行全部跑在 runner 上，`meson setup` 明明已经成功，构建步骤却在 1 秒内死在 `EXPECTED_ARCH: unbound variable`。容器脚本因此放在 `tools/release-cell.sh`，传的是路径。
+- **`-flto-partition=one` 在 alpine 上误编译**。同一个 flag 在 glibc 各发行版全绿，在 alpine 的 GCC 15.2 + musl 上把 `unit-file` 编成 `SIGILL`，`-O2` 和 `-O3`、静态与动态都复现。gcc 这一侧改用 `-flto=2`（一次整程序 WPA、两个 LTRANS job，和 `-j2` 对齐）。
+- **`lto-wrapper: warning: using serial compilation of N LTRANS jobs`**。ninja 不提供 GNU make jobserver，gcc 想并行做 LTRANS 时只能串行并提示一句，命令行关不掉（`-flto=N` 仍要 jobserver，`-flto=jobserver` 要一个我们不存在的 Makefile）。门禁逐字让这一句，别的 `warning:` 照样红，且这句仍打印、仍进摘要。门禁是"零诊断"，不是"零字母 w"。
+
 ## 模糊测试
 
 - 独立工作流 `fuzz.yml`，**只在手动触发时跑**，可选目标与时长（60–3600 秒）。
