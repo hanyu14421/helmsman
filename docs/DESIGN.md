@@ -380,9 +380,13 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 
 **触发器启动的单元不再扇出自己——这是本仓库的刻意偏离。** systemd 允许 `A OnFailure=B`、`B OnFailure=A` 成环；我们不允许，理由不是"系统更喜欢安静"，而是**本管理器没有启动限速**：`A` 失败 → `B` 起 → `B` 失败 → `A` 起 是一个零延迟的 fork 环，`--once` 永远不 settle，日志以飞行速度增长。所以每个服务带一个 `triggered` 位：由触发器拉起的那一代**读一次即清零**，它的结束不再扇出。代价是"B 的失败不会触发 C"，那句话写不出配置文件——这是文档里的代价，不是沉默。
 
+**触发器启动的是"一次启动请求"，不是"把状态改成 STARTED"。** 位置在 `after_stop()` 尾部，走的是 `hs_supervisor_start_with_deps()`，与客户端 `start` 和 socket 激活同一个入口——所以目标在停机中时要排队（`-EBUSY` + `start_pending`），与别人冲突时要等窗口，依赖没上来时要过闸门。直接调 `hs_supervisor_start()` 会让救援单元落到一个还没停完的进程上，`tests/integration/trigger-cascade.sh` 的第一格就是这个（`trigger-target-skips-the-gate` 变异把它红出来）。
+
+**`triggered` 位属于"真的跑起来了的那一代"。** 它在读到点名时置位、在该代结束时读一次清零，所以由触发器拉起的一代不再扇出自己。但如果这次启动在中途被收回——冲突排队时来了 `stop`，或者停止中排队时被取消——目标根本没跑过，这个位就不能留下：留下它等于替目标记了一笔"我是被拉起来的"，而它的下一次真实失败会因此静默不扇出。清除点在 `hs_supervisor_stop()`，与 `start_pending` / `waiting_deps` / `waiting_conflicts` 同一处（`cancelled-trigger-keeps-its-bit` 变异钉住）。这一条是 `e3d97da` 里的真缺陷，只是要"触发 → 排队 → 取消 → 再失败"四步才看得见。
+
 **`OnFailure=` 不改变本单元的结论。** 它不参与 `hs_state_apply()`，失败后的记录、退出原因、`status` 的输出都不变；被拉起的单元自己起不来也只是它自己的一条 `start-failed`。触发器是通知，不是第二个依赖系统。
 
-`tests/integration/trigger.sh` 五格：失败扇出、干净退出扇出、请求的停止不扇出、触发器启动的不再扇出、冲突双向且不共存。第三格与第四格各踩过一个坑，两个都不在代码里：**停一个从未启动过的单元是空操作**，那一格原本"什么都没触发"，所以对任何一个实现都是绿的；**点名一个已经在跑的单元会掩盖触发**，因为下游会跳过"启动一个已启动的单元"，所以那一格换成了一个没被别处点名的目标，两个列表都点名（被杀死的请求性停止在记录里是 `failed`，只写 `OnSuccess=` 是在问错的列表）。`tools/mutate-trigger.py` 五条变异全部被抓：`onfailure-ignored`、`onfailure-fires-on-requested-stop`、`triggered-fires-its-own`、`conflicts-one-way`、`conflicts-not-waited-for`——第一条变异的活口正是第三格那个空操作，改完才堵上。冲突的窗口另有一套：`tests/integration/conflict.sh` 八格（停止窗口、STARTED 也要等、排队不被丢弃、取消的排队不起、三冲突等最后一个、等待是按单元的、冲突在闸门之前但不替代闸门、关机结束等待），`tools/mutate-conflict.py` 四条（`stopping-is-not-a-window`、`wait-not-recorded`、`wake-skips-the-gate`、`wake-on-any-stop`）全部被抓。
+`tests/integration/trigger.sh` 五格：失败扇出、干净退出扇出、请求的停止不扇出、触发器启动的不再扇出、冲突双向且不共存。第三格与第四格各踩过一个坑，两个都不在代码里：**停一个从未启动过的单元是空操作**，那一格原本"什么都没触发"，所以对任何一个实现都是绿的；**点名一个已经在跑的单元会掩盖触发**，因为下游会跳过"启动一个已启动的单元"，所以那一格换成了一个没被别处点名的目标，两个列表都点名（被杀死的请求性停止在记录里是 `failed`，只写 `OnSuccess=` 是在问错的列表）。`tools/mutate-trigger.py` 五条变异全部被抓：`onfailure-ignored`、`onfailure-fires-on-requested-stop`、`triggered-fires-its-own`、`conflicts-one-way`、`conflicts-not-waited-for`——第一条变异的活口正是第三格那个空操作，改完才堵上。冲突的窗口另有一套：`tests/integration/conflict.sh` 八格（停止窗口、STARTED 也要等、排队不被丢弃、取消的排队不起、三冲突等最后一个、等待是按单元的、冲突在闸门之前但不替代闸门、关机结束等待），`tools/mutate-conflict.py` 四条（`stopping-is-not-a-window`、`wait-not-recorded`、`wake-skips-the-gate`、`wake-on-any-stop`）全部被抓。触发器一侧还有 `tests/integration/trigger-cascade.sh` 四格（停机中的目标排队、已失败的目标被重新拉起、两个名字两次启动、取消的触发启动不留痕，后者踩到的正是上面那条 `triggered` 残留），`tools/mutate-trigger.py` 因此从五条涨到七条（新增 `trigger-target-skips-the-gate`、`cancelled-trigger-keeps-its-bit`），7/7 被抓，两个脚本任一红即算抓住。
 
 ---
 

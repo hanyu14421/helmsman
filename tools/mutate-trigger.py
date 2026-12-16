@@ -3,9 +3,10 @@
 
 Conflicts= / OnFailure= / OnSuccess= have no unit-level surface: every one of
 their decisions is made while a live service is coming up or going down, so the
-only judge that can see them is `tests/integration/trigger.sh`. One judge, five
-cells, rebuilt manager and all -- a mutation that compiles but changes an answer
-must make one of those cells fail.
+judges that can see them are `tests/integration/trigger.sh` (what fires) and
+`tests/integration/trigger-cascade.sh` (what happens when the named unit cannot
+simply start). A mutation that compiles but changes an answer must make one of
+those cells fail in at least one of the two.
 
 Every mutation must be killed. Two kinds of failure are reported differently,
 because they mean opposite things:
@@ -68,6 +69,24 @@ MUTATIONS = [
         "    }\n",
         "    (void)hs_conflicts_hold(sup, svc);\n",
     ),
+    (
+        # The named unit is started through the same gate a client's start
+        # goes through. Starting it directly skips both the "already up" answer
+        # and the conflict hold, so a rescue unit lands on top of a stop.
+        "trigger-target-skips-the-gate",
+        "src/service/after-stop.c",
+        "        (void)hs_supervisor_start_with_deps(sup, t);",
+        "        (void)hs_supervisor_start(sup, t);",
+    ),
+    (
+        # The `triggered` bit is set when the name is read, not when the target
+        # runs. A start that is taken back before it happens must not keep the
+        # bit: the target's next failure would then never fire its own trigger.
+        "cancelled-trigger-keeps-its-bit",
+        "src/service/supervise.c",
+        "    svc->triggered = false;\n",
+        "    (void)0;\n",
+    ),
 ]
 
 def run(cmd):
@@ -120,8 +139,12 @@ def main():
         built = run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
         if built.returncode != 0:
             return None, "does not compile"
-        res = run(["sh", "tests/integration/trigger.sh", manager, ctl])
-        return res.returncode != 0, first_failure(res.stdout, res.stderr)
+        for script in ("trigger.sh", "trigger-cascade.sh"):
+            res = run(["sh", "tests/integration/" + script, manager, ctl])
+            if res.returncode != 0:
+                why = first_failure(res.stdout, res.stderr)
+                return True, f"{script}: {why}"
+        return False, ""
 
     try:
         for name, path, old, new in chosen:
@@ -161,8 +184,10 @@ def main():
     green = run(["ninja", "-C", args.build, "src/helmsman",
                  "src/helmsmanctl"]).returncode == 0
     if green:
-        green = run(["sh", "tests/integration/trigger.sh",
-                     manager, ctl]).returncode == 0
+        for script in ("trigger.sh", "trigger-cascade.sh"):
+            if run(["sh", "tests/integration/" + script,
+                    manager, ctl]).returncode != 0:
+                green = False
 
     if not green:
         print("the unmutated suite is red: restore the tree before reading this",

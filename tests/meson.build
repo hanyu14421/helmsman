@@ -89,6 +89,7 @@ test_sources = files(
   'integration/timer-persistent.sh',
   'integration/trigger.sh',
   'integration/conflict.sh',
+  'integration/trigger-cascade.sh',
   'integration/tune.sh',
   'integration/umask.sh',
   'integration/units-dir.sh',
@@ -247,6 +248,12 @@ test('trigger',
 
 test('conflict',
   find_program('integration/conflict.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('trigger-cascade',
+  find_program('integration/trigger-cascade.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
   suite: 'integration')
