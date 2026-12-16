@@ -228,6 +228,16 @@ int hs_cgroup_unit_setup(struct hs_service *svc)
  * the release, a poll on cgroup.events) is the honest way to buy the latency
  * back, at the price of a state machine on the release path -- where a mistake
  * leaves exactly that abandoned directory.
+ *
+ * Where that latency belongs is the other half of the decision. A requested
+ * stop pays it because the alternative is a straggler report about a subtree
+ * that emptied 60ms later: a false statement, and one that costs a generation
+ * of the directory. A shutdown pays it once per released scope, one after
+ * another: a hundred stops, each able to spend its full 200ms, are twenty
+ * seconds before unmounting even begins. So a shared budget for the whole
+ * shutdown (or a timer that retries the release) has a reason to exist on that
+ * path and not on this one -- and the arithmetic only hurts after something
+ * refuses to die under SIGKILL, which is the case that has not been seen yet.
  */
 /* How long a stop waits for a killed subtree to disappear: 40 x 5 ms, and only
  * ever spent in full when something really is still inside. It used to be 20
