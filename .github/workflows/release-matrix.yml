@@ -1,0 +1,301 @@
+name: release-matrix
+
+# The release shape, at its harshest: -O3, whole-program LTO, and -Werror, on
+# every distribution this project claims to support, for both compilers and
+# both architectures.
+#
+# Why this is not distro-ci: distro-ci runs on every push and uses -O2 with
+# LTO, which is the right red line for a commit -- it has to be fast and it has
+# to be about portability. This one is slower (LTO at -O3 links the whole
+# program twice over) and stricter, and it is where the diagnostics that only
+# whole-program optimization can see appear. Making it a per-push gate would
+# mean a new GCC's new warning blocks every commit; run by hand, it is the
+# place to go before a release, and its red is a work item rather than a
+# broken main.
+#
+# "full LTO" has no single spelling. Clang says -flto=full (which is also its
+# default, thin is the special case). GCC has no `full` argument at all --
+# `-flto=full` is rejected outright by cc1 ("unrecognized argument to '-flto='").
+# What GCC calls the same promise is one partition: -flto-partition=one, the
+# whole program in a single WPA run instead of balanced splitting. Both are
+# spelled out per compiler below, because a matrix that silently degrades to
+# no LTO is a matrix that reports success about nothing.
+#
+# Warnings are counted, not assumed. -Werror turns our own diagnostics into
+# errors, but it does not cover the linker's `ld: warning:`, and it cannot see
+# a diagnostic someone marked -Wno-error. So the log is also grepped, and one
+# `warning:` line fails the cell.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA to build"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-matrix-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    name: ${{ matrix.distro }} / ${{ matrix.arch }} / ${{ matrix.cc }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # glibc: Ubuntu and Arch, GCC and Clang. Arch aarch64 has no official
+          # image, so it comes from archlinuxarm (different keyring, same
+          # packages); that is the one image here that is not upstream.
+          - { distro: ubuntu,  image: "ubuntu:24.04",                   arch: x86_64,  cc: gcc,   libc: glibc, static: false, runner: ubuntu-24.04 }
+          - { distro: ubuntu,  image: "ubuntu:24.04",                   arch: x86_64,  cc: clang, libc: glibc, static: false, runner: ubuntu-24.04 }
+          - { distro: ubuntu,  image: "ubuntu:24.04",                   arch: aarch64, cc: gcc,   libc: glibc, static: false, runner: ubuntu-24.04-arm }
+          - { distro: ubuntu,  image: "ubuntu:24.04",                   arch: aarch64, cc: clang, libc: glibc, static: false, runner: ubuntu-24.04-arm }
+          - { distro: arch,    image: "archlinux:base-devel",           arch: x86_64,  cc: gcc,   libc: glibc, static: false, keyring: archlinux,    runner: ubuntu-24.04 }
+          - { distro: arch,    image: "archlinux:base-devel",           arch: x86_64,  cc: clang, libc: glibc, static: false, keyring: archlinux,    runner: ubuntu-24.04 }
+          - { distro: arch,    image: "menci/archlinuxarm:base-devel",  arch: aarch64, cc: gcc,   libc: glibc, static: false, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
+          - { distro: arch,    image: "menci/archlinuxarm:base-devel",  arch: aarch64, cc: clang, libc: glibc, static: false, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
+          # musl: Alpine carries both compilers and the static link, because the
+          # initramfs target must not need a loader.
+          - { distro: alpine,  image: "alpine:edge",                    arch: x86_64,  cc: gcc,   libc: musl,  static: true, runner: ubuntu-24.04 }
+          - { distro: alpine,  image: "alpine:edge",                    arch: x86_64,  cc: clang, libc: musl,  static: true, runner: ubuntu-24.04 }
+          - { distro: alpine,  image: "alpine:edge",                    arch: aarch64, cc: gcc,   libc: musl,  static: true, runner: ubuntu-24.04-arm }
+          - { distro: alpine,  image: "alpine:edge",                    arch: aarch64, cc: clang, libc: musl,  static: true, runner: ubuntu-24.04-arm }
+          # Chimera is Clang-only by construction: there is no GCC package, and
+          # it ships no static libc archives, so it proves the Clang-only musl
+          # path dynamically while Alpine carries the static proof.
+          - { distro: chimera, image: "chimeralinux/chimera:latest",    arch: x86_64,  cc: clang, libc: musl,  static: false, runner: ubuntu-24.04 }
+          - { distro: chimera, image: "chimeralinux/chimera:latest",    arch: aarch64, cc: clang, libc: musl,  static: false, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Record what was asked for
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+          CC_NAME: ${{ matrix.cc }}
+          LIBC: ${{ matrix.libc }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            echo "requested_ref=${{ inputs.ref }}"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "runner_arch=$(uname -m)"
+            echo "distro_channel=$DISTRO"
+            echo "target_arch=$ARCH"
+            echo "compiler=$CC_NAME"
+            echo "target_libc=$LIBC"
+            echo "lto=full"
+            echo "optimization=3"
+            uname -a
+          } | tee evidence/environment.txt
+
+      - name: Start target distribution container
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCH"
+          if [[ "$ARCH" == x86_64 ]]; then
+            platform=linux/amd64
+          else
+            platform=linux/arm64
+          fi
+          container="helmsman-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "DISTRO_CONTAINER=$container" >> "$GITHUB_ENV"
+          docker create --name "$container" --platform "$platform" \
+            --privileged \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "$IMAGE" sh -c 'while :; do sleep 3600; done'
+          docker start "$container"
+
+      - name: Install distribution build dependencies
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          CC_NAME: ${{ matrix.cc }}
+          KEYRING: ${{ matrix.keyring }}
+        run: |
+          set -euo pipefail
+          docker exec -e DISTRO="$DISTRO" -e CC_NAME="$CC_NAME" -e KEYRING="$KEYRING" \
+            "$DISTRO_CONTAINER" sh -euc '
+              case "$DISTRO" in
+                ubuntu)
+                  export DEBIAN_FRONTEND=noninteractive
+                  apt-get update
+                  apt-get install -y --no-install-recommends \
+                    gcc clang lld llvm meson ninja-build pkg-config python3 \
+                    ca-certificates
+                  ;;
+                alpine)
+                  apk update
+                  apk add build-base clang lld llvm meson ninja bash \
+                    coreutils linux-headers pkgconf
+                  ;;
+                chimera)
+                  # Clang-only: asking for gcc here would fail the cell for a
+                  # reason that has nothing to do with our code.
+                  apk update
+                  apk add base-devel llvm-clang llvm-clang-devel llvm-lld \
+                    llvm-runtimes-devel meson ninja bash pkgconf
+                  ;;
+                arch)
+                  sed -i "s/^#DisableSandbox/DisableSandbox/" /etc/pacman.conf
+                  pacman-key --init
+                  pacman-key --populate "$KEYRING"
+                  pacman -Syu --noconfirm --needed \
+                    gcc clang llvm lld meson ninja pkgconf
+                  ;;
+                *) echo "unsupported distro: $DISTRO" >&2; exit 2 ;;
+              esac
+              echo "toolchain for $CC_NAME:"
+              meson --version
+              ninja --version
+              if [ "$CC_NAME" = gcc ]; then gcc --version | head -1
+              else clang --version | head -1; fi
+            ' 2>&1 | tee evidence/install.log
+
+      - name: Confirm the libc this cell claims
+        shell: bash
+        env:
+          LIBC: ${{ matrix.libc }}
+        run: |
+          set -euo pipefail
+          docker exec "$DISTRO_CONTAINER" sh -euc '
+            if ldd /bin/sh 2>/dev/null | grep -q musl; then actual=musl; else actual=glibc; fi
+            echo "detected_libc=$actual"
+            test "$actual" = "'"$LIBC"'"
+          ' 2>&1 | tee evidence/libc.log
+
+      - name: Build at -O3 with full LTO and run every test
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+          CC_NAME: ${{ matrix.cc }}
+          STATIC: ${{ matrix.static }}
+        run: |
+          set -euo pipefail
+          log="evidence/build-$DISTRO-$ARCH-$CC_NAME.log"
+          docker exec -e DISTRO="$DISTRO" -e EXPECTED_ARCH="$ARCH" \
+            -e CC_NAME="$CC_NAME" -e STATIC="$STATIC" \
+            "$DISTRO_CONTAINER" sh -euc '
+              actual="$(uname -m)"
+              test "$actual" = "$EXPECTED_ARCH"
+
+              case "$CC_NAME" in
+                gcc)
+                  export CC=gcc
+                  unset AR RANLIB
+                  # GCC has no -flto=full; one partition is the same promise.
+                  lto="-flto-partition=one"
+                  ;;
+                clang)
+                  export CC=clang
+                  if command -v llvm-ar >/dev/null 2>&1; then
+                    export AR=llvm-ar RANLIB=llvm-ranlib
+                  fi
+                  # Bitcode in the objects, so the linker has to be lld.
+                  export LDFLAGS=-fuse-ld=lld
+                  lto="-flto=full"
+                  ;;
+                *) echo "unsupported compiler: $CC_NAME" >&2; exit 2 ;;
+              esac
+
+              bdir="bdir/release-$EXPECTED_ARCH-$CC_NAME"
+              echo "::group::$DISTRO / $EXPECTED_ARCH / $CC_NAME / -O3 / $lto"
+              meson setup "$bdir" --buildtype=release -Doptimization=3 \
+                -Db_lto=true -Dwerror=true -Dtests=true \
+                -Dstatic_link="$STATIC" \
+                -Dc_args="$lto" -Dc_link_args="$lto"
+
+              # The matrix is about LTO, so prove the flags reached the build:
+              # a silently ignored -Db_lto would report success about -O3 alone.
+              grep -q -- "-O3"  "$bdir/build.ninja" || { echo "-O3 did not reach the build" >&2; exit 1; }
+              grep -q -- "-flto" "$bdir/build.ninja" || { echo "LTO did not reach the build" >&2; exit 1; }
+
+              # Two logs on purpose: the compiler's output is what "no
+              # warnings" is about, while a test log legitimately contains the
+              # manager saying "warning: KillMode=control-group". Keeping them
+              # apart is the difference between a gate and a grep that always
+              # fires.
+              clog="evidence/compile-$EXPECTED_ARCH-$CC_NAME.log"
+              tlog="evidence/test-$EXPECTED_ARCH-$CC_NAME.log"
+
+              if ! meson compile -C "$bdir" -j2 >"$clog" 2>&1; then
+                cat "$clog"; exit 1
+              fi
+              cat "$clog"
+              if ! meson test -C "$bdir" --print-errorlogs --num-processes 2 \
+                   >"$tlog" 2>&1; then
+                cat "$tlog"; exit 1
+              fi
+              tail -n 12 "$tlog"
+              echo "::endgroup::"
+            '
+
+          # Judge the compiler, not the program's own log lines: `warning:` here
+          # is gcc/clang/ld. -Werror turns our diagnostics into errors, but not
+          # the linker's, and not anything marked -Wno-error -- which is why
+          # this count exists at all. meson's own `WARNING:` is also fatal: it
+          # is how an option this file spells wrong announces itself, and a
+          # matrix that silently lost -Db_lto would still be green.
+          shopt -s nullglob
+          for f in evidence/compile-*.log; do
+            if grep -n "warning:" "$f"; then
+              echo "::error::$f: a warning was emitted in a matrix that forbids them" >&2
+              exit 1
+            fi
+            if grep -n "^WARNING:" "$f"; then
+              echo "::error::$f: meson rejected or ignored a setting" >&2
+              exit 1
+            fi
+          done
+
+      - name: Verify the static binary has no loader
+        if: matrix.static
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec "$DISTRO_CONTAINER" sh -euc '
+            bin="$(find bdir -type f -name helmsman -perm -u+x | head -1)"
+            test -n "$bin"
+            echo "checking $bin"
+            if readelf -l "$bin" | grep -q INTERP; then
+              echo "expected a static binary, found a PT_INTERP:" >&2
+              readelf -l "$bin" | grep -A1 INTERP >&2
+              exit 1
+            fi
+            echo "static: no PT_INTERP"
+          ' 2>&1 | tee evidence/static.log
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.distro }}-${{ matrix.arch }}-${{ matrix.cc }}
+          path: evidence/
+          if-no-files-found: warn
+
+      - name: Remove the target container
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${DISTRO_CONTAINER:-}" ]]; then
+            docker rm -f "$DISTRO_CONTAINER" || true
+          fi
