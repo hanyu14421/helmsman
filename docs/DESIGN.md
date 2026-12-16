@@ -783,6 +783,8 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **身份用 starttime 绑定，不用 PID**。PID 是内核对名字的复用，不是身份。启动进程自己的 starttime（`/proc/<pid>/stat` 第 22 字段）就是上界：daemon 是它 fork 的，不可能比它更早存在。两个数出自同一个字段，是同一只钟的同一种度量，所以**不需要容差**——早哪怕一个 tick，它就是启动之前就已经在跑的进程，也就是仅有的两种坏情况：上一次开机留下的 pid 文件，或内核把号发给了别人。采纳时把 daemon 的 starttime 记进 `main_start_ticks`。
 
+相等是允许的：launcher 自己那一 tick 里 fork 出来的 daemon 仍然是它的孩子。代价是"同一 tick 里的陌生人"与 daemon 在时间上不可分——这在快速机器上不是理论问题：管理器自己就可能和 launcher 同 tick，于是"管理器写了一肚子自己的 pid"会被时间判据接受。所以**管理器按名字排除**：`pid == getpid()` 是独立于时间的一条拒绝，因为放它过去的后果是一次 stop 给自己发信号。
+
 **停止前再比一次，而且是精确相等**。停止时要发信号的是"这个号"，而号可能已经换了主人：daemon 刚死、内核把号发给一个无关进程。所以 `begin_stop` 与 `ExecStop=` 退出之后各查一次 `hs_forking_check_main()`：
 
 - 号码还是那个进程 → 照常发信号
@@ -803,7 +805,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **不做的**：不做 systemd 的 `GuessMainPID=`（猜出来的 pid 正是这一节要拒绝的东西）；不检测"是不是真的 daemonize 了"（`setsid`、双 fork 都无所谓，pid 文件说谁就是谁）；不因为采纳失败就去杀进程树里"看起来像"的那个——`KillMode=` 只管已采纳的那一代。
 
-`tests/integration/forking.sh` 二十格，每格一个"谁是单元"的回答：正常交接与停止、启动进程非零退出、pid 文件从不出现、pid 已是尸体、pid 比启动更早（**并且断言那个进程没被信号打到**）、启动进程还活着时被 stop、daemon 自己退出且不被记成收养、空文件等出 pid、启动进程死于信号、等待中被 stop、内容不是 pid、外层父进程还活着因而无法收养的 daemon（stop 时才发现它没了）、隔两代的 daemon、路径是目录、路径是 `/dev/zero`、第二代重启后仍能停、采纳后 `ExecStartPost=` 失败要把 daemon 一起结束、超时后才出现的 pid（**断言状态仍是 failed 且 stop 不碰它**）、pid 文件里写的是管理器自己（**断言管理器活下来了**）、上一个 generation 的身份不带到下一个（**第二代启动进程还活着时被 stop 必须真的被结束**）。
+`tests/integration/forking.sh` 二十格，每格一个"谁是单元"的回答：正常交接与停止、启动进程非零退出、pid 文件从不出现、pid 已是尸体、pid 比启动更早（**并且断言那个进程没被信号打到**）、启动进程还活着时被 stop、daemon 自己退出且不被记成收养、空文件等出 pid、启动进程死于信号、等待中被 stop、内容不是 pid、外层父进程还活着因而无法收养的 daemon（stop 时才发现它没了）、隔两代的 daemon、路径是目录、路径是 `/dev/zero`、第二代重启后仍能停、采纳后 `ExecStartPost=` 失败要把 daemon 一起结束、超时后才出现的 pid（**断言状态仍是 failed 且 stop 不碰它**）、pid 文件里写的是管理器自己（按名字拒绝，**断言管理器活下来了**；这一格在快速机器上正是被时间判据放过去的那个洞）、上一个 generation 的身份不带到下一个（**第二代启动进程还活着时被 stop 必须真的被结束**）。
 
 `tests/unit/test-forking.c` 管纸面那一半：缺 `PIDFile=`、相对路径、`Accept=yes`、错配的 WARN，pid 文件的十种形状（无换行、CRLF、前导零、`pid_max` 两端、粘了字母、两个数字、超长、目录、`/dev/zero`），以及 starttime 比对的四个边界（相等、差一个 tick、未记录、已被 reap）。
 

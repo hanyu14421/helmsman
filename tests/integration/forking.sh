@@ -512,7 +512,7 @@ kill -KILL "$late" 2>/dev/null || true
 "$ctl" --socket="$sock" start selfnamed.service >/dev/null 2>&1 ||
     fail "could not start selfnamed.service"
 wait_state "selfnamed.service=failed"
-grep -q "names pid $mgr, which began before this start did" "$log" ||
+grep -q "names pid $mgr, which is this manager" "$log" ||
     fail "the manager's own pid in a pid file was not refused"
 kill -0 "$mgr" 2>/dev/null ||
     fail "the manager did not survive a pid file naming it"

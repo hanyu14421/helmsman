@@ -114,6 +114,11 @@ int hs_forking_read_pid(const char *path, pid_t *out)
  * a process that was already running when this start began, which is exactly
  * the two cases that matter: a pid file left by an earlier generation, and a
  * number the kernel has given to somebody else.
+ *
+ * Equality is allowed on purpose: a daemon forked inside the launcher's own
+ * tick is still the launcher's child. On a fast machine the *manager* can
+ * share that tick with the launcher, which would make it indistinguishable
+ * from the daemon by time alone -- so it is excluded by name, below.
  */
 static enum hs_forking_pid pid_verdict(const struct hs_service *svc, pid_t pid,
                                        unsigned long long *ticks_out)
@@ -257,6 +262,18 @@ static void look(struct hs_service *svc)
         fail_start(svc, detail);
         return;
     }
+    if (pid == getpid()) {
+        /* The one process a service is never allowed to be. Time cannot say
+         * so on a fast machine -- see the note on pid_verdict() -- and the
+         * consequence of getting it wrong is a stop that signals the manager
+         * itself. */
+        (void)snprintf(detail, sizeof(detail),
+                       "PIDFile= %s names pid %ld, which is this manager: the "
+                       "unit is not the process supervising it",
+                       svc->cfg.pid_file, (long)pid);
+        fail_start(svc, detail);
+        return;
+    }
     switch (pid_verdict(svc, pid, &ticks)) {
     case HS_FORKING_PID_GONE:
         (void)snprintf(detail, sizeof(detail),
@@ -346,6 +363,13 @@ void hs_forking_stop_before_adopt(struct hs_service *svc)
     cancel_retry(svc);
     if (!svc->cfg.pid_file || hs_forking_read_pid(svc->cfg.pid_file, &pid) != 0)
         return;
+    if (pid == getpid()) {
+        hs_log(HS_LOG_NOTICE,
+               "service %s: the pid in %s is this manager; the stop will not "
+               "signal it",
+               svc->name, svc->cfg.pid_file);
+        return;
+    }
     if (pid_verdict(svc, pid, &ticks) != HS_FORKING_PID_MAIN) {
         hs_log(HS_LOG_NOTICE,
                "service %s: the pid in %s is not this start's daemon; the stop "
