@@ -123,7 +123,13 @@ int hs_service_mount_start(struct hs_service *svc)
     if (rc != 0) {
         /* No child could be made. Doing the call here would block the loop,
          * which is the thing the helper exists to prevent; a start that cannot
-         * be attempted is a start that failed. */
+         * be attempted is a start that failed.
+         *
+         * The reason has to be set here too: `status` prints it, and a unit
+         * that failed without one reads `failed ok`, which is the one sentence
+         * a reader cannot act on. A boot that starts nine .mount units at once
+         * is enough to fill the eight-slot table. */
+        svc->mount_reason = HS_MOUNT_NOSPAWN;
         (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
         hs_service_after_stop(svc);
         return rc;
@@ -159,6 +165,11 @@ int hs_service_mount_stop(struct hs_service *svc)
     rc = hs_helper_spawn(unmount_in_child, svc, mount_stop_done, svc,
                          &svc->mount_helper);
     if (rc != 0) {
+        /* The same resource failure on the way out, and the honest report is
+         * `unmounted nospawn`: the state machine has four states and no fifth
+         * one for "still mounted but nobody could ask", so the reason carries
+         * it -- `ok` here would claim an unmount that did not happen. */
+        svc->mount_reason = HS_MOUNT_NOSPAWN;
         (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
         hs_service_after_stop(svc);
         return 0;

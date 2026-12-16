@@ -52,7 +52,13 @@ int hs_helper_spawn(hs_helper_fn fn, void *fn_user, hs_helper_done done,
 pid_t hs_helper_pid(const struct hs_helper *h);
 
 /* Ask a child to end. The answer still arrives through hs_helper_claim(), as
- * -EIO if it never wrote one. */
+ * -EIO if it never wrote one.
+ *
+ * SIGKILL is the only signal that works. The supervisor blocks SIGTERM and
+ * SIGINT for its signalfd (supervise.c), and a child that never exec'd
+ * inherits that mask: hs_helper_kill(h, SIGTERM) returns 0, the signal stays
+ * pending in the child forever, and a mount(2) stuck on a dead server never
+ * notices it. Ask for SIGKILL, or expect silence. */
 int hs_helper_kill(struct hs_helper *h, int sig);
 
 /* Called by the reap path for a pid the service tables do not know. Reads the

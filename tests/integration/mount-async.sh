@@ -12,7 +12,11 @@
 #      would make the status below time out;
 #   3. the answer still arrives, and it is the same one the immediate path would
 #      give: `failed enoent`;
-#   4. a client that goes away does not cancel the mount; only a stop does.
+#   4. a client that goes away does not cancel the mount; only a stop does;
+#   5. two clients waiting on the same unit both get an answer. One settle, two
+#      waiters is the shape that a single-waiter sink loses: the first gets its
+#      reply, the second is held forever, and the unit looks perfectly settled
+#      the whole time.
 #
 # Runs in a private user+mount namespace like mount-unit.sh: no privilege, and
 # the machine's mount table is never touched.
@@ -141,6 +145,38 @@ while :; do
     [ "$n" -gt 200 ] && fail "the mount did not settle after its client left: $line"
     sleep 0.02
 done
+
+# --- 5: two clients on one unit, one settling -------------------------------
+# The start is in its DeviceWait= sleep; the stop arrives behind it and also has
+# to wait, because the mount's child is still deciding whether there is
+# anything to take down (DESIGN 10.5). When it settles, both connections are
+# owed an answer -- and the settle sink fires once.
+timeout 6 "$ctl" --socket="$sock" start "$slowname.mount" \
+    >"$wrk/two-start.out" 2>&1 &
+two_start=$!
+wait_for_state "$slowname.mount" "mounting"
+timeout 6 "$ctl" --socket="$sock" stop "$slowname.mount" \
+    >"$wrk/two-stop.out" 2>&1 &
+two_stop=$!
+
+rc_start=0
+rc_stop=0
+wait "$two_start" || rc_start=$?
+wait "$two_stop" || rc_stop=$?
+
+# 124 is timeout(1): the client was still waiting when the clock ran out.
+[ "$rc_start" -ne 124 ] ||
+    fail "the start client was never answered (12s)"
+[ "$rc_stop" -ne 124 ] ||
+    fail "the stop client was never answered: one settle, two waiters"
+[ -s "$wrk/two-stop.out" ] ||
+    fail "the stop client was answered with silence"
+# The stop was satisfied by the refusal, so the unit has to say so, and nothing
+# may be mounted at the point.
+wait_for_state "$slowname.mount" "unmounted"
+if grep -qF " $slow " /proc/self/mountinfo; then
+    fail "the unit settled unmounted with a mount still at $slow"
+fi
 
 # --- and the manager is still there, with a working mount -------------------
 "$ctl" --socket="$sock" restart "$fastname.mount" >/dev/null 2>&1 ||

@@ -421,7 +421,7 @@ static void test_reason_names(void)
     const char *seen[32];
     int n = 0;
 
-    for (r = HS_MOUNT_OK; r <= HS_MOUNT_EIO; r++) {
+    for (r = HS_MOUNT_OK; r <= HS_MOUNT_NOSPAWN; r++) {
         const char *name = hs_mount_reason_name(r);
         int i;
 

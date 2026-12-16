@@ -20,17 +20,6 @@
 
 #include "internal.h"
 
-static struct hs_ctl_wait *wait_for(struct hs_control *ctl, const char *unit)
-{
-    size_t i;
-
-    for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
-        if (ctl->waits[i].used && strcmp(ctl->waits[i].unit, unit) == 0)
-            return &ctl->waits[i];
-    }
-    return NULL;
-}
-
 struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
                                     unsigned long id, const char *unit,
                                     enum hs_ctl_wait_want want)
@@ -88,31 +77,49 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
                        void *user)
 {
     struct hs_control *ctl = user;
-    struct hs_ctl_wait *w;
-    char why[HS_CTL_LINE_MAX];
+    size_t i;
 
     (void)sup;
-    w = wait_for(ctl, svc->name);
-    if (!w)
-        return;
-    if (w->want == HS_CTL_WAIT_RESTART) {
-        int rc;
+    /*
+     * Walk the table; do not ask for "the" waiter.
+     *
+     * One unit can owe an answer to more than one client. A slow mount with a
+     * start waiting is enough: the administrator's stop arrives behind it, the
+     * unit settles, and only the first connection gets a reply -- the settle
+     * sink fires once per settling, so there is no second chance, and the
+     * second client hangs for as long as it is willing to. The state machine is
+     * fine; the client is what is stuck, which is why only an end-to-end test
+     * sees it.
+     *
+     * Walking also bounds the restart path: a waiter that turns into a start
+     * (HS_CTL_WAIT_RESTART, -EINPROGRESS from the unmount's child handing over
+     * to the mount's) stays in its slot, but the cursor has passed it, so this
+     * round cannot pick it up again and call itself in a loop.
+     */
+    for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
+        struct hs_ctl_wait *w = &ctl->waits[i];
+        char why[HS_CTL_LINE_MAX];
 
-        /* The unmount settled; the start is the second half of the same
-         * request, and it waits the same way. */
-        w->want = HS_CTL_WAIT_START;
-        rc = hs_ctl_do_start(ctl, svc->name, why, sizeof(why));
-        if (rc == -EINPROGRESS)
-            return;
-        wait_answer(ctl, w, rc == 0, rc == 0 ? "ok" : why);
-        return;
-    }
-    if (w->want == HS_CTL_WAIT_START) {
-        bool ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
+        if (!w->used || strcmp(w->unit, svc->name) != 0)
+            continue;
+        if (w->want == HS_CTL_WAIT_RESTART) {
+            int rc;
 
-        wait_answer(ctl, w, ok, ok ? "ok" : why);
-        return;
+            /* The unmount settled; the start is the second half of the same
+             * request, and it waits the same way. */
+            w->want = HS_CTL_WAIT_START;
+            rc = hs_ctl_do_start(ctl, svc->name, why, sizeof(why));
+            if (rc == -EINPROGRESS)
+                continue;
+            wait_answer(ctl, w, rc == 0, rc == 0 ? "ok" : why);
+            continue;
+        }
+        if (w->want == HS_CTL_WAIT_START) {
+            bool ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
+
+            wait_answer(ctl, w, ok, ok ? "ok" : why);
+            continue;
+        }
+        wait_answer(ctl, w, true, "ok");
     }
-    wait_answer(ctl, w, true, "ok");
 }
-

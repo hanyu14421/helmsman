@@ -94,7 +94,9 @@ const char *hs_mount_reason_name(enum hs_mount_reason r)
     case HS_MOUNT_DETACHED:
         return "detached";
     case HS_MOUNT_EIO:
-        break;
+        return "eio";
+    case HS_MOUNT_NOSPAWN:
+        return "nospawn";
     }
     return "eio";
 }

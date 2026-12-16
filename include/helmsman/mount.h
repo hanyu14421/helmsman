@@ -90,6 +90,11 @@ enum hs_mount_reason {
     HS_MOUNT_NOTMOUNTED,
     HS_MOUNT_DETACHED, /* busy, and the lazy fallback took the last layer */
     HS_MOUNT_EIO,
+    /* The call never reached the kernel: no child could be made (the helper
+     * table was full, or fork failed). Separate from EIO on purpose -- EIO is
+     * "the child ran and said nothing", and telling those two apart is the
+     * difference between a process-resource problem and a kernel answer. */
+    HS_MOUNT_NOSPAWN,
 };
 
 const char *hs_mount_reason_name(enum hs_mount_reason r);

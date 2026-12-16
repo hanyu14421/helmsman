@@ -195,7 +195,7 @@ namespace（root 走 `CLONE_NEWNS`；非 root 先 `CLONE_NEWUSER` 并把 uid/gid
 | `stop-detaches-when-shutdown` | 打开挂载点里的文件造 `EBUSY`：`detach_ok=false` 时失败且 reason = `ebusy`；`=true`（关机）时成功且 reason = `detached` |
 | `swap-needs-a-device` | `HS_SKIP`：swap 要真的块设备或带签名的 swap 文件，命名空间里没有 |
 | `swap-is-a-mount` 的第三条 | swap 写 `[Service]`（`Restart=`）被拒，与 `.mount` 同一条规则：一个 `[Mount]` 段不因 `Type=` 不同而有两套重试语义 |
-| `reason-names` | 12 个 reason 每个都有非空名字、且两两不同（`status` 打印这些，同一个"失败"两种拼法是等着被报的 bug） |
+| `reason-names` | 13 个 reason 每个都有非空名字、且两两不同（`status` 打印这些，同一个"失败"两种拼法是等着被报的 bug） |
 
 四个变异确认过这组能红：把 adopt 分支短路（`if (false)`）→ `start-adopts-and-drifts` 红；
 让 `make_point()` 直接返回 0 → `start-missing-parent` 仍绿，但 `start-makes-point` 红
@@ -247,6 +247,7 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 | 后台那个 `start` 最终**失败**且词是 `enoent`，`status` 是 `failed enoent` | 对外同步：客户端等到的是落点，不是"请求已受理" |
 | `timeout 0.2 helmsmanctl start` 被杀死之后，单元仍然自己落定成 `failed enoent` | 客户端断开是"没人听答案了"，不是"取消挂载"；取消只有 `stop` |
 | `restart` 一个挂着的单元 → `mounted ok`，`mountinfo` 里那一行在 | restart 对 `.mount` 是两次等待（卸完再挂），不是"发两个请求就走" |
+| 慢挂载进行中，`start` 与 `stop` **两个客户端同时在等同一个单元**：两个都在 6 秒内拿到答复，单元落定 `unmounted`，挂载点没有东西 | 落定事件每次收敛只发一次，而等待者可以是两个（`start` 在飞时管理员敲 `stop`）。"只答第一个"的实现里，状态机全程正确、单元也真收敛了，坏掉的只有第二个连接——它会一直挂着，看起来像机器死了。这个形状只有端到端能看见 |
 
 它还顺带钉住一条不显眼的路：单元在 boot 阶段就已经被启动过，`start` 到达时子进程往往
 还在飞，`hs_supervisor_start()` 的 `-EALREADY` 分支必须回 `-EINPROGRESS` 而不是 `0`——
@@ -254,7 +255,7 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 而 `status` 还是 `mounting`）。
 
 
-四个变异确认过它真能红：`hs_ctl_reply_event()` 忽略 `has_process`（恒打印 `exit=`）→
+五个变异确认过它真能红：把 `hs_ctl_on_settled()` 回到"找到第一个匹配就答"（循环体里三处 `continue` 改 `break`）→ 双客户端那一行红，报的是 "the stop client was never answered"；`hs_ctl_reply_event()` 忽略 `has_process`（恒打印 `exit=`）→
 脚本的 `exit=` 断言红，`test-control` 的 `event-line` 也红；`announce()` 恒把
 `has_process` 置 true → `test-announce` 的 `mount-words` 红，脚本同样红；把
 `hs_service_mount_stop()` 里的 `hs_mount_unit_stop()` 删掉 → 脚本在 `stop` 之后的
@@ -331,7 +332,7 @@ helmsman 当前（M3 前三块完成）：
 | `.timer` 定时触发 | 后缀定 kind、五个触发器、`OnCalendar=` 完整语法 | `test-calendar`（文档里的全部规范化例子逐条比对、非法输入、严格大于、闰年/月末/跨月/星期跳周末、亚秒步长）；`test-timer`（名字双向映射、kind 识别、`AutoStart=false` 下的触发器、无触发器/坏日历/触发器写进 service 的拒绝）；`timer-activation`（真管理器：`OnActiveSec=` 与 `OnBootSec=` 各触发一次、`OnUnitActiveSec=` 周期重复、停止 timer 后不再触发、无同名服务的 timer 只警告）；`timer-persistent`（真管理器：无 stamp 时补跑、2020 年的 stamp 补跑、刚写过的 stamp 不补、`Persistent=no` 不补、补跑后 stamp 被刷新、重启 timer 单元不重复补） |
 | `.socket` 按需激活 | 后缀定 kind、地址解析、fd 经 `$LISTEN_FDS` 传 | `test-socket`（名字双向映射、`hs_unit_name_normalize` 不吞 `.socket`、kind 双向校验、`bind` 的四类坏地址、`0600`/`0666` 两种模式、非阻塞）；`socket-activation`（真管理器：socket 单元自动绑定、第一/第二个连接各得到一次 `pong`、服务读到的 `LISTEN_FDS=1` 且 `LISTEN_PID` 不是管理器、oneshot 停止后 `socket` 仍是 `started`、`stop` 后 socket 文件消失）；`socket-exec-failure`（`ExecStart=` 指向不存在的程序：1.2 秒内 2–8 次、放弃只报一条、放弃后静默、管理器仍在应答）与 `socket-start-failure`（程序是好的、`RuntimeDirectory=` 建不出来：`start-failed` 同样必须进退避，等的是"放弃"那一行而不是日志计数——旧行为每轮清零计数，永远等不到） |
 | `Type=notify` | `$NOTIFY_SOCKET` 的 systemd 协议 | `test-supervise` 两例 + `tests/helpers/notify-ready.c`：`notify-ready`（服务 `starting`、别人 pid 发的 `READY=1` 被拒、服务自己的 `READY=1` 让它 `started`；helper 通过 `HS_NOTIFY_READY` 找到，不写死构建路径）、`notify-never-ready`（从不说话的 `notify` 服务被 `TimeoutStartSec=` 收掉，记 `timed-out`、`signal 9`、fd 归零） |
-| 阻塞调用移出进程（helper） | 无（systemd 为 `mount(2)` 专门 fork helper，理由同样是"PID 1 永远能收尸"） | `test-helper`（7 例：真 errno 穿过管道而不是八位状态；子进程先死记 `-EIO` 而不是成功；调用跑在另一个进程里且它写的东西不会回到父进程；两个在飞可任意顺序认领；未注册的 pid 不被认领；缺参数被拒；子进程看不到父进程打开的描述符——这里没有 `exec`，`FD_CLOEXEC` 不会生效，不显式关闭的话一个卡住的 helper 会一直持有控制 socket）+ `mount-async`（真管理器：`DeviceWait=` 把 `mount(2)` 拖成 2 秒，`mounting` 在此期间读得到、同一时刻别的命令照常应答、客户端断开不取消挂载、答案仍是 `enoent`、`restart` 是两次等待）+ 挂起表的生命周期只有一条规矩：连接走了清表项，操作继续 |
+| 阻塞调用移出进程（helper） | 无（systemd 为 `mount(2)` 专门 fork helper，理由同样是"PID 1 永远能收尸"） | `test-helper`（7 例：真 errno 穿过管道而不是八位状态；子进程先死记 `-EIO` 而不是成功；调用跑在另一个进程里且它写的东西不会回到父进程；两个在飞可任意顺序认领；未注册的 pid 不被认领；缺参数被拒；子进程看不到父进程打开的描述符——这里没有 `exec`，`FD_CLOEXEC` 不会生效，不显式关闭的话一个卡住的 helper 会一直持有控制 socket）+ `mount-async`（真管理器：`DeviceWait=` 把 `mount(2)` 拖成 2 秒，`mounting` 在此期间读得到、同一时刻别的命令照常应答、客户端断开不取消挂载、答案仍是 `enoent`、`restart` 是两次等待）+ 挂起表的生命周期只有两条规矩：连接走了清表项、操作继续；一次收敛答复**所有**等这个单元的连接（`mount-async` 的双客户端一行就是它）；`hs_helper_kill()` 只认 `SIGKILL`——`SIGTERM`/`SIGINT` 被 supervisor 为 signalfd 屏蔽，没有 `exec` 的子进程继承了这份 mask，发过去只会静默地停在待处理里（`helper.h` 写了这条） |
 | 模糊测试 | 单文件骨架 | 独立工作流 + 种子语料 + 已抓到真 bug |
 | 故障注入 | 无 | 有（分配器接缝） |
 | 虚拟时钟 | 无 | 有 |
