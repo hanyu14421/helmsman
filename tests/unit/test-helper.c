@@ -12,6 +12,7 @@
 #include "framework/hs_test.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,17 @@ static int returns(void *user)
 {
     scratch = 99;
     return *(int *)user;
+}
+
+/* Does the child still see a descriptor the parent had open? Answering with
+ * the errno is the only way to tell "closed" from "nobody looked". */
+static int sees_fd(void *user)
+{
+    int fd = *(int *)user;
+
+    if (fcntl(fd, F_GETFD) < 0)
+        return -errno;
+    return 0;
 }
 
 static int never(void *user)
@@ -144,6 +156,23 @@ static void child_is_a_child(void)
     HS_EQ_I64(s.child, 0);
 }
 
+static void no_inherited_fds(void)
+{
+    struct hs_helper *h = NULL;
+    struct seen s = { 0, 0, 0 };
+    int fd = open("/dev/null", O_RDONLY);
+
+    HS_CHECK(fd > 2);
+    HS_EQ_I64(hs_helper_spawn(sees_fd, &fd, remember, &s, &h), 0);
+    wait_for(hs_helper_pid(h));
+    HS_CHECK(hs_helper_claim(hs_helper_pid(h)));
+    /* No exec means FD_CLOEXEC never fires: without the close in the child,
+     * this descriptor -- and the control socket, and every client connection
+     * -- would be held for as long as mount(2) refuses to return. */
+    HS_EQ_I64(s.rc, -EBADF);
+    (void)close(fd);
+}
+
 static void two_at_once(void)
 {
     struct hs_helper *a = NULL, *b = NULL;
@@ -197,6 +226,7 @@ static const struct hs_test_case cases[] = {
     { "answer", answer },
     { "no-answer", no_answer },
     { "child-is-a-child", child_is_a_child },
+    { "no-inherited-fds", no_inherited_fds },
     { "two-at-once", two_at_once },
     { "not-ours", not_ours },
     { "refuses", refuses_without_arguments },

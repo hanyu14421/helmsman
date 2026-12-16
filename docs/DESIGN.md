@@ -661,6 +661,8 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **第六类子进程不属于任何服务：`hs_helper` 的那个。** `include/helmsman/helper.h` 把一次可能阻塞的调用放进子进程，答案走管道——不是退出状态，因为 `EPERM` 与 `ENOTSUP` 的区别塞不进八位，而那个区别正是挂载为什么失败的全部内容。它**不注册 fd**：答案由已有的 SIGCHLD 带来，`hs_reap_aux()` 的最后一行认领它，所以一个卡在 `mount(2)` 里的子进程只占表里一格，管理器照常转、照常响应 `stop` 和信号。没有答案（段错误、被启动截止 `SIGKILL`）记 `-EIO`——"没说话"不等于"`mount(2)` 说不行"。表满八个是 `-EAGAIN`，这不是调参位而是"同时八个在飞说明有事不对"。子进程 `_exit` 而不是 `exit`：它是管理器地址空间的副本，不能让 atexit 和 stdio 缓冲跑第二遍。
 
+**它不继承管理器的描述符。** 这里没有 `exec`，所以 `FD_CLOEXEC` 一次也不会生效——子进程默认拿着控制监听 socket、每个客户端连接、每个服务的输出管道。一个卡在 `mount(2)` 里一分钟的 helper 就会把这些全部多留一分钟，并且在管理器自己退出之后继续持有它们。所以子进程在做任何事之前先按 `/proc/self/fd` 关掉除结果管道之外的一切；`/proc` 读不到时退回关 3–255（管理器自己的 fd 都落在这个范围）。`test-helper` 的 `no-inherited-fds` 用"父进程打开的 fd 在子进程里必须是 `EBADF`"钉住它：不关的话，`fcntl()` 会成功，测试红。
+
 **接线是怎么接的。** `.mount` 的 start/stop 现在把 `mount(2)`/`umount2(2)` 交给这个子进程：`hs_mount_unit_prepare()` 在父进程里做完（adopt 比对、建挂载点之前的所有判断），子进程只跑 `hs_mount_unit_call()`，`hs_helper_claim()` 在 SIGCHLD 路径上把 errno 读回来交给 `hs_mount_unit_finish()`。
 
 **对外同步，对内异步**——这条契约是用户定的，两个方向都要成立：

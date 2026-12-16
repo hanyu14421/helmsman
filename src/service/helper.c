@@ -2,9 +2,11 @@
 
 #include "helmsman/compat.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -64,6 +66,63 @@ static void child_write(int fd, int rc)
     }
 }
 
+/* Everything the manager has open is inherited by the fork: with no exec,
+ * FD_CLOEXEC never fires. A helper that sits inside mount(2) for a minute
+ * would hold the control socket, every client connection and every service's
+ * output pipe for that minute -- and past the manager's own exit. So the child
+ * closes everything but the pipe it answers on, before it does anything else.
+ *
+ * /proc/self/fd rather than a loop to RLIMIT_NOFILE: that ceiling can be a
+ * million, and this runs on a path a client is waiting for. A directory that
+ * cannot be read falls back to the low range, where everything this manager
+ * owns lives. */
+static void child_close_inherited(int keep)
+{
+    int fds[256];
+    size_t n = 0;
+    size_t i;
+    DIR *d;
+    struct dirent *e;
+
+    d = opendir("/proc/self/fd");
+    if (!d) {
+        for (i = 3; i < 256; i++) {
+            if ((int)i != keep)
+                (void)close((int)i);
+        }
+        return;
+    }
+    while ((e = readdir(d)) != NULL) {
+        char *end = NULL;
+        long v;
+
+        if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+        v = strtol(e->d_name, &end, 10);
+        if (!end || *end != '\0' || v < 0 || v > INT_MAX)
+            continue;
+        if (n == HS_ARRAY_LEN(fds)) {
+            /* More descriptors than this table holds is not a state a manager
+             * reaches; closing the low range is still better than keeping
+             * them all. */
+            break;
+        }
+        fds[n++] = (int)v;
+    }
+    (void)closedir(d);
+    if (e != NULL) {
+        for (i = 3; i < 256; i++) {
+            if ((int)i != keep)
+                (void)close((int)i);
+        }
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        if (fds[i] != keep && fds[i] > 2)
+            (void)close(fds[i]);
+    }
+}
+
 int hs_helper_spawn(hs_helper_fn fn, void *fn_user, hs_helper_done done,
                     void *done_user, struct hs_helper **out)
 {
@@ -99,6 +158,7 @@ int hs_helper_spawn(hs_helper_fn fn, void *fn_user, hs_helper_done done,
         int rc;
 
         (void)close(pfd[0]);
+        child_close_inherited(pfd[1]);
         rc = fn(fn_user);
         child_write(pfd[1], rc);
         /* _exit, not exit: the child is a copy of the manager and must not run
