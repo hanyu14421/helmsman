@@ -148,11 +148,29 @@ grep -q "reaped unknown child" "$log" &&
 
 # 6. The manager exits on request with an adopted process still running: they
 # are not its to wait for.
+#
+# The pidfile from the first run is still on disk and still holds the pid that
+# was killed two steps ago, so waiting for "a file with a pid in it" would read
+# the corpse and call this case green on a fast machine, red on a slow one --
+# which is exactly what the distro matrix did (four cells of eight). Remove it
+# first: then the only way the wait can end is the new shell writing the new
+# pid, and `live` is a process this case started.
+rm -f "$wrk/many-b.pid"
 "$ctl" --socket="$sock" start many-b.service >/dev/null 2>&1 ||
     fail "could not start many-b.service again"
 wait_file "$wrk/many-b.pid"
 live=$(cat "$wrk/many-b.pid")
-kill -0 "$live" 2>/dev/null || fail "the second many-b child is not running"
+[ "$live" != "$b" ] ||
+    fail "the pidfile still names the first run's child ($b): the wait read a corpse"
+# kill -0 on a pid the shell has just written can still lose a race with the
+# child's own exec on a loaded runner, so it gets the same bounded patience as
+# every other wait in this file.
+i=0
+while ! kill -0 "$live" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "the second many-b child is not running"
+    sleep 0.05
+done
 kill -TERM "$mgr" 2>/dev/null || true
 i=0
 while kill -0 "$mgr" 2>/dev/null; do
