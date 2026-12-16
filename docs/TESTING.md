@@ -298,9 +298,11 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 - 只有一格红（比如只有 `-O3`+static），是这一格的组合问题，看编译器。
 - 三格全红，与优化、LTO、静态链接都无关，回去看代码或测试自己。
 
-**但先确认它们真的跑过。** 这三格曾经一个测试都没跑，却照样报 "still red"：从日志里抓出来的是 meson 的显示名 `unit - helmsman:file`，而 `meson test` 既不收这个形式、也不收 `unit:file`，它收裸名加套件过滤——`meson test --suite unit file`。没跑的旋钮和跑了但失败的旋钮，在摘要里长得一模一样，所以矩阵第一次全红那天，"与旋钮无关"这个结论实际上不是旋钮说出来的。现在脚本把 `does not match any test` 标成 `DID NOT RUN`，并注明"这是诊断的 bug，不是关于程序的发现"；摘要末尾再补一句"至少有一个旋钮没跑"。
+**但先确认它们真的跑过。** 这三格曾经一个测试都没跑，却照样报 "still red"：从日志里抓出来的是 meson 的显示名 `unit - helmsman:file`，而 `meson test` 既不收这个形式、也不收 `unit:file`，它收裸名加套件过滤——`meson test --suite unit file`。显示名有两种拼法（meson 1.4 之后是 `unit - helmsman:file`，更早是 `helmsman:integration / cgroup-scope`），脚本两种都拆。没跑的旋钮和跑了但失败的旋钮，在摘要里长得一模一样，所以矩阵第一次全红那天，"与旋钮无关"这个结论实际上不是旋钮说出来的。现在的判据不看名字解析成不成功，只看这次运行有没有产出 `<n>/<m> <名字> <结论>` 那样的进度行：没有，就是 `DID NOT RUN`（配置失败、构建先失败也归这里），摘要末尾再补一句"至少有一个旋钮没跑"。
 
-真正给 `test_write_short` 定案的是另一种证据：`3ce0cb5` 只动了那个夹具（`static char buf[256 * 1024]` 配 `sizeof(buf)`），红→绿之间没有第二个变量。改一处、只改一处、绿了——这比任何组合矩阵都硬。`-flto-partition=one` 一度是这件事的嫌疑犯（"同一 flag 在 glibc 全绿，在 musl 上把 `unit-file` 编成 `SIGILL`"），但把 LTO 关掉也能复现，嫌疑就不成立：它今天留在 gcc 那一侧，理由只有 jobserver 和警告，跟误编译无关。
+**红不只长一个样子。** 结果词除了 `FAIL` 还有 `TIMEOUT`、`ERROR`、`INTERRUPT`，脚本一并抽出来。早先只认 `FAIL`，于是某格若死在超时上，旋钮拿到的是空名单、报"nothing to narrow"——读起来像"没什么可查"，其实是"什么都没查"。
+
+真正给 `test_write_short` 定案的是另一种证据：`3ce0cb5` 只动了那个夹具（`static char buf[256 * 1024]` 配 `sizeof(buf)`），红→绿之间没有第二个变量。改一处、只改一处、绿了——这比任何组合矩阵都硬。`-flto-partition=one` 一度是这件事的嫌疑犯（"同一 flag 在 glibc 全绿，在 musl 上把 `unit-file` 编成 `SIGILL`"），但这条嫌疑从头到尾没有一次测量支持过：说"关掉 LTO 也复现"的那个旋钮压根没跑起来，而夹具一改、flag 一个没动，格子就绿了。它今天不在 gcc 那一侧——那里写的是 `-flto=2`，理由是 jobserver 与那句警告，与误编译无关。
 
 两个"看着像 bug、其实不是"的形态，都已经在实现里处理过：
 
