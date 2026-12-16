@@ -93,6 +93,9 @@ unit_tests = {
   'kill-mode': {'src': files('test-kill-mode.c')},
   'forking': {'src': files('test-forking.c'),
               'inc': include_directories('../../src/service')},
+  # The framework's own verdicts: a skip that would have hidden a failure, an
+  # assertion-free case, and the ordinary failure they are all measured against.
+  'harness': {'src': files('test-harness.c')},
   'tune': {'src': files('test-tune.c')},
   'umask': {'src': files('test-umask.c')},
 }

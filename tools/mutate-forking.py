@@ -171,6 +171,15 @@ MUTATIONS = [
         "    case HS_STOP_UNKNOWN:\n"
         "        return true;",
     ),
+    (
+        "stopping-owner-is-not-an-owner",
+        "src/service/forking.c",
+        "        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING ||\n"
+        "            o->rt.state == HS_SVC_STOPPING)\n"
+        "            return o;",
+        "        if (o->rt.state == HS_SVC_STARTED || o->rt.state == HS_SVC_STARTING)\n"
+        "            return o;",
+    ),
 ]
 
 

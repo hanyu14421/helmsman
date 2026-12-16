@@ -118,6 +118,7 @@ test_sources = files(
   'unit/test-install.c',
   'unit/test-kill-mode.c',
   'unit/test-forking.c',
+  'unit/test-harness.c',
   'unit/test-leftover.c',
   'unit/test-limit.c',
   'unit/test-load-dirs.c',

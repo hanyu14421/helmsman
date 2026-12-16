@@ -161,15 +161,26 @@ int hs_test_run(const struct hs_test_case *cases, size_t ncases,
 
         cases[i].fn();
 
+        /* A skip is a statement about the environment, and it cannot outrank a
+         * check that already failed. Checking it first is how a case that
+         * asserted something and then asked to skip -- which is what any test
+         * does when it discovers too late that it cannot run -- reported SKIP,
+         * dropped the failure, and exited zero. */
+        if (current_failures > 0) {
+            if (current_skipped)
+                (void)printf("FAIL %s (%d of %d checks failed, then the case "
+                             "asked to skip: %s)\n",
+                             current_name, current_failures, current_checks,
+                             current_skip_reason ? current_skip_reason : "");
+            else
+                (void)printf("FAIL %s (%d of %d checks failed)\n",
+                             current_name, current_failures, current_checks);
+            failed_cases++;
+            continue;
+        }
         if (current_skipped) {
             (void)printf("SKIP %s: %s\n", current_name,
                          current_skip_reason ? current_skip_reason : "");
-            continue;
-        }
-        if (current_failures > 0) {
-            (void)printf("FAIL %s (%d of %d checks failed)\n", current_name,
-                         current_failures, current_checks);
-            failed_cases++;
             continue;
         }
         if (current_checks == 0) {
