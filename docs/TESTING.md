@@ -300,6 +300,8 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 
 **但先确认它们真的跑过。** 这三格曾经一个测试都没跑，却照样报 "still red"：从日志里抓出来的是 meson 的显示名 `unit - helmsman:file`，而 `meson test` 既不收这个形式、也不收 `unit:file`，它收裸名加套件过滤——`meson test --suite unit file`。显示名有两种拼法（meson 1.4 之后是 `unit - helmsman:file`，更早是 `helmsman:integration / cgroup-scope`），脚本两种都拆。没跑的旋钮和跑了但失败的旋钮，在摘要里长得一模一样，所以矩阵第一次全红那天，"与旋钮无关"这个结论实际上不是旋钮说出来的。现在的判据不看名字解析成不成功，只看这次运行有没有产出 `<n>/<m> <名字> <结论>` 那样的进度行：没有，就是 `DID NOT RUN`（配置失败、构建先失败也归这里），摘要末尾再补一句"至少有一个旋钮没跑"。
 
+**一个旋钮的结论属于名单里的每一个测试，不属于最后一次运行。** 旋钮对失败名单逐个跑，早先取的是 `while` 循环的 `$?`，也就是最后一个测试的状态：三个失败里修好两个、剩下一个还红，这一格会被报成 `GREEN`——诊断错在唯一不能错的那个方向。现在每跑一次记一次失败，全部通过才算通过；名单里若出现拆不出来的名字，该旋钮跑整套并标 `FULL SUITE FALLBACK`，不冒充"某一个测试的结论"。这条和上面两条一样由 `tests/tools/diagnose-names.sh` 守着：桩 meson 造出"最后一名通过、第一名失败"的名单，把聚合退回 `$?` 立刻红。
+
 **红不只长一个样子。** 结果词除了 `FAIL` 还有 `TIMEOUT`、`ERROR`、`INTERRUPT`，脚本一并抽出来。早先只认 `FAIL`，于是某格若死在超时上，旋钮拿到的是空名单、报"nothing to narrow"——读起来像"没什么可查"，其实是"什么都没查"。
 
 真正给 `test_write_short` 定案的是另一种证据：`3ce0cb5` 只动了那个夹具（`static char buf[256 * 1024]` 配 `sizeof(buf)`），红→绿之间没有第二个变量。改一处、只改一处、绿了——这比任何组合矩阵都硬。`-flto-partition=one` 一度是这件事的嫌疑犯（"同一 flag 在 glibc 全绿，在 musl 上把 `unit-file` 编成 `SIGILL`"），但没有任何一次测量支持过它，倒有一次反对：`946ffa7` 把 gcc 侧换成 `-flto=2` 之后，同一格、同一用例照样 `killed by signal 4 SIGILL`。真正的变量是夹具——它一改，flag 一个没动，格子在 `3ce0cb5` 上绿。`-flto=2` 今天仍留在 gcc 那一侧，理由是 jobserver 与那句 `lto-wrapper` 警告，与误编译无关。

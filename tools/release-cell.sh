@@ -223,6 +223,8 @@ diagnose() {
         st=${rest#*:}
         d="bdir/diag-$tag"
         dlog="evidence/diag-$tag.log"
+        knob_rc=0
+        fallback=0
         # The knob under test has to be the only thing that moved: asking for
         # no LTO while still passing -flto in c_args would measure nothing.
         extra=""
@@ -238,17 +240,25 @@ diagnose() {
                     split_name "$name"
                     if [ -n "$suite" ]; then
                         meson test -C "$d" --print-errorlogs --num-processes 2 \
-                            --suite "$suite" "$bare"
+                            --suite "$suite" "$bare" || knob_rc=1
                     else
                         # Unrecognised spelling: ask for everything rather than
                         # for nothing. A run that selected no test at all is
                         # precisely the failure this function must not be able
-                        # to produce.
-                        meson test -C "$d" --print-errorlogs --num-processes 2
+                        # to produce. Say so, because the whole suite is not a
+                        # measurement of the test the log named.
+                        fallback=1
+                        meson test -C "$d" --print-errorlogs --num-processes 2 ||
+                            knob_rc=1
                     fi
                 done <"$names"
         } >"$dlog" 2>&1
-        rc=$?
+        # One status per name, not one per knob: `$?` here would be the status
+        # of the last `meson test` in the loop, so a knob that fixed two of
+        # three failures and left the third standing would have been reported
+        # GREEN -- a wrong answer in the one direction a diagnosis must never
+        # be wrong.
+        rc=$knob_rc
         # Did the suite report anything at all? A selected test prints
         # `<n>/<m> <name> <RESULT>`; no line of that shape means no test ran,
         # and then neither a green nor a red exit code means anything.
@@ -264,6 +274,10 @@ diagnose() {
         else
             note "$tag -> still red (rc=$rc)"
             grep -E "FAIL|killed by signal|^ERROR" "$dlog" | head -8 || true
+        fi
+        if [ "$fallback" -eq 1 ]; then
+            note "  FULL SUITE FALLBACK: the log named a test this script"
+            note "  cannot split, so this knob ran everything, not that test"
         fi
         rm -rf "$d"
     done
