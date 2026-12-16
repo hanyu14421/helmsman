@@ -9,21 +9,41 @@
 # which is the point: `Type=forking` cannot be built on a manager that cannot
 # see a non-child die.
 #
-# Six cells, each a different shape of the same question:
+# Eight cells, each a different shape of the same question:
 #   1. one child, one fork, the unit stops cleanly and the child is adopted
-#   2. a double fork: the intermediate is adopted too, and neither is the unit
+#   2. a double fork: the intermediate shell is adopted too, and so is what it
+#      left behind -- both pids are named in the log
 #   3. several services daemonizing at once do not confuse each other
 #   4. a helper that dies of a signal is reported with that signal
 #   5. none of it moves a unit's state: the unit that left them is stopped and
 #      stays stopped
-#   6. the manager still exits on request with adopted processes still running
+#   6. a helper that exits on a status rather than a signal is reported with it
+#   7. generations: a service that restarts leaves its older children behind,
+#      and their deaths do not reach the generation now running
+#   8. the manager still exits on request with adopted processes still running,
+#      and does not kill them on the way out
 set -eu
 
 bin=$1
 ctl=$2
 wrk=$(mktemp -d)
 mgr=""
+# Every process this file starts, killed here: the leftovers it names, the ones
+# a generation recorded, and the child that is deliberately still running when
+# the manager exits. A test that leaves half-minute sleeps behind ruins the
+# machine it runs on and the cells that run after it.
+cleanup_leftovers() {
+    if [ -n "${live:-}" ]; then
+        kill -TERM "$live" 2>/dev/null || true
+    fi
+    if [ -f "$wrk/gen.pids" ]; then
+        while read -r p; do
+            [ -n "$p" ] && kill -TERM "$p" 2>/dev/null || true
+        done <"$wrk/gen.pids" || true
+    fi
+}
 trap 'if [ -n "$mgr" ]; then kill "$mgr" 2>/dev/null || true; fi
+      cleanup_leftovers
       rm -rf "$wrk"' EXIT
 
 fail() {
@@ -46,12 +66,29 @@ Type=simple
 ExecStart=/bin/sh -c 'sleep 30 & echo \$! >$wrk/forker.pid; exit 0'
 UNIT
 
-# 2. The double fork: the subshell exits immediately, so the final process is
-# orphaned twice over.
+# 2. A real double fork, written as a script because both pids have to survive
+# a layer of quoting: the outer shell backgrounds an inner shell and exits, so
+# the inner shell is orphaned while still running; the inner shell keeps a
+# sleep of its own in the background and then exec()s into another, so it does
+# not die before this file gets to it. A subshell in the foreground
+# (`( ... )`) would be waited for by the outer shell and reaped by it, and only
+# the last process would ever reach us -- which is what the previous version of
+# this cell measured while claiming the opposite.
+#
+# Both layers are killed by this file and both death lines are asserted: an
+# intermediate that died on its own would still be reaped (as a zombie handed
+# over when its parent exits), so "adopted while alive" is only provable by
+# killing it later and reading signal 15 off its line.
+cat >"$wrk/double.sh" <<SH
+#!/bin/sh
+sh -c 'sleep 30 & echo \$! >"$wrk/double-final.pid"; exec sleep 30' &
+echo \$! >"$wrk/double-mid.pid"
+exit 0
+SH
 cat >"$units/double.service" <<UNIT
 [Service]
 Type=simple
-ExecStart=/bin/sh -c '(sleep 30 & echo \$! >$wrk/double.pid) ; exit 0'
+ExecStart=/bin/sh $wrk/double.sh
 UNIT
 
 # 3. Two more of the same, started together: adoption is per process, and the
@@ -74,6 +111,21 @@ cat >"$units/exiter.service" <<UNIT
 Type=simple
 AutoStart=false
 ExecStart=/bin/sh -c 'sh -c "exit 7" & echo \$! >$wrk/exiter.pid; exit 0'
+UNIT
+
+cat >"$wrk/gen.sh" <<SH
+#!/bin/sh
+sleep 30 & echo \$! >>"$wrk/gen.pids"
+exit 0
+SH
+cat >"$units/gen.service" <<UNIT
+[Service]
+Type=simple
+AutoStart=false
+Restart=always
+RestartSec=200ms
+RestartLimit=-1
+ExecStart=/bin/sh $wrk/gen.sh
 UNIT
 
 sock=$wrk/control
@@ -108,11 +160,15 @@ wait_line() {
 }
 
 wait_file "$wrk/forker.pid"
-wait_file "$wrk/double.pid"
+wait_file "$wrk/double-mid.pid"
+wait_file "$wrk/double-final.pid"
 wait_file "$wrk/many-a.pid"
 wait_file "$wrk/many-b.pid"
 forker=$(cat "$wrk/forker.pid")
-double=$(cat "$wrk/double.pid")
+double_mid=$(cat "$wrk/double-mid.pid")
+double=$(cat "$wrk/double-final.pid")
+[ "$double_mid" != "$double" ] ||
+    fail "the double fork recorded one pid twice: $double_mid"
 a=$(cat "$wrk/many-a.pid")
 b=$(cat "$wrk/many-b.pid")
 
@@ -124,14 +180,20 @@ for u in forker double many-a many-b; do
         fail "$u.service is not stopped after its own exit: $(cat "$wrk/list")"
 done
 
-# 6. Kill each leftover and watch the manager say so, with the status.
-kill -TERM "$forker" "$double" "$a" "$b" 2>/dev/null || true
+# The leftovers, killed on purpose: the manager has to say so, with the
+# status the child ended on. The intermediate shell of the double fork is in
+# this list because it was adopted alive -- its line can only read signal 15 if
+# that is true. The
+# intermediate shell of the double fork is not killed: it ended on its own,
+# before any of this, which is the second half of what that cell is for.
+kill -TERM "$forker" "$double" "$double_mid" "$a" "$b" 2>/dev/null || true
 wait_line "adopted process $forker ended (exit -1, signal 15)"
 wait_line "adopted process $double ended (exit -1, signal 15)"
+wait_line "adopted process $double_mid ended (exit -1, signal 15)"
 wait_line "adopted process $a ended (exit -1, signal 15)"
 wait_line "adopted process $b ended (exit -1, signal 15)"
 
-# An exit status, not a signal, is reported as one: the advisory is not a
+# 6. An exit status, not a signal, is reported as one: the advisory is not a
 # template that always says "signal 15".
 "$ctl" --socket="$sock" start exiter.service >/dev/null 2>&1 ||
     fail "could not start exiter.service"
@@ -151,7 +213,32 @@ grep -q "forker.service=stopped" "$wrk/list" ||
 grep -q "reaped unknown child" "$log" &&
     fail "an adopted process was still called an unknown child"
 
-# 6. The manager exits on request with an adopted process still running: they
+# 7. Generations. A service that restarts leaves the older generation's
+# children behind, and they outlive the generation that made them. When one of
+# them dies the log must name it, and nothing else may move: the service now
+# running is a different generation, and its state is its own. The pidfile is
+# appended to rather than overwritten so that "a second generation happened" is
+# a fact this file can wait for instead of a race it hopes to win.
+"$ctl" --socket="$sock" start gen.service >/dev/null 2>&1 ||
+    fail "could not start gen.service"
+wait_file "$wrk/gen.pids"
+first=$(head -1 "$wrk/gen.pids")
+i=0
+while [ "$(wc -l <"$wrk/gen.pids")" -lt 2 ]; do
+    i=$((i + 1))
+    [ "$i" -gt 200 ] && fail "gen.service never reached a second generation"
+    sleep 0.05
+done
+second=$(sed -n '2p' "$wrk/gen.pids")
+[ "$first" != "$second" ] || fail "both generations kept the same child pid"
+kill -TERM "$first" 2>/dev/null || true
+wait_line "adopted process $first ended (exit -1, signal 15)"
+"$ctl" --socket="$sock" list >"$wrk/list" 2>&1 || fail "list failed"
+grep -q "gen.service=failed" "$wrk/list" &&
+    fail "an older generation's child marked the running one failed: $(cat "$wrk/list")"
+"$ctl" --socket="$sock" stop gen.service >/dev/null 2>&1 || true
+
+# 8. The manager exits on request with an adopted process still running: they
 # are not its to wait for.
 #
 # The pidfile from the first run is still on disk and still holds the pid that
@@ -184,5 +271,11 @@ while kill -0 "$mgr" 2>/dev/null; do
     sleep 0.05
 done
 mgr=""
+
+# The child outlived the manager: that is the promise this cell keeps, so it is
+# asserted before the cleanup takes it away.
+kill -0 "$live" 2>/dev/null ||
+    fail "the manager killed an adopted child on its way out"
+cleanup_leftovers
 
 echo "adopt: ok"
