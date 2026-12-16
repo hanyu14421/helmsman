@@ -98,8 +98,7 @@ static int add_template(struct hs_supervisor *sup, const char *name,
     }
     for (i = 0; i < sup->ntemplates; i++) {
         if (strcmp(sup->templates[i].name, name) == 0) {
-
-/* A reload of the same file replaces the stamp; instances already
+            /* A reload of the same file replaces the stamp; instances already
              * running keep the config they were cloned from. */
             hs_service_config_free(&sup->templates[i].cfg);
             sup->templates[i].cfg = *cfg;
