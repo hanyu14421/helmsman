@@ -753,6 +753,19 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 不做的部分：不做引用计数（同一目录被两个单元命名时各建各的，谁也不删——与 state 一致），不做 `chown`（没有 `User=`）。
 
+### 10.0.9 子进程收养：`PR_SET_CHILD_SUBREAPER`
+
+服务会 fork，fork 出来的东西会变成孤儿。作为 PID 1 运行时这不成问题：孤儿归我们，等它们死时 `SIGCHLD` 到我们手里。以 `--allow-non-pid1` 或用户会话模式运行时问题就来了——孤儿归 shell 或真正的 init，我们既收不到 `SIGCHLD`，也不知道那棵子树还在不在。于是同一个管理器在不同模式下看到的世界不一样，`Type=forking` 这种东西根本没法写。
+
+所以启动时调用 `prctl(PR_SET_CHILD_SUBREAPER, 1)`：内核把所有"该给 init"的后代改交给我们。四条边界：
+
+- **只在非 PID 1 模式调用**。PID 1 本来就是 subreaper，多调一次没有意义。
+- **失败必须报错退出**，不静默退化。悄悄变成"看不见 forking 服务"的管理器，比启动失败更坏——用户会以为监督在工作。
+- **收养不等于归属**。已登记的服务主进程照旧走 `wait` 与状态机；被收养的进程只在日志里留一条 `adopted process N ended (exit X, signal Y)`，不进任何状态机。它不是任何单元的主进程，没有资格移动四态。
+- **日志级别是 NOTICE，不是 WARN**。这不是异常，是正常运行的服务在 fork；每个 helper 一条 WARN 会让所有 daemonizing 的服务看起来都是坏的。但也不能 DEBUG——一个 helper 死于 `SIGSEGV` 正是读日志的人要找的东西，默认可见。
+
+`/proc` 里的父子关系仍然可能比我们的记录更早消失（收养发生在父进程退出的瞬间），所以收养只用于"记录死亡"，身份判定留给 `PIDFile=` 那一步（读文件、校验、记 starttime、事后比对），不靠收养关系反推。
+
 ### 10.1 实现要点（M1 落地）
 
 - `Type=` 目前实现 `simple` / `oneshot` / `internal` / `notify`；`exec` / `forking` 待做（`dbus` 预留，见 §9.2）

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #include <sys/stat.h>
@@ -512,6 +513,13 @@ int hs_proc_spawn_fd(const struct hs_service_config *cfg, const char *name,
     return spawn_cmd(cfg, &cfg->cmd, cfg->exec_start, name, manager_env,
                      extra_env, listen, nlisten, pid_out, capture_fd, -1,
                      cgroup);
+}
+
+int hs_proc_become_subreaper(void)
+{
+    if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)
+        return -errno;
+    return 0;
 }
 
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,

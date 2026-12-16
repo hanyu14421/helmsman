@@ -52,6 +52,7 @@ test_sources = files(
   'integration/accept-yes.sh',
   'integration/activation-deps.sh',
   'integration/aux-pids.sh',
+  'integration/adopt.sh',
   'integration/boot.sh',
   'integration/catlog.sh',
   'integration/check.sh',
@@ -212,6 +213,12 @@ test('aux-pids',
   find_program('integration/aux-pids.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path(),
          rt_signal_helper.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('adopt',
+  find_program('integration/adopt.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
   suite: 'integration')
 

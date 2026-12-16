@@ -17,6 +17,24 @@
 #include <sys/types.h>
 
 /*
+ * Make this process the reaper of its orphaned descendants, so a service that
+ * daemonizes cannot hand its daemon to init and outlive our ability to see it
+ * die.
+ *
+ * PID 1 is already the reaper of everything in its namespace; the call exists
+ * for every other mode, where a daemonized grandchild would otherwise be
+ * reparented to the host's init and `waitpid()` would never answer. That is
+ * the whole mechanism Type=forking needs, and the reason it is not optional:
+ * a manager that cannot reap what its services leave behind cannot report when
+ * those processes end.
+ *
+ * Returns 0, or -errno if the kernel refused. A refusal is not degradable
+ * quietly -- it means exactly the mode above is unavailable -- so the caller
+ * decides whether to run without it, in the open.
+ */
+int hs_proc_become_subreaper(void);
+
+/*
  * Spawn the program described by cfg. On success *pid_out is the child and it
  * has exec'd (or is about to; the error pipe has already told us). On failure
  * returns a negative errno and reaps the child if one was created.

@@ -120,7 +120,7 @@ cat >"$wrk/stoponce-units/once.service" <<UNIT
 [Service]
 Type=simple
 ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStop=/bin/sh -c 'echo x >>$wrk/stops; exec sleep 0.4'
+ExecStop=/bin/sh -c 'echo x >>$wrk/stops; echo \$\$ >>$wrk/stoppids; exec sleep 0.4'
 TimeoutStopSec=5s
 UNIT
 mgr_start stoponce
@@ -134,8 +134,16 @@ sleep 0.1
 wait_state once.service stopped
 [ "$(wc -l <"$wrk/stops")" -eq 1 ] ||
     fail "the second stop spawned another ExecStop: $(cat "$wrk/stops")"
-grep -q "reaped unknown child" "$log" &&
-    fail "an ExecStop pid was forgotten"
+# The ExecStop= command's own pid must never be reported as a stranger. Since
+# the manager became a child subreaper every unattributed child is adopted
+# rather than unknown, so the check names the pid and both messages: a
+# forgotten command would now arrive as "adopted process" and this would still
+# catch it.
+wait_file "$wrk/stoppids"
+stop_pid=$(head -1 "$wrk/stoppids")
+[ -n "$stop_pid" ] || fail "the ExecStop= command wrote no pid"
+grep -qE "(reaped unknown child|adopted process) $stop_pid\b" "$log" &&
+    fail "an ExecStop pid ($stop_pid) was forgotten"
 kill -TERM "$mgr" 2>/dev/null || true
 wait "$mgr" 2>/dev/null || true
 mgr=""

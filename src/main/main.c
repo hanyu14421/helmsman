@@ -14,6 +14,7 @@
 #include "helmsman/install.h"
 #include "helmsman/log.h"
 #include "helmsman/loop.h"
+#include "helmsman/proc.h"
 #include "helmsman/shutdown.h"
 #include "helmsman/strerror.h"
 #include "helmsman/supervise.h"
@@ -441,6 +442,22 @@ int main(int argc, char **argv)
                       "(use --allow-non-pid1 for development)\n",
                       (long)getpid());
         return 1;
+    }
+
+    /* Everything below this line assumes the manager will see its services'
+     * leftover processes end. PID 1 gets that for free; any other mode has to
+     * ask, and a refusal is fatal rather than quiet: without it a daemonized
+     * grandchild is reparented to the host's init, never reaped by us, and the
+     * unit that started it would report "running" forever after it died. */
+    if (getpid() != 1) {
+        int subrc = hs_proc_become_subreaper();
+
+        if (subrc != 0) {
+            hs_log_errno(HS_LOG_ERR, -subrc,
+                         "cannot become a child subreaper; processes that "
+                         "daemonize would be invisible to this manager");
+            return 1;
+        }
     }
 
     {

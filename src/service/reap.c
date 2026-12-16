@@ -85,9 +85,20 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
              * child: each has its own owner and its own answer. */
             if (hs_reap_aux(sup, pid, status))
                 continue;
-            /* Not ours (or already reaped): report, do not guess. */
-            hs_log(HS_LOG_WARN, "reaped unknown child %ld (status %d)",
-                   (long)pid, status);
+            /* An adopted process: a service's descendant whose own parent is
+             * gone, reparented to us because PID 1 -- or a subreaper -- runs
+             * this manager. It is not any unit's main process, so it cannot
+             * move a state machine, but its status is still the only record
+             * that it ended: a helper that died of SIGSEGV is exactly what
+             * someone reading the log wants to find. A warning per helper
+             * would make every daemonizing service look broken, so the line
+             * says what it is and says it once, at NOTICE. */
+            hs_log(HS_LOG_NOTICE,
+                   "adopted process %ld ended (exit %d, signal %d), not the "
+                   "main process of any unit",
+                   (long)pid,
+                   WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+                   WIFSIGNALED(status) ? WTERMSIG(status) : 0);
             continue;
         }
         if (WIFEXITED(status))
