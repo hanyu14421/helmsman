@@ -850,7 +850,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 20. 第二代启动进程不被第一代 daemon 的 starttime 判成陌生人
 21. FIFO：状态 `failed`、消息点名"不是普通文件"、管理器仍在回答——这一格的失败形态不是状态不对，是管理器在 `open` 上消失了
 
-`tests/integration/forking-policy.sh` 八格问第二个问题，每个单元 `AutoStart=false`（这些格子自己驱动启动，启动期多出来的一代会让"交接了几次"这个断言失真）：
+`tests/integration/forking-policy.sh` 九格问第二个问题，每个单元 `AutoStart=false`（这些格子自己驱动启动，启动期多出来的一代会让"交接了几次"这个断言失真）：
 
 1. `Restart=on-failure` + daemon 退出 0：停了就不再起来（被采纳进程自己的状态是决策的输入）
 2. 同样形状退出 7：第二代，号不同——复用了旧号的"重启"是在采纳一具尸体
@@ -860,12 +860,13 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 6. reload 在飞：第三种孩子，身份穿过它不变，之后的 stop 仍打得中
 7. 时间说"是"、只有所有权说"不是"：b 的启动进程先活着，a 的 daemon 后出生，于是 a 的号比 b 这一代更**新**——时间判据会放它过去，唯一能拒的是"它已经是 a 的主进程"。这一格把时钟放在错误的一侧，所以它钉的是所有权的措辞（"already the main process of late-a.service" + "one process cannot be two units"），换一台机器也不会变。同一格里还问所有权不粘手：a 停掉之后，a 的号归无人，第三个单元用同一个文件起自己的 daemon 必须成功——一个活得比单元久的检查会让这个文件对所有人失效
 8. 别的一半所有权：文件里是**simple 单元**的主进程。这种单元不给主进程记启动时间，号又是比 forking 这一代的启动进程更晚出生的——时间判据会说"是你的"，只有"号相同即认领、时间有才比"的写法能拒。断言三件事：状态 `failed`、所有权那句话、以及 plain 仍是 `started` 且进程活着（放过去的后果不是状态难看，是它的 stop 打死另一个服务）
+9. 正在停的主人仍是主人：`stubborn.service` 无视 `SIGTERM`（`trap "" TERM`），于是 stop 发出后它在 `stopping` 里停满 `TimeoutStopSec=`，主进程照旧活着。此时 `stoper.service` 拿同一份 `PIDFile=` 启动：时间判据会说"比这一代早"，从而用错的理由拒绝；只有把 `STOPPING` 也算主人的写法才会答"它已经是 stubborn.service 的主进程"。这一格钉的正是那句话——摘掉 `STOPPING`，拒绝照样发生，句子换了，格就红。窗口从脚本这一侧关闭（断言读完直接 `SIGKILL`），所以 15 秒的预算只是给负载留的余量，不是这一格的耗时。
 
 `tests/unit/test-forking.c` 管纸面那一半：缺 `PIDFile=`、相对路径、`Accept=yes`、错配的 WARN，pid 文件的十种形状（无换行、CRLF、前导零、`pid_max` 两端、粘了字母、两个数字、超长、目录、`/dev/zero`、FIFO），`bind` 的六个边界（相等、差一个 tick、未记录、启动进程 tick 为 1 而 pid 为 0、已被 reap、僵尸仍回答），以及三件只有纸面能钉住的事：符号链接按目标判（检查的是 open 落到的那个东西，所以"稳定名字 + 改指向"能用，而指向 `/dev/zero` 的链接照样被拒）、unix socket 立刻被拒且不落在"再等等"的集合里（否则启动会为一个永远不会来的答案等满预算）、以及僵死的进程仍然回答 starttime（启动进程退出 0 是 forking 的正常形态，它退而未收的时候正是僵尸，而它的 starttime 是所有比较的上界——曾经加过"僵尸不算进程"，八路并发立刻塌成 5/8，这条单测就是那次回退留下的钉子）。
 
-`tools/mutate-forking.py` 是这一套的照妖镜：十八条语义变异，先由单测判、单测没抓住才去起一个真的管理器跑两个集成脚本，要求十八条全部被抓。两个判官的分工写在脚本头上：纸面的错在纸面上抓，活得错才值得一次进程启动。
+`tools/mutate-forking.py` 是这一套的照妖镜：十九条语义变异，先由单测判、单测没抓住才去起一个真的管理器跑两个集成脚本，要求十九条全部被抓。两个判官的分工写在脚本头上：纸面的错在纸面上抓，活得错才值得一次进程启动。
 
-其中六条是这一轮补的：`stop-side-zero-is-unbound`（stop 侧把"没有记录的启动时间"读成"未绑定"，第二十格立刻红——forking 在采纳前持的是这个管理器自己 fork 的启动进程，stop 就是要结束它；而"从文件来的号一定带着 tick"，所以"没有 tick"在这里不可能是未被验证的 daemon）、`a-clean-exit-is-a-failure`（把"正常退出"算成失败，`Restart=on-failure` 就会重启一个自己停干净的服务）、`one-process-two-units`（把所有权那一问的状态判据翻成"没有单元能回答"，第七格立刻红——它在 CI 上本来是红的，两个启动进程只差 4ms，落在同一个 tick 里而被"相等允许"放过）、`self-guard-dropped`（摘掉 `pid == getpid()` 那条按名字的排除，第十九格红——同一 tick 上时间判不出"这是管理器自己"）、`owner-with-no-clock`（所有权只比号不比时间那半改回"两个数都要对"，第八格红——simple 单元的主进程永远认不出来，文件里的号被当成自己的 daemon 采纳）、`unbound-adopts-anyway` 与 `not-a-regular-file-anyway`（上一轮随 FIFO/fail-open 一起补的两条，由单测判）。第三条原本写的是 `a-request-is-not-final`——把 `after_stop` 里那个 `stop_requested` 判断摘掉——它**活了下来**，因为同一个事实在决策函数里已经挡了一次（`TERMREQUEST` 不算失败），两层判断互为备份，摘掉一层没有测试看得出。摘掉的那条留在本节，作为"重复判断是故意的"的记录：换个位置的变异才问得出真问题。
+其中七条是这一轮补的：`stop-side-zero-is-unbound`（stop 侧把"没有记录的启动时间"读成"未绑定"，第二十格立刻红——forking 在采纳前持的是这个管理器自己 fork 的启动进程，stop 就是要结束它；而"从文件来的号一定带着 tick"，所以"没有 tick"在这里不可能是未被验证的 daemon）、`a-clean-exit-is-a-failure`（把"正常退出"算成失败，`Restart=on-failure` 就会重启一个自己停干净的服务）、`one-process-two-units`（把所有权那一问的状态判据翻成"没有单元能回答"，第七格立刻红——它在 CI 上本来是红的，两个启动进程只差 4ms，落在同一个 tick 里而被"相等允许"放过）、`self-guard-dropped`（摘掉 `pid == getpid()` 那条按名字的排除，第十九格红——同一 tick 上时间判不出"这是管理器自己"）、`owner-with-no-clock`（所有权只比号不比时间那半改回"两个数都要对"，第八格红——simple 单元的主进程永远认不出来，文件里的号被当成自己的 daemon 采纳）、`stopping-owner-is-not-an-owner`（把 `STOPPING` 从所有权的状态集合里摘掉，第九格红——它证明那一格钉的是措辞而不只是"某个拒绝"，因为摘掉之后拒绝仍然发生，只是理由退回了时间）、`unbound-adopts-anyway` 与 `not-a-regular-file-anyway`（上一轮随 FIFO/fail-open 一起补的两条，由单测判）。第三条原本写的是 `a-request-is-not-final`——把 `after_stop` 里那个 `stop_requested` 判断摘掉——它**活了下来**，因为同一个事实在决策函数里已经挡了一次（`TERMREQUEST` 不算失败），两层判断互为备份，摘掉一层没有测试看得出。摘掉的那条留在本节，作为"重复判断是故意的"的记录：换个位置的变异才问得出真问题。
 
 ### 10.1 实现要点（M1 落地）
 
@@ -1635,6 +1636,7 @@ CI 里出现的选项就是全部选项，不多不少：
 - **宏参数只求值一次**：`HS_EQ_*` / `HS_CHECK` 把参数存进临时变量再比较。这条不是洁癖——早期版本重复求值，`HS_EQ_ERR(hs_loop_timer_add(...), 0)` 真的加了两个定时器，计数翻倍、trace 翻倍，看起来像库 bug。
 - **失败信息自带现场**：文件、行号、表达式、两个值；字符串比较额外打印两边的原文（转义后）。
 - **`HS_SKIP` 显式**：环境缺能力时输出 `SKIP 原因`，不静默通过，也不假装失败。
+- **跳过压不过失败**：一个用例先做了 `CHECK`、后来发现环境不够再 `HS_SKIP`，判定仍是失败，并连"它为什么想跳过"一起打出来。原先的顺序是先看 skip 再看失败，于是这个形状被报成 `SKIP`、失败计数被丢掉、进程 exit 0——一行为了可移植性加的跳过，可以抹掉一个真实的断言失败。框架自己的这条由 `tests/unit/test-harness.c` 钉住：它在子进程里跑一个内层 `hs_test_run`，因为判定的输出和计数器都只存在于那个进程里。
 - **用例名写症状**：`cancel_sibling_in_detached_batch` 而不是 `test_17`。
 
 `tests/` 与 `src/` 受同一条 700 行约束：行数检查在 Meson 里跑（`line-limit` + `line-limit-tests`），CI 的 hygiene 也把 `tests/` 纳入扫描范围——包括 glibc 黑名单，所以测试里连 `"%m"` 字面量都不能写。

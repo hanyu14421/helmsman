@@ -143,6 +143,26 @@ TimeoutStartSec=30
 ExecStart=/bin/sh -c 'touch $wrk/f-late; while [ ! -f $wrk/go8 ]; do sleep 0.02; done; exit 0'
 UNIT
 
+# 9. A stop that is still in flight is still an owner. The signal has been
+# sent and this process ignores it, so the unit sits in `stopping` with its main
+# process alive: the number has an owner who is on the way out, and a start that
+# takes it over has taken over a process its own stop will signal a second time.
+cat >"$units/stubborn.service" <<UNIT
+[Service]
+Type=simple
+AutoStart=false
+TimeoutStopSec=15
+ExecStart=/bin/sh -c 'trap "" TERM; echo \$\$ >$wrk/stub.pid; while :; do sleep 0.05; done'
+UNIT
+cat >"$units/stoper.service" <<UNIT
+[Service]
+Type=forking
+PIDFile=$wrk/stub.pid
+AutoStart=false
+TimeoutStartSec=30
+ExecStart=/bin/sh -c 'exit 0'
+UNIT
+
 # 6. A reload command that takes a moment, so the cell can look at the unit
 # while it runs.
 cat >"$units/reload.service" <<UNIT
@@ -398,6 +418,43 @@ kill -0 "$plain" 2>/dev/null ||
     fail "stopping plain.service failed"
 wait_gone "$plain"
 wait_state "plain.service=stopped"
+
+# 9. The owner is in `stopping`: the signal is out, the process is alive, and
+# the number is still its. The clock cannot say this -- the pid is older than
+# this start, so every time-based rule refuses it for the wrong reason -- and
+# only the ownership question answers with the owner's name.
+"$ctl" --socket="$sock" start stubborn.service >/dev/null 2>&1 ||
+    fail "could not start stubborn.service"
+wait_state "stubborn.service=started"
+wait_file "$wrk/stub.pid"
+stub=$(cat "$wrk/stub.pid")
+"$ctl" --socket="$sock" stop stubborn.service >/dev/null 2>&1 &
+stubborn_stop=$!
+wait_state "stubborn.service=stopping"
+kill -0 "$stub" 2>/dev/null ||
+    fail "the window closed before it could be observed: $stub is gone"
+"$ctl" --socket="$sock" start stoper.service >/dev/null 2>&1 ||
+    fail "could not start stoper.service"
+wait_state "stoper.service=failed"
+grep -q "names pid $stub, which is already the main process of stubborn.service" "$log" ||
+    fail "a stopping unit stopped owning its pid -- refused as: $(grep "names pid $stub" "$log" | tail -1)"
+kill -0 "$stub" 2>/dev/null ||
+    fail "the refusal ended a process the stop already owns"
+# The window is closed from this side, not by waiting out a budget: the answer
+# has been read, and a 15 s TimeoutStopSec= is only there so that a loaded
+# machine cannot close it first. Whether the unit then settles as `stopped` or
+# `failed` depends on which side the SIGKILL came from, and neither is this
+# cell's question.
+kill -9 "$stub" 2>/dev/null || true
+wait "$stubborn_stop" 2>/dev/null || true
+wait_gone "$stub"
+i=0
+while ! state_of "stubborn.service=failed" &&
+      ! state_of "stubborn.service=stopped"; do
+    i=$((i + 1))
+    [ "$i" -gt 200 ] && fail "stubborn.service never settled: $(cat "$wrk/one")"
+    sleep 0.05
+done
 
 # 6. A reload in flight is not a new generation: the unit stays started while
 # the command runs, and the stop that follows still reaches the daemon the unit

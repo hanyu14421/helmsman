@@ -169,8 +169,14 @@ wait "$two_stop" || rc_stop=$?
     fail "the start client was never answered (12s)"
 [ "$rc_stop" -ne 124 ] ||
     fail "the stop client was never answered: one settle, two waiters"
-[ -s "$wrk/two-stop.out" ] ||
-    fail "the stop client was answered with silence"
+# Both answers are the business one, not merely non-empty: a client that got a
+# protocol error or half a line is as unanswered as one that got nothing, and
+# "non-empty" said yes to all three. `ok` is what the immediate path answers
+# for the same request, so the two waiters are owed exactly that.
+[ "$(cat "$wrk/two-start.out")" = ok ] ||
+    fail "the start client was answered '$(cat "$wrk/two-start.out")', not ok"
+[ "$(cat "$wrk/two-stop.out")" = ok ] ||
+    fail "the stop client was answered '$(cat "$wrk/two-stop.out")', not ok"
 # The stop was satisfied by the refusal, so the unit has to say so, and nothing
 # may be mounted at the point.
 wait_for_state "$slowname.mount" "unmounted"

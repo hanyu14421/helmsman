@@ -5,7 +5,9 @@
  *   - A test that asserts nothing is a failure, not a pass.
  *   - A failing check reports file, line, expression and both values.
  *   - Tests are selected by name so a single case can be run in isolation.
- *   - Skipping is explicit and visible in the output.
+ *   - Skipping is explicit and visible in the output, and a skip never hides a
+ *     check that already failed: the case still fails, and the reason it asked
+ *     to skip is printed with the failure.
  *
  * Every test binary is: this framework + the module under test + one file
  * listing its cases.
