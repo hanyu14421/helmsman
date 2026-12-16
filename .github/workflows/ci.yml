@@ -199,6 +199,14 @@ jobs:
             exit 1
           fi
 
+      - name: Test the release matrix's diagnosis parser
+        shell: bash
+        # The matrix's knobs once ran zero tests and called it "still red" for
+        # an afternoon; the program's own suite cannot see that, because the
+        # parser is in the CI tool. This runs the real functions on logs shaped
+        # like meson's and fails on a name that is not a selector.
+        run: sh tests/tools/diagnose-names.sh
+
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)
     runs-on: ubuntu-24.04
