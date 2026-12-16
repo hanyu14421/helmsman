@@ -37,11 +37,16 @@ gcc)
     # This cell spent one afternoon blaming `-flto-partition=one` for a SIGILL
     # in unit-file on alpine's GCC 15.2 over musl, because that was the flag
     # that had changed. It was the fixture: test_write_short asked hs_write_all
-    # for 256 KiB out of a 64 KiB array, glibc shrugged because the write went
-    # short first, and musl turned it into SIGILL -- at -O2 as well, with LTO
-    # off, linked dynamically. Fixing the test turned these cells green under
-    # this very flag. A release gate measures the release; when it goes red,
-    # the flag you just added is the least likely suspect and the most
+    # for 256 KiB out of a 64 KiB array, and glibc shrugged only because the
+    # write went short before a pointer ever reached the end of it. Fixing the
+    # test turned this cell green with this very flag still in place: one file
+    # changed, red to green, no second variable.
+    #
+    # What that afternoon did not establish is the part it looked like it had:
+    # "at -O2 too, with LTO off, linked dynamically" is a sentence about the
+    # knobs, and the knobs never ran a test. Those settings were never measured
+    # and must not be quoted. A release gate measures the release; when it goes
+    # red, the flag you just added is the least likely suspect and the most
     # tempting one.
     lto="-flto=2"
     ;;
@@ -144,6 +149,19 @@ split_name() {
     esac
 }
 
+# Which tests the log names as having gone wrong. `FAIL` is not the only word a
+# red cell can carry: a test that hangs reports TIMEOUT, one that could not be
+# started at all reports ERROR, and a Ctrl-C reports INTERRUPT. Only FAIL used
+# to be read, so a cell that died of a timeout reached the knobs with an empty
+# list and said "nothing to narrow" -- which reads like a finding and is the
+# absence of one.
+failed_names() {
+    grep -E " (FAIL|TIMEOUT|ERROR|INTERRUPT) " "$1" |
+        sed -E 's/^ *[0-9]+\/[0-9]+ +//' |
+        sed -E 's/ +(FAIL|TIMEOUT|ERROR|INTERRUPT) .*$//' |
+        grep -v '^$' | sort -u || true
+}
+
 # What a red cell owes the reader: which knob it turned. `exit status 1` on a
 # cell that is -O3 *and* LTO *and* static (on musl) leaves four suspects, and
 # three of them would be fixed by changing nothing in the program. So a failing
@@ -151,11 +169,9 @@ split_name() {
 # which move makes it green.
 diagnose() {
     names="evidence/failed-tests-$EXPECTED_ARCH-$CC_NAME.txt"
-    grep " FAIL " "$tlog" |
-        sed -E 's/^ *[0-9]+\/[0-9]+ +//; s/ +FAIL .*$//' |
-        grep -v '^$' | sort -u >"$names" || true
+    failed_names "$tlog" >"$names"
     if [ ! -s "$names" ]; then
-        note "nothing to narrow: no test was named in the log"
+        note "nothing to narrow: the log names no test result at all"
         return 0
     fi
     {
