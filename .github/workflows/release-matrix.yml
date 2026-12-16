@@ -24,7 +24,9 @@ name: release-matrix
 # Warnings are counted, not assumed. -Werror turns our own diagnostics into
 # errors, but it does not cover the linker's `ld: warning:`, and it cannot see
 # a diagnostic someone marked -Wno-error. So the log is also grepped, and one
-# `warning:` line fails the cell.
+# `warning:` line fails the cell -- with a single, exactly-spelled exception:
+# lto-wrapper saying it is doing LTRANS sequentially because ninja hands out no
+# GNU make jobserver. That is a fact about ninja, not about this program.
 
 on:
   workflow_dispatch:
@@ -208,9 +210,22 @@ jobs:
           # this count exists at all. meson's own `WARNING:` is also fatal: it
           # is how an option this file spells wrong announces itself, and a
           # matrix that silently lost -Db_lto would still be green.
+          #
+          # The carve-out is one sentence, spelled exactly, not a category:
+          #
+          #   lto-wrapper: warning: using serial compilation of N LTRANS jobs
+          #
+          # Every other line containing "warning:" still fails the cell,
+          # including anything else lto-wrapper might say. The exempt line is
+          # still printed here and still listed in the run summary, so a reader
+          # can see what was let through and why.
           shopt -s nullglob
+          exempt='[[:space:]]*lto-wrapper: warning: using serial compilation of [0-9]+ LTRANS jobs'
           for f in evidence/compile-*.log; do
-            if grep -n "warning:" "$f"; then
+            if grep -qE "^${exempt}$" "$f"; then
+              echo "note: $f: LTRANS ran sequentially (ninja offers no jobserver)"
+            fi
+            if grep -n "warning:" "$f" | grep -vE "^[0-9]+:${exempt}$"; then
               echo "::error::$f: a warning was emitted in a matrix that forbids them" >&2
               exit 1
             fi
