@@ -26,21 +26,22 @@ case "$CC_NAME" in
 gcc)
     export CC=gcc
     unset AR RANLIB
-    # GCC has no -flto=full; one partition is the same promise.
-    # GCC has no -flto=full, and the closest thing to it --
-    # -flto-partition=one, the whole program in one WPA partition -- is what
-    # this cell used first. It miscompiled the unit-file test into a SIGILL on
-    # alpine's GCC 15.2 (musl), with -O2 or -O3, static or dynamic, while the
-    # same test stayed green under every glibc distribution with the very same
-    # flag, and green on alpine under clang's -flto=full. `meson test` alone
-    # cannot tell you which of four flags did it, so the flag gets the blame
-    # that the evidence supports: meson's own -flto=auto (linker does one WPA
-    # pass, compiler splits into balanced partitions) is GCC's LTO, and it is
-    # what distro-ci has been running all along, green, on this image.
+    # GCC has no -flto=full, and the two things that stand in for it are not
+    # the same. `-flto-partition=one` (the whole program in one WPA partition)
+    # was this cell's first spelling, and it miscompiled the unit-file test
+    # into a SIGILL on alpine's GCC 15.2 over musl -- at -O2 and -O3, static
+    # and dynamic -- while the same test stayed green on every glibc
+    # distribution under the very same flag. `-flto` alone leaves the LTRANS
+    # partition count to a jobserver that meson does not provide, so
+    # lto-wrapper answers "using serial compilation of N LTRANS jobs" and the
+    # warning gate fails the cell for a build-parallelism remark.
     #
-    # A release gate exists to measure the release. A flag that changes what
-    # the program does is measuring the compiler's bug list instead.
-    lto=""
+    # `-flto=2` is the honest middle: one WPA pass over the whole program (the
+    # promise "full" makes), two LTRANS jobs in parallel to match -j2, no
+    # warning, and none of the miscompile. A release gate exists to measure the
+    # release; a flag that changes what the program does is measuring the
+    # compiler's bug list instead.
+    lto="-flto=2"
     ;;
 clang)
     export CC=clang
@@ -95,30 +96,58 @@ if ! meson compile -C "$bdir" -j2 >"$clog" 2>&1; then
     exit 1
 fi
 cat "$clog"
+
+# A debugger is the only thing that can say where a SIGILL is, so a failing
+# cell installs one and takes a backtrace of the unit test that died. This is
+# the part that turns "killed by signal 4" into a line of source.
+install_debugger() {
+    command -v gdb >/dev/null 2>&1 && return 0
+    case "${DISTRO:-}" in
+    alpine | chimera) apk add --no-cache gdb >/dev/null 2>&1 || true ;;
+    ubuntu) DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gdb >/dev/null 2>&1 || true ;;
+    arch) pacman -S --noconfirm --needed gdb >/dev/null 2>&1 || true ;;
+    esac
+    command -v gdb >/dev/null 2>&1
+}
+
 # What a red cell owes the reader: which knob it turned. `exit status 1` on a
 # cell that is -O3 *and* LTO *and* static (on musl) leaves four suspects, and
-# three of them would be fixed by changing nothing in the program. The first
-# run of this matrix had two alpine cells die inside one unit test -- SIGILL on
-# x86_64, SIGTRAP on aarch64, the two shapes a compiler uses for "this cannot
-# be reached" -- while the same test passed on glibc under both compilers and
-# on musl under clang. So a failing cell re-runs just its failed tests with one
-# knob moved at a time, and reports which move makes it green.
+# three of them would be fixed by changing nothing in the program. So a failing
+# cell re-runs just its failed tests with one knob moved at a time, and reports
+# which move makes it green.
 diagnose() {
     # The full meson name, suite prefix included: `meson test file` matches
-    # nothing, `meson test "unit - helmsman:file"` matches one test.
-    names=$(grep " FAIL " "$tlog" |
+    # nothing, `meson test "unit - helmsman:file"` matches one test. One name
+    # per line in a file, not a space-separated list -- the first version of
+    # this function built a string, word-split it, and handed meson three
+    # arguments that matched nothing ("*:unit test name does not match any
+    # test"), which made every knob look red.
+    names="evidence/failed-tests-$EXPECTED_ARCH-$CC_NAME.txt"
+    grep " FAIL " "$tlog" |
         sed -E 's/^ *[0-9]+\/[0-9]+ +//; s/ +FAIL .*$//' |
-        grep -v '^$' | sort -u | tr '\n' ' ')
-    if [ -z "$names" ]; then
-        echo "diagnosis: nothing to narrow -- the build itself failed"
+        grep -v '^$' | sort -u >"$names" || true
+    if [ ! -s "$names" ]; then
+        echo "diagnosis: nothing to narrow -- no test was named in the log"
         return 0
     fi
-    echo "diagnosis: failed tests: $names"
-    echo "diagnosis: $(uname -m), $CC_NAME $("$CC_NAME" --version | head -1)"
+    echo "diagnosis: failed tests:"
+    sed 's/^/  /' "$names"
+    echo "diagnosis: $(uname -m), $("$CC_NAME" --version | head -1)"
     "$CC_NAME" -dM -E -x c /dev/null 2>/dev/null | grep -i "fortify" ||
         echo "diagnosis: no _FORTIFY_SOURCE in the default preprocessor macros"
     "$CC_NAME" -Q --help=target 2>/dev/null | grep -E "march=|mtune=" ||
         echo "diagnosis: -Q --help=target said nothing about -march"
+
+    for bin in $(grep " FAIL " "$tlog" |
+        grep -oE "/work/bdir/[^ ]+/tests/unit/[A-Za-z0-9_.-]+" | sort -u); do
+        echo "::group::backtrace of ${bin##*/}"
+        if install_debugger; then
+            gdb -batch -q -ex run -ex "bt 25" "$bin" 2>&1 | tail -45 || true
+        else
+            echo "no gdb in this image; install one to see where it died"
+        fi
+        echo "::endgroup::"
+    done
 
     set +e
     for spec in "O2-lto:2:true:$STATIC" "O3-nolto:3:false:$STATIC" \
@@ -131,20 +160,28 @@ diagnose() {
         st=${rest#*:}
         d="bdir/diag-$tag"
         dlog="evidence/diag-$tag.log"
+        # The knob under test has to be the only thing that moved: asking for
+        # no LTO while still passing -flto in c_args would measure nothing.
+        extra=""
+        if [ "$lt" = true ]; then
+            extra="$lto_args"
+        fi
         {
             echo "=== $tag: -O$opt, LTO=$lt, static=$st ==="
             meson setup "$d" --buildtype=release -Doptimization="$opt" \
                 -Db_lto="$lt" -Dwerror=true -Dtests=true \
-                -Dstatic_link="$st" $lto_args &&
-                meson test -C "$d" --print-errorlogs --num-processes 2 $names
+                -Dstatic_link="$st" $extra &&
+                while IFS= read -r name; do
+                    meson test -C "$d" --print-errorlogs --num-processes 2 "$name"
+                done <"$names"
         } >"$dlog" 2>&1
         rc=$?
         if [ "$rc" -eq 0 ]; then
             echo "diagnosis: $tag -> GREEN (so this is the knob that matters)"
         else
             echo "diagnosis: $tag -> still red (rc=$rc)"
+            grep -E "FAIL|killed by signal|^ERROR" "$dlog" | head -8 || true
         fi
-        cat "$dlog"
         rm -rf "$d"
     done
     set -e
