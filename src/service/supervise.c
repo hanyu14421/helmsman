@@ -369,7 +369,9 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
      * RuntimeDirectory= and StateDirectory= exist for ExecStartPre= too. */
     rc = hs_dirs_prepare(sup, svc);
     if (rc != 0) {
-        (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+        /* No process was reached: the directory the unit asked for could not
+         * be made, which is not an exec failure. */
+        (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
         hs_service_after_stop(svc);
         return rc;
     }
@@ -386,7 +388,9 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         if (svc->cfg.kind == HS_UNIT_SOCKET) {
             rc = hs_socket_open(svc);
             if (rc != 0) {
-                (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+                /* bind(2) refused: a socket has no exec to fail, and the
+                 * reason says "start-failed" rather than naming a fork. */
+                (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
                 hs_service_after_stop(svc);
                 return rc;
             }

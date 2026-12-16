@@ -17,7 +17,7 @@ int hs_service_mount_start(struct hs_service *svc)
     if (rc != 0) {
         /* failed, with the reason already set: mount(2) said no, or the mount
          * point could not be made, and either way there is nothing to adopt. */
-        (void)hs_state_apply(&svc->rt, HS_EV_START_FAILED, NULL);
+        (void)hs_state_apply(&svc->rt, HS_EV_START_ABORTED, NULL);
         hs_service_after_stop(svc);
         return rc;
     }

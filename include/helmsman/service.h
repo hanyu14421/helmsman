@@ -30,6 +30,11 @@ enum hs_stop_reason {
     HS_STOP_TERMSIGNAL,      /* killed by a signal it did not ask for */
     HS_STOP_TERMREQUEST,     /* we asked it to stop and it did */
     HS_STOP_EXECFAILED,      /* fork or exec failed */
+    /* A start that failed on our side of the process: a directory that could
+     * not be made, a socket that could not bind, a mount(2) that refused.
+     * Nothing was exec'd, so "exec-failed" would name a step that never
+     * happened -- a .mount unit has no exec at all. */
+    HS_STOP_STARTFAILED,
     HS_STOP_TIMEDOUT,        /* start or stop deadline passed */
     HS_STOP_SIGNALED,        /* reaped with a nonzero exit status */
     /* WatchdogSec= elapsed without a WATCHDOG=1: the process was ended by us
@@ -42,6 +47,7 @@ enum hs_svc_event {
     HS_EV_START = 0,        /* start requested */
     HS_EV_STARTED,          /* process is running */
     HS_EV_START_FAILED,     /* fork or exec failed */
+    HS_EV_START_ABORTED,    /* the start failed before any process existed */
     HS_EV_EXIT,             /* process ended; payload has the status */
     HS_EV_STOP,             /* stop requested */
     HS_EV_STOPPED,          /* process is gone after a stop request */

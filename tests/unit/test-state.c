@@ -26,6 +26,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STOPPED, HS_EV_START, 0, HS_SVC_STARTING },
     { HS_SVC_STOPPED, HS_EV_STARTED, -EPERM, HS_SVC_STOPPED },
     { HS_SVC_STOPPED, HS_EV_START_FAILED, -EPERM, HS_SVC_STOPPED },
+    { HS_SVC_STOPPED, HS_EV_START_ABORTED, -EPERM, HS_SVC_STOPPED },
     { HS_SVC_STOPPED, HS_EV_EXIT, -EPERM, HS_SVC_STOPPED },
     { HS_SVC_STOPPED, HS_EV_STOP, 0, HS_SVC_STOPPED }, /* no-op */
     { HS_SVC_STOPPED, HS_EV_STOPPED, -EPERM, HS_SVC_STOPPED },
@@ -38,6 +39,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STARTING, HS_EV_START, -EALREADY, HS_SVC_STARTING }, /* already on the way up */
     { HS_SVC_STARTING, HS_EV_STARTED, 0, HS_SVC_STARTED },
     { HS_SVC_STARTING, HS_EV_START_FAILED, 0, HS_SVC_STOPPED },
+    { HS_SVC_STARTING, HS_EV_START_ABORTED, 0, HS_SVC_STOPPED },
     { HS_SVC_STARTING, HS_EV_EXIT, 0, HS_SVC_STOPPED },
     { HS_SVC_STARTING, HS_EV_STOP, 0, HS_SVC_STOPPING },
     { HS_SVC_STARTING, HS_EV_STOPPED, 0, HS_SVC_STOPPED },
@@ -50,6 +52,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STARTED, HS_EV_START, -EALREADY, HS_SVC_STARTED }, /* idempotent */
     { HS_SVC_STARTED, HS_EV_STARTED, -EALREADY, HS_SVC_STARTED }, /* READY=1 twice */
     { HS_SVC_STARTED, HS_EV_START_FAILED, -EPERM, HS_SVC_STARTED },
+    { HS_SVC_STARTED, HS_EV_START_ABORTED, -EPERM, HS_SVC_STARTED },
     { HS_SVC_STARTED, HS_EV_EXIT, 0, HS_SVC_STOPPED },
     { HS_SVC_STARTED, HS_EV_STOP, 0, HS_SVC_STOPPING },
     { HS_SVC_STARTED, HS_EV_STOPPED, -EPERM, HS_SVC_STARTED },
@@ -62,6 +65,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STOPPING, HS_EV_START, -EBUSY, HS_SVC_STOPPING },
     { HS_SVC_STOPPING, HS_EV_STARTED, -EPERM, HS_SVC_STOPPING },
     { HS_SVC_STOPPING, HS_EV_START_FAILED, -EPERM, HS_SVC_STOPPING },
+    { HS_SVC_STOPPING, HS_EV_START_ABORTED, -EPERM, HS_SVC_STOPPING },
     { HS_SVC_STOPPING, HS_EV_EXIT, 0, HS_SVC_STOPPED },
     { HS_SVC_STOPPING, HS_EV_STOP, 0, HS_SVC_STOPPING }, /* no-op */
     { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED },
@@ -145,6 +149,16 @@ static void test_reasons(void)
     (void)hs_state_apply(&rt, HS_EV_START, NULL);
     (void)hs_state_apply(&rt, HS_EV_START_FAILED, NULL);
     HS_EQ_I64(rt.reason, HS_STOP_EXECFAILED);
+    HS_CHECK(hs_state_is_failed(&rt));
+
+    /* A start that never reached a process is not an exec failure: a mount
+     * has no exec, and neither does a socket whose bind(2) was refused. The
+     * word is its own, and it still counts as a failure. */
+    hs_svc_runtime_init(&rt);
+    (void)hs_state_apply(&rt, HS_EV_START, NULL);
+    (void)hs_state_apply(&rt, HS_EV_START_ABORTED, NULL);
+    HS_EQ_I64(rt.reason, HS_STOP_STARTFAILED);
+    HS_EQ_STR(hs_stop_reason_name(rt.reason), "start-failed");
     HS_CHECK(hs_state_is_failed(&rt));
 
     /* A failed preparation that exited has a number, and `status` shows it:

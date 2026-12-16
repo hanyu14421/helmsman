@@ -275,7 +275,9 @@ static inline bool is_failure(stopped_reason_t r) {
 
 **判决者只有这一张表。** 每一次转移都问 `hs_state_apply()`，非法格由它返回 `-EPERM`/`-EALREADY` 并自己记日志；调用方不得在问表之前用 `if (state != X) return` 自行短路——短路一次，表里那一格就永远问不到，"这一格是什么"也永远测不到。同一个缺陷已经出现过两次（`hs_supervisor_start()` 对 STARTED 的重启、`report_ready()` 对重复 `READY=1` 的幂等），所以它是一条规则而不是一次教训：副作用（清标志、解除定时器、关 fd）只能排在转移**之后**，`-EALREADY` 必须是静默的成功而不是一条警告。
 
-好处：转换矩阵只有 4×4，可穷举测试；`failed` 永远不需要"往哪儿转"。
+好处：转换矩阵只有 4 个状态 × 11 个事件，可穷举测试；`failed` 永远不需要"往哪儿转"。
+
+**`exec-failed` 只说它真说的那件事**：`fork`/`exec` 失败，或者 `ExecStartPre=`/`ExecStartPost=` 那条命令自己失败。启动路上"进程还不存在"的失败有自己的词 `start-failed`：`RuntimeDirectory=` 建不出来、socket 的 `bind(2)` 被拒、`mount(2)` 拒绝挂载。这三者都没有 `exec` 可失败，用 `exec-failed` 说它们，是拿一个从未发生的步骤给失败命名——`.mount` 尤其，它一生都没有进程。`hs_state_is_failed()` 把 `start-failed` 与 `exec-failed` 一样算失败（`Restart=on-failure` 因此也认它）；`status` 对 `.mount` 不打印这个词（它打印 `mount(2)` 的 errno 名），对 socket/timer 打印 `start-failed`。
 
 失败类原因**带着它的事实一起落下**：`exec-failed` 记住 `ExecStartPre=` 的真实退出码或信号（fork 都没成功时才是空的），`timed-out` 记住它是启动预算还是停止预算用完。原因词说"哪一类失败"，`rt.last` 说"哪一次"——只留前者等于把最有用的一半丢掉。
 
@@ -1494,7 +1496,7 @@ CI 里出现的选项就是全部选项，不多不少：
 |---|---|---|
 | M0 | 骨架：Meson、兼容层、事件循环、日志、空 main | 双 libc 构建零警告；事件循环单测 |
 | M1 | 单元加载器 + 字段表 + 单服务起停 | 加载 20 个边界用例全过 ✅ |
-| | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（36 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
+| | 已完成：INI 读取、字段表、加载器、诊断、`helmsman-check`、四态状态机（44 格迁移表）、fork/exec 监督、SIGCHLD 收尸、TERM→KILL 升级、重启策略与限流、`--unit` 开发模式 | |
 | M2 | 依赖图 + 状态机 + 重启策略 | 顺序/依赖/失败传播用例 ✅ 已完成：`unit/graph.c`（拓扑 + 环）、`service/deps.c`（闸门、停靠唤醒、停止传播）、`Depends-ms` 与 systemd 键名对齐、`--once`、8 个 deps 用例 + 7 个 graph 用例 + `integration/boot.sh` |
 | M3 | 控制面 + `helmsmanctl` | 协议版本协商、异步与取消 —— 四块已完成（控制面；`signal`/`setenv`/`unsetenv`/`env` 与管理器环境层；`load`/`unload` 与运行时依赖图重算；`enable`/`disable`/`mask`/`unmask` 与 `/etc` + `/usr/lib` 双目录加载）：协议（握手/命令/应答）、`src/control/{protocol,server}.c`、`tools/ctl.c`、`--control=`、`--unit-dir=`、7 个协议用例 + `test-install` + `fuzz-ctl` + `integration/{control,units-dir,exec-stop}.sh`，`catlog`（`StandardOutput=pipe` + 32 KiB 有界环 + `DATA` 分块）与 `reload`（新增/更新/移除/活动四类计数）已落地，`test-ring` + `test-catlog` + `integration/{reload,catlog}.sh` 覆盖；待办：`subscribe` 与异步应答 |
 | M4 | 早期启动 S0–S9 + fstab + recovery | `unshare` 集成用例全过 |

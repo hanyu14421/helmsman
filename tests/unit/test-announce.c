@@ -178,7 +178,7 @@ static void test_mount_words(void)
 
     /* It never came up: "failed" is the one word a subscriber must not have to
      * derive from the errno, and "eperm" says which step refused. */
-    mnt->rt.reason = HS_STOP_EXECFAILED;
+    mnt->rt.reason = HS_STOP_STARTFAILED;
     mnt->mount_reason = HS_MOUNT_EPERM;
     hs_service_announce(mnt, hs_state_is_failed(&mnt->rt));
     HS_EQ_STR(r.state, "failed");

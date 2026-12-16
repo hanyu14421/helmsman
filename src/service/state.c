@@ -62,6 +62,8 @@ const char *hs_stop_reason_name(enum hs_stop_reason reason)
         return "stop-requested";
     case HS_STOP_EXECFAILED:
         return "exec-failed";
+    case HS_STOP_STARTFAILED:
+        return "start-failed";
     case HS_STOP_TIMEDOUT:
         return "timed-out";
     case HS_STOP_SIGNALED:
@@ -125,6 +127,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             return 0;
         case HS_EV_STARTED:
         case HS_EV_START_FAILED:
+        case HS_EV_START_ABORTED:
         case HS_EV_EXIT:
         case HS_EV_STOPPED:
         case HS_EV_START_TIMEOUT:
@@ -145,6 +148,13 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
              * leave `status` saying "exec-failed" with no number, while the
              * log has one. */
             enter_stopped(rt, HS_STOP_EXECFAILED, status);
+            return 0;
+        case HS_EV_START_ABORTED:
+            /* The step before the process refused: a directory, a socket, a
+             * mount. There is no process status to keep, and the word is
+             * "start-failed" rather than "exec-failed", because nothing was
+             * ever exec'd. */
+            enter_stopped(rt, HS_STOP_STARTFAILED, status);
             return 0;
         case HS_EV_START_TIMEOUT:
             enter_stopped(rt, HS_STOP_TIMEDOUT, NULL);
@@ -200,6 +210,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
              * -EPERM. The same rule as STOP on a stopped unit. */
             return -EALREADY;
         case HS_EV_START_FAILED:
+        case HS_EV_START_ABORTED:
         case HS_EV_STOPPED:
         case HS_EV_START_TIMEOUT:
         case HS_EV_STOP_TIMEOUT:
@@ -237,6 +248,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             return -EBUSY; /* the caller queues this; we cannot start mid-stop */
         case HS_EV_STARTED:
         case HS_EV_START_FAILED:
+        case HS_EV_START_ABORTED:
         case HS_EV_START_TIMEOUT:
         case HS_EV_DEP_FAILED:
         case HS_EV_WATCHDOG:
@@ -260,6 +272,7 @@ bool hs_state_is_failed(const struct hs_svc_runtime *rt)
     switch (rt->reason) {
     case HS_STOP_DEPFAILED:
     case HS_STOP_EXECFAILED:
+    case HS_STOP_STARTFAILED:
     case HS_STOP_TIMEDOUT:
     case HS_STOP_SIGNALED:
     case HS_STOP_TERMSIGNAL:
