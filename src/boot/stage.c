@@ -11,6 +11,7 @@
 #include "helmsman/file.h"
 #include "helmsman/log.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -231,6 +232,56 @@ static int run_and_record(struct hs_boot *b, const struct hs_stage *st)
     return result;
 }
 
+/*
+ * The record, read back from the file and printed as one line.
+ *
+ * S4 mounts a fresh tmpfs over the filesystem this file lives on, so the
+ * entries for S0..S3 are only still there because they were carried across by
+ * hand (see replaces_progress_fs). "It survived" is a claim about /run after a
+ * mount, which no unit test can make: the kernel is the only witness. One line
+ * per boot, and tools/qemu-boot.sh asserts on its prefix -- a boot that lost
+ * the first four stages shows up as a missing prefix rather than as a warning
+ * nobody greps for.
+ */
+static void progress_report(const struct hs_boot *b)
+{
+    char path[256];
+    char line[512];
+    char *text;
+    const char *p;
+    size_t len = 0;
+    size_t used = 0;
+
+    if (root_path(path, sizeof(path), b, PROGRESS_FILE) != 0)
+        return;
+    text = hs_file_read(path, PROGRESS_MAX, &len);
+    if (!text)
+        return;
+    p = text;
+    while (*p) {
+        const char *start;
+        size_t n;
+
+        while (*p && isspace((unsigned char)*p))
+            p++;
+        if (!*p)
+            break;
+        start = p;
+        while (*p && !isspace((unsigned char)*p))
+            p++;
+        n = (size_t)(p - start);
+        if (used + n + 2 > sizeof(line))
+            break;
+        if (used > 0)
+            line[used++] = ' ';
+        memcpy(line + used, start, n);
+        used += n;
+    }
+    line[used] = '\0';
+    hs_log(HS_LOG_INFO, "boot progress: %s", line);
+    free(text);
+}
+
 int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
 {
     char path[256];
@@ -304,6 +355,7 @@ int hs_boot_run(struct hs_boot *b, const struct hs_stage *stages, size_t n)
                    st->id, st->name);
     }
     free(deferred);
+    progress_report(b);
     return 0;
 }
 

@@ -7,9 +7,10 @@
 # binary as init on a real x86 machine (QEMU, TCG, no KVM, no privileges) with
 # a real ext4 root it builds itself.
 #
-# Two boots, two claims:
+# Two boots, three claims:
 #   1. every stage S0..S8 finishes, fstab mounts parents before children, noauto
-#      is left alone, nofail only warns, fsck is handed the root device;
+#      is left alone, nofail only warns, fsck is handed the root device, and the
+#      progress file still holds S0..S3 after S4 put a tmpfs over /run;
 #   2. when fsck exits 4 the boot stops at S5.1: no writable remount, no
 #      machine-id, no hostname.
 #
@@ -365,6 +366,16 @@ assert_clean_boot() {
     if grep -q "boot failed at" "$log"; then
         fail "a stage failed on a clean boot: $(grep "boot failed at" "$log")"
     fi
+    # The progress file lives on /run, and S4 mounts a fresh tmpfs there: unless
+    # the record is carried across by hand, S0..S3 are gone by the time S5 runs.
+    # The manager prints the file back at the end of the boot, so this is /run
+    # after a mount, on a real kernel -- not our own list of what we tried.
+    progress=$(grep -o "boot progress: .*" "$log" | tail -1)
+    [ -n "$progress" ] || fail "the boot never reported its progress file"
+    case $progress in
+    *"S0 "*"S1 "*"S2 "*"S3 "*"S4 "*"S8"*) ;;
+    *) fail "the progress file lost a stage across the tmpfs at S4: $progress" ;;
+    esac
     grep -q "boot S5.1: /sbin/fsck.ext4 -a $rootdev" "$log" ||
         fail "fsck was not run on the root device"
     grep -q "fsck-shim: -a $rootdev" "$log" ||

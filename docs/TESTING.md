@@ -50,6 +50,19 @@ QEMU 跑 TCG，不需要 KVM、不需要 root，所以这台云主机和 CI 都�
 下面的条目被跳过；swap 只记 notice。第二遍把 fsck 的退出码改成 4，断言 boot
 停在 `S5.1`、`S5.2` 之后一步都没走。
 
+第三件事只有真内核能证：**进度文件活过了 S4**。它住在 `/run`，而 S4 会在 `/run`
+上挂一层新的 tmpfs——除非把内容在挂载前读进内存、挂载后写回，`S0`–`S3` 的记录就
+被盖掉了。管理器在这次启动结束时把该文件**读回来**打成一行 `boot progress: ...`，
+所以断言问的是挂载之后的 `/run`，不是我们自己的内存列表：
+
+```
+boot progress: S0 S1 S2 S3 S3b S3c S4 S5 S5.1 ... S8 hostname
+```
+
+`case` 匹配的是 `S0 `→`S1 `→`S2 `→`S3 `→`S4 `→`S8 的**顺序**，缺一个就红。变异
+（把 S4 的 `replaces_progress_fs` 关掉）在这里表现为前缀缺失，而不是一条没人 grep
+的 WARN——这正是原来那条警告的死法。
+
 两处是特意的：
 
 - **initramfs 用完就撤**。它只为了找到 `/dev/vda` 才挂 proc/sys/devtmpfs，
