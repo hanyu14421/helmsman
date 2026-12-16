@@ -20,6 +20,8 @@ on:
           - all
           - clock
           - log-fields
+          - ini
+          - ctl
       seconds:
         description: "Seconds per target (60-3600)"
         required: true
@@ -41,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [clock, log-fields]
+        target: [clock, log-fields, ini, ctl]
 
     steps:
       - name: Skip targets not selected

@@ -10,7 +10,7 @@ bin=$1
 ctl=$2
 
 if [ "$(id -u)" -ne 0 ]; then
-    echo "user: skipped (not root)"
+    echo "SKIP user: the test gives a service its own uid, which needs root"
     exit 77
 fi
 

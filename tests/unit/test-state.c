@@ -1,9 +1,16 @@
 /*
  * The state machine, cell by cell.
  *
- * The matrix below is the specification. Every one of the 40 (state, event)
- * pairs is listed, including the illegal ones, so "this event cannot arrive
- * here" is an assertion rather than an assumption.
+ * The matrix is the specification. Every legal and illegal (state, event) pair
+ * is listed, and each row now pins four things: the answer, the state it lands
+ * in, the reason it lands there with, and the three booleans that outlive a
+ * transition. Rows repeat a pair on purpose -- `exit 3` and `exit SIGKILL` are
+ * one cell answering differently, and the contract covers both answers.
+ *
+ * The extra columns are here because `reason` used to be checked only by the
+ * hand-written sequences below. A cell could stop recording why a unit died and
+ * the table would not notice: the row for `stopped` + `dependency-failed` even
+ * says "records the reason" in a comment. A comment cannot fail; a column can.
  */
 #include "helmsman/compat.h"
 #include "helmsman/service.h"
@@ -14,87 +21,183 @@
 #include <errno.h>
 #include <signal.h>
 
+/* The booleans a transition may leave behind. `preset` seeds them before the
+ * event arrives; `flags` is what the cell must leave in place afterwards. */
+#define F_WATCHDOG 1u
+#define F_ESCALATED 2u
+#define F_OVERDUE 4u
+
 struct cell {
     enum hs_svc_state from;
     enum hs_svc_event ev;
     int rc;
     enum hs_svc_state to;
+    enum hs_stop_reason reason;
+    const struct hs_svc_status *status;
+    unsigned preset;
+    unsigned flags;
 };
 
+static const struct hs_svc_status exit_ok = { 0, 0 };
+static const struct hs_svc_status exit_bad = { 3, 0 };
+static const struct hs_svc_status exit_signal = { -1, SIGKILL };
+
 static const struct cell matrix[] = {
-    /* stopped */
-    { HS_SVC_STOPPED, HS_EV_START, 0, HS_SVC_STARTING },
-    { HS_SVC_STOPPED, HS_EV_STARTED, -EPERM, HS_SVC_STOPPED },
-    { HS_SVC_STOPPED, HS_EV_START_FAILED, -EPERM, HS_SVC_STOPPED },
-    { HS_SVC_STOPPED, HS_EV_START_ABORTED, -EPERM, HS_SVC_STOPPED },
-    { HS_SVC_STOPPED, HS_EV_EXIT, -EPERM, HS_SVC_STOPPED },
-    { HS_SVC_STOPPED, HS_EV_STOP, 0, HS_SVC_STOPPED }, /* no-op */
-    { HS_SVC_STOPPED, HS_EV_STOPPED, -EPERM, HS_SVC_STOPPED },
-    { HS_SVC_STOPPED, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STOPPED },
-    { HS_SVC_STOPPED, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STOPPED },
-    { HS_SVC_STOPPED, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPED }, /* records the reason */
-    { HS_SVC_STOPPED, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPED },
+    /* stopped: only start and a failed requirement may arrive, and the second
+     * leaves a reason that tells it apart from a unit nobody asked to run. */
+    { HS_SVC_STOPPED, HS_EV_START, 0, HS_SVC_STARTING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_STARTED, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_START_FAILED, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_START_ABORTED, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_EXIT, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, &exit_ok, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_STOP, 0, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 }, /* no-op */
+    { HS_SVC_STOPPED, HS_EV_STOPPED, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, &exit_signal, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPED, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPED,
+      HS_STOP_DEPFAILED, NULL, 0, 0 }, /* records the reason */
+    { HS_SVC_STOPPED, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
 
-    /* starting */
-    { HS_SVC_STARTING, HS_EV_START, -EALREADY, HS_SVC_STARTING }, /* already on the way up */
-    { HS_SVC_STARTING, HS_EV_STARTED, 0, HS_SVC_STARTED },
-    { HS_SVC_STARTING, HS_EV_START_FAILED, 0, HS_SVC_STOPPED },
-    { HS_SVC_STARTING, HS_EV_START_ABORTED, 0, HS_SVC_STOPPED },
-    { HS_SVC_STARTING, HS_EV_EXIT, 0, HS_SVC_STOPPED },
-    { HS_SVC_STARTING, HS_EV_STOP, 0, HS_SVC_STOPPING },
-    { HS_SVC_STARTING, HS_EV_STOPPED, 0, HS_SVC_STOPPED },
-    { HS_SVC_STARTING, HS_EV_START_TIMEOUT, 0, HS_SVC_STOPPED },
-    { HS_SVC_STARTING, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STARTING },
-    { HS_SVC_STARTING, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPED },
-    { HS_SVC_STARTING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STARTING },
+    /* starting: every way of not making it up has its own word, and the two
+     * that never reached a process are not "exec-failed". */
+    { HS_SVC_STARTING, HS_EV_START, -EALREADY, HS_SVC_STARTING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 }, /* already on the way up */
+    { HS_SVC_STARTING, HS_EV_STARTED, 0, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_START_FAILED, 0, HS_SVC_STOPPED,
+      HS_STOP_EXECFAILED, &exit_ok, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_START_ABORTED, 0, HS_SVC_STOPPED,
+      HS_STOP_STARTFAILED, &exit_ok, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_EXIT, 0, HS_SVC_STOPPED,
+      HS_STOP_NORMAL, &exit_ok, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_STOP, 0, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_STOPPED, 0, HS_SVC_STOPPED,
+      HS_STOP_TERMREQUEST, &exit_signal, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_START_TIMEOUT, 0, HS_SVC_STOPPED,
+      HS_STOP_TIMEDOUT, NULL, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STARTING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPED,
+      HS_STOP_DEPFAILED, NULL, 0, 0 },
+    { HS_SVC_STARTING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STARTING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
 
-    /* started */
-    { HS_SVC_STARTED, HS_EV_START, -EALREADY, HS_SVC_STARTED }, /* idempotent */
-    { HS_SVC_STARTED, HS_EV_STARTED, -EALREADY, HS_SVC_STARTED }, /* READY=1 twice */
-    { HS_SVC_STARTED, HS_EV_START_FAILED, -EPERM, HS_SVC_STARTED },
-    { HS_SVC_STARTED, HS_EV_START_ABORTED, -EPERM, HS_SVC_STARTED },
-    { HS_SVC_STARTED, HS_EV_EXIT, 0, HS_SVC_STOPPED },
-    { HS_SVC_STARTED, HS_EV_STOP, 0, HS_SVC_STOPPING },
-    { HS_SVC_STARTED, HS_EV_STOPPED, -EPERM, HS_SVC_STARTED },
-    { HS_SVC_STARTED, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STARTED },
-    { HS_SVC_STARTED, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STARTED },
-    { HS_SVC_STARTED, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPING },
-    { HS_SVC_STARTED, HS_EV_WATCHDOG, 0, HS_SVC_STOPPING },
+    /* started: idempotent for the two ways of asking for "running", and the
+     * exit's reason comes from what the process reported. */
+    { HS_SVC_STARTED, HS_EV_START, -EALREADY, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 }, /* idempotent */
+    { HS_SVC_STARTED, HS_EV_STARTED, -EALREADY, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 }, /* READY=1 twice */
+    { HS_SVC_STARTED, HS_EV_START_FAILED, -EPERM, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_START_ABORTED, -EPERM, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_EXIT, 0, HS_SVC_STOPPED,
+      HS_STOP_NORMAL, &exit_ok, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_EXIT, 0, HS_SVC_STOPPED,
+      HS_STOP_SIGNALED, &exit_bad, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_EXIT, 0, HS_SVC_STOPPED,
+      HS_STOP_TERMSIGNAL, &exit_signal, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_STOP, 0, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_STOPPED, -EPERM, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, &exit_signal, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STARTED,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STARTED, HS_EV_WATCHDOG, 0, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, F_WATCHDOG },
 
-    /* stopping */
-    { HS_SVC_STOPPING, HS_EV_START, -EBUSY, HS_SVC_STOPPING },
-    { HS_SVC_STOPPING, HS_EV_STARTED, -EPERM, HS_SVC_STOPPING },
-    { HS_SVC_STOPPING, HS_EV_START_FAILED, -EPERM, HS_SVC_STOPPING },
-    { HS_SVC_STOPPING, HS_EV_START_ABORTED, -EPERM, HS_SVC_STOPPING },
-    { HS_SVC_STOPPING, HS_EV_EXIT, 0, HS_SVC_STOPPED },
-    { HS_SVC_STOPPING, HS_EV_STOP, 0, HS_SVC_STOPPING }, /* no-op */
-    { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED },
-    { HS_SVC_STOPPING, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STOPPING },
-    { HS_SVC_STOPPING, HS_EV_STOP_TIMEOUT, 0, HS_SVC_STOPPING },
-    { HS_SVC_STOPPING, HS_EV_DEP_FAILED, -EPERM, HS_SVC_STOPPING },
-    { HS_SVC_STOPPING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPING },
+    /* stopping: the reason is decided here, and the three booleans decide it:
+     * the watchdog's kill is ours, an overdue stop is a timeout, and a stop we
+     * asked for is neither a failure nor a signal. */
+    { HS_SVC_STOPPING, HS_EV_START, -EBUSY, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_STARTED, -EPERM, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_START_FAILED, -EPERM, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_START_ABORTED, -EPERM, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_EXIT, 0, HS_SVC_STOPPED,
+      HS_STOP_TERMSIGNAL, &exit_signal, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_EXIT, 0, HS_SVC_STOPPED,
+      HS_STOP_WATCHDOG, &exit_signal, F_WATCHDOG, 0 },
+    { HS_SVC_STOPPING, HS_EV_STOP, 0, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 }, /* no-op */
+    { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED,
+      HS_STOP_TERMREQUEST, &exit_signal, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED,
+      HS_STOP_TIMEDOUT, &exit_signal, F_OVERDUE, 0 },
+    { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED,
+      HS_STOP_WATCHDOG, &exit_signal, F_WATCHDOG | F_OVERDUE, 0 },
+    { HS_SVC_STOPPING, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_STOP_TIMEOUT, 0, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, F_ESCALATED | F_OVERDUE },
+    { HS_SVC_STOPPING, HS_EV_DEP_FAILED, -EPERM, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
+    { HS_SVC_STOPPING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, 0, 0 },
 };
 
 static void test_matrix(void)
 {
-    const struct hs_svc_status ok_exit = { 0, 0 };
     size_t i;
 
     for (i = 0; i < HS_ARRAY_LEN(matrix); i++) {
+        const struct cell *c = &matrix[i];
         struct hs_svc_runtime rt;
         int rc;
 
         hs_svc_runtime_init(&rt);
-        rt.state = matrix[i].from;
-        rc = hs_state_apply(&rt, matrix[i].ev, &ok_exit);
-        HS_CHECK_MSG(rc == matrix[i].rc,
-                     "cell %zu: from=%s ev=%d rc=%d want %d", i,
-                     hs_state_name(matrix[i].from), (int)matrix[i].ev, rc,
-                     matrix[i].rc);
-        HS_CHECK_MSG(rt.state == matrix[i].to,
+        rt.state = c->from;
+        rt.watchdog_fired = (c->preset & F_WATCHDOG) != 0;
+        rt.stop_escalated = (c->preset & F_ESCALATED) != 0;
+        rt.stop_overdue = (c->preset & F_OVERDUE) != 0;
+
+        rc = hs_state_apply(&rt, c->ev, c->status);
+
+        HS_CHECK_MSG(rc == c->rc, "cell %zu: from=%s ev=%d rc=%d want %d", i,
+                     hs_state_name(c->from), (int)c->ev, rc, c->rc);
+        HS_CHECK_MSG(rt.state == c->to,
                      "cell %zu: from=%s ev=%d ended in %s, want %s", i,
-                     hs_state_name(matrix[i].from), (int)matrix[i].ev,
-                     hs_state_name(rt.state), hs_state_name(matrix[i].to));
+                     hs_state_name(c->from), (int)c->ev,
+                     hs_state_name(rt.state), hs_state_name(c->to));
+        HS_CHECK_MSG(rt.reason == c->reason,
+                     "cell %zu: from=%s ev=%d reason=%s, want %s", i,
+                     hs_state_name(c->from), (int)c->ev,
+                     hs_stop_reason_name(rt.reason),
+                     hs_stop_reason_name(c->reason));
+        HS_CHECK_MSG(rt.watchdog_fired == ((c->flags & F_WATCHDOG) != 0),
+                     "cell %zu: from=%s ev=%d watchdog_fired=%d, want %d", i,
+                     hs_state_name(c->from), (int)c->ev,
+                     (int)rt.watchdog_fired,
+                     (int)((c->flags & F_WATCHDOG) != 0));
+        HS_CHECK_MSG(rt.stop_escalated == ((c->flags & F_ESCALATED) != 0),
+                     "cell %zu: from=%s ev=%d stop_escalated=%d, want %d", i,
+                     hs_state_name(c->from), (int)c->ev,
+                     (int)rt.stop_escalated,
+                     (int)((c->flags & F_ESCALATED) != 0));
+        HS_CHECK_MSG(rt.stop_overdue == ((c->flags & F_OVERDUE) != 0),
+                     "cell %zu: from=%s ev=%d stop_overdue=%d, want %d", i,
+                     hs_state_name(c->from), (int)c->ev,
+                     (int)rt.stop_overdue,
+                     (int)((c->flags & F_OVERDUE) != 0));
     }
 }
 
@@ -193,6 +296,37 @@ static void test_reasons(void)
     (void)hs_state_apply(&rt, HS_EV_STOPPED, &clean);
     HS_EQ_I64(rt.reason, HS_STOP_TERMREQUEST);
     HS_CHECK(!hs_state_is_failed(&rt));
+
+    /* A dependency failing after the unit already ran and failed must not
+     * overwrite the reason: `status` owes the reader the sentence about what
+     * this unit did, not one about a start that never happened. */
+    hs_svc_runtime_init(&rt);
+    (void)hs_state_apply(&rt, HS_EV_START, NULL);
+    (void)hs_state_apply(&rt, HS_EV_START_FAILED, NULL);
+    HS_EQ_I64(rt.reason, HS_STOP_EXECFAILED);
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_DEP_FAILED, NULL), 0);
+    HS_EQ_I64(rt.reason, HS_STOP_EXECFAILED);
+    HS_CHECK(hs_state_is_failed(&rt));
+
+    /* Having no reason yet is the one case a dependency may fill in: before
+     * this event the unit had nothing to say for itself. */
+    hs_svc_runtime_init(&rt);
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_DEP_FAILED, NULL), 0);
+    HS_EQ_I64(rt.reason, HS_STOP_DEPFAILED);
+    HS_EQ_STR(hs_stop_reason_name(rt.reason), "dependency-failed");
+
+    /* The three booleans are cleared by landing in stopped, not by the event
+     * that reports it: a unit that escalates and then exits has neither flag
+     * left, so the next stop starts from a clean slate. */
+    hs_svc_runtime_init(&rt);
+    (void)hs_state_apply(&rt, HS_EV_START, NULL);
+    (void)hs_state_apply(&rt, HS_EV_STARTED, NULL);
+    (void)hs_state_apply(&rt, HS_EV_STOP, NULL);
+    (void)hs_state_apply(&rt, HS_EV_STOP_TIMEOUT, NULL);
+    (void)hs_state_apply(&rt, HS_EV_STOPPED, &killed);
+    HS_CHECK(!rt.stop_escalated);
+    HS_CHECK(!rt.stop_overdue);
+    HS_CHECK(!rt.watchdog_fired);
 }
 
 static void test_restart_decisions(void)
@@ -239,6 +373,42 @@ static void test_restart_decisions(void)
     (void)hs_state_apply(&rt, HS_EV_START, NULL);
     HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
 
+    /* We asked it to stop and it did: not a failure, and not a reason to come
+     * back -- otherwise Restart=always turns `stop` into a restart one
+     * RestartSec= later. Every restart policy has to answer NONE here. */
+    {
+        static const enum hs_restart_policy policies[] = {
+            HS_RESTART_NO,
+            HS_RESTART_ALWAYS,
+            HS_RESTART_ON_FAILURE,
+        };
+        size_t i;
+
+        for (i = 0; i < HS_ARRAY_LEN(policies); i++) {
+            hs_svc_runtime_init(&rt);
+            cfg.restart = policies[i];
+            cfg.restart_limit = -1;
+            (void)hs_state_apply(&rt, HS_EV_START, NULL);
+            (void)hs_state_apply(&rt, HS_EV_STARTED, NULL);
+            (void)hs_state_apply(&rt, HS_EV_STOP, NULL);
+            (void)hs_state_apply(&rt, HS_EV_STOPPED, &clean);
+            HS_EQ_I64(rt.reason, HS_STOP_TERMREQUEST);
+            HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
+        }
+    }
+
+    /* The unit named this end as final: `Restart=` must not undo it. */
+    {
+        hs_svc_runtime_init(&rt);
+        cfg.restart = HS_RESTART_ALWAYS;
+        cfg.restart_limit = -1;
+        (void)hs_state_apply(&rt, HS_EV_START, NULL);
+        (void)hs_state_apply(&rt, HS_EV_STARTED, NULL);
+        (void)hs_state_apply(&rt, HS_EV_EXIT, &bad);
+        rt.restart_prevented = true;
+        HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
+    }
+
     hs_service_config_free(&cfg);
 }
 
@@ -250,6 +420,7 @@ static void test_illegal_leaves_state_untouched(void)
     hs_svc_runtime_init(&rt);
     rt.state = HS_SVC_STARTED;
     rt.reason = HS_STOP_NORMAL;
+    rt.stop_overdue = true;
     before = rt;
 
     /* A repeated READY=1 is inert but legal now (-EALREADY), so the case that
@@ -258,6 +429,9 @@ static void test_illegal_leaves_state_untouched(void)
     HS_CHECK(rt.state == before.state);
     HS_CHECK(rt.reason == before.reason);
     HS_EQ_I64(rt.last.exit_code, before.last.exit_code);
+    HS_CHECK(rt.stop_overdue == before.stop_overdue);
+    HS_CHECK(rt.watchdog_fired == before.watchdog_fired);
+    HS_CHECK(rt.stop_escalated == before.stop_escalated);
 }
 
 /* The four states under the name each kind publishes them by. A .mount unit is

@@ -15,7 +15,7 @@ ctl=$2
 ready=$3
 
 if [ "$(id -u)" -ne 0 ]; then
-    echo "notify-user: skipped (not root)"
+    echo "SKIP notify-user: the test gives a service its own uid, which needs root"
     exit 77
 fi
 

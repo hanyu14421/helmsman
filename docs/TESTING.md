@@ -319,6 +319,51 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
   按提交跑几分钟 fuzz 的收益接近零，还会把 fuzz 变成人人忽略的红叉。
 - 语料跨次累积（`actions/cache`），种子在 `tests/fuzz/seeds/` 里随仓库走。
 - 抓到的崩溃输入一律存进种子目录，永久回归。
+- 矩阵里是四个目标：`clock`、`log-fields`、`ini`、`ctl`。早先 `matrix.target`
+  只有前两个，`ini`/`ctl` 的 harness 编得出来却没有任何一次 workflow 跑过它们，
+  而 `all` 只是那两个的别名——一个"选全部"的按钮，选中了一半。
+  `tests/fuzz/meson.build` 的 `fuzzers` 列表本来就是四个，补齐矩阵不需要改配方。
+  值得记的是这条缺口是怎么活下来的：**一个 harness 只要没人跑，"它还编得过"
+  就会在第一次头文件改动后悄悄过期**，而且过期时没有任何一格会红。所以补齐之后
+  顺手用 gcc 侧 `-fsyntax-only -Werror` 抽查了四个 harness，确认它们与当前头文件
+  仍然兼容。
+
+## 变异：让断言有牙
+
+- `tools/mutate-state.py` 把状态机按语义拧坏十二次（幂等变成 `-EPERM`、
+  `exec-failed` 与 `start-failed` 互换、`stop` 之后仍然重启……），每一次都要求
+  `tests/unit/test-state` 变红。跑法：`python3 tools/mutate-state.py`，约半分钟。
+- 两种失败含义相反，脚本分开报：**survived** 是测试真的漏了；**broke** 是变异
+  本身编不过、或它要找的源码文本已经搬走——改变异，不要改测试。每段原文都要求
+  "恰好出现一次"，重构挪了代码它就报错退出，不会静默地什么都没改却宣布全绿。
+- 实测（2026-12-16）：在矩阵加上 `reason`/`flags` 两列之前，同一套变异有
+  **2 个 survived**——`dep-failed-records-no-reason`（`stopped` +
+  `dependency-failed` 不记 reason，`status` 于是分不清"依赖失败"和"从没被要求
+  运行"）与 `stop-request-still-restarts`（`stop` 之后 `Restart=always` 照样把
+  单元拉起来，正好是契约里禁掉的那件事）。两条都被注释写着、被代码做着、
+  没有被任何断言看着。加列之后 12/12。
+- 矩阵现在每格六条断言：答案、去向、reason、`watchdog_fired`、`stop_escalated`、
+  `stop_overdue`；另有 `preset` 列给"要先置位才成立"的格（`stop_overdue` 已经
+  置上时的 `stopped` 是 timed-out，不是 term-request）。断言数 135 → 354。
+- 同一张表里允许同一个 `(状态, 事件)` 出现多行：`exit 3` 与 `exit SIGKILL` 是
+  同一格的两个答案，契约对两个都有效。
+
+## 跳过必须留痕
+
+- 跳过的测试打印 `SKIP <名字>: <原因>`。shell 侧用 `exit 77`，C 框架侧由
+  `HS_SKIP` 打印同一格式。
+- 门禁 `Every skip states why it skipped`（`ci.yml` 的 hygiene job）：凡出现
+  `exit 77` 的测试文件，必须含一次 `echo "SKIP `。
+- **`meson` 的 `Skipped:` 计数看不见 C 框架里的跳过。** 一个二进制里十三个
+  用例、其中一个 `HS_SKIP` 掉，进程仍然 `exit 0`：这一格在 run 页上是绿的，
+  `Skipped: 2` 里也不含它。本机实测到的就是这一种——`meson test` 报
+  `Skipped: 2`，而日志里有三条 `SKIP`，`swap-needs-a-device` 正是被 meson
+  记成 OK 的那条。
+- 因此 CI 不信那个计数，改从日志里数 `^SKIP ` 行并贴进 step summary
+  （`ci.yml` 的 `Record what was skipped`，`if: always()`）。一个长期在某架构上
+  跳过的内核测试，从这一步才看得见——它不会让任何一格变红。
+- 不要把 C 框架的 `HS_SKIP` 改成 `exit 77`：那会把"十三个里十二个通过"
+  报成"整个二进制跳过"，用一次更亮的红换一次更响的谎。
 
 ## 覆盖率
 

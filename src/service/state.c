@@ -1,6 +1,6 @@
 /*
  * The transition table. Every cell is either a transition, a documented no-op
- * or an error; test-state.c walks all 4 x 9 cells against this file's
+ * or an error; test-state.c walks all 4 x 11 cells against this file's
  * behaviour, so a change here that nobody intended fails the build.
  */
 #include "helmsman/compat.h"
@@ -123,8 +123,15 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
         case HS_EV_DEP_FAILED:
             /* Never started because a requirement failed: still stopped, but
              * now with a reason, so `status` can tell this apart from a
-             * service that was simply never asked to run. */
-            rt->reason = HS_STOP_DEPFAILED;
+             * service that was simply never asked to run.
+             *
+             * Only a unit that has no reason yet may take this one. A service
+             * that ran and failed has already answered the question `status`
+             * asks; a dependency failing afterwards describes a start that did
+             * not happen, and must not overwrite the sentence describing one
+             * that did. */
+            if (rt->reason == HS_STOP_UNKNOWN)
+                rt->reason = HS_STOP_DEPFAILED;
             return 0;
         case HS_EV_STARTED:
         case HS_EV_START_FAILED:

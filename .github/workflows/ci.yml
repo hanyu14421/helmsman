@@ -131,6 +131,30 @@ jobs:
           meson test -C build --print-errorlogs --num-processes "$(nproc)" \
             2>&1 | tee evidence/test.log
 
+      - name: Record what was skipped
+        if: always()
+        shell: bash
+        # A green cell is not the same claim as "every test ran". Two kernel
+        # tests skip themselves without CAP_SYS_ADMIN, and a skip nobody writes
+        # down is a hole the matrix keeps reporting green -- most dangerously on
+        # one architecture only. The reasons are already in the log; this puts
+        # them where somebody looking at a green run will see them.
+        run: |
+          set -euo pipefail
+          log=build/meson-logs/testlog.txt
+          skipped=$(grep -c '^SKIP ' "$log" || true)
+          {
+            echo "## skipped in this cell: ${skipped}"
+            echo ""
+            if [ "$skipped" -gt 0 ]; then
+              echo '```'
+              grep '^SKIP ' "$log" || true
+              echo '```'
+            else
+              echo "nothing: every test in this cell executed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload build evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -207,6 +231,54 @@ jobs:
         # like meson's and fails on a name that is not a selector.
         run: sh tests/tools/diagnose-names.sh
 
+      - name: Every skip states why it skipped
+        shell: bash
+        # `exit 77` turns a test into a skip, and a skip with no line saying why
+        # is indistinguishable on the run page from a test that quietly stopped
+        # running. The summary that counts these lines reads them by prefix, so
+        # the format is load-bearing: SKIP, a space, the test's own name, colon,
+        # the reason.
+        run: |
+          set -euo pipefail
+          status=0
+          for f in $(grep -rl 'exit 77' tests/); do
+            if ! grep -q 'echo "SKIP ' "$f"; then
+              echo "::error file=$f::exits 77 without a SKIP line"
+              status=1
+            fi
+          done
+          exit "$status"
+
+  mutation:
+    name: The suite must notice a wrong state machine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/apt-install.sh gcc meson ninja-build pkg-config python3
+
+      - name: Configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          meson setup build --buildtype=debug \
+            -Dtests=true -Dwerror=true -Dc23=true
+
+      - name: Require every mutation to be caught
+        shell: bash
+        # Twelve semantic mutations of the transition table, each of which has to
+        # turn test-state red. A mutation that survives is a cell being walked
+        # without its answer checked; one that stops compiling means this list
+        # has gone stale against the source. Both fail here, because a mutation
+        # suite nobody runs decays into a comment.
+        run: python3 tools/mutate-state.py
+
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)
     runs-on: ubuntu-24.04
@@ -265,7 +337,10 @@ jobs:
           meson setup build --buildtype=debugoptimized \
             -Dfuzz=true -Dtests=true -Dwerror=true -Dc23=true
           meson compile -C build -j"$(nproc)"
-          for target in clock log-fields; do
+          # The same four the on-demand workflow runs. This list used to be a
+          # second, shorter copy: `ini` and `ctl` were built and never smoked,
+          # so a harness that stopped compiling quietly stayed green here.
+          for target in clock log-fields ini ctl; do
             test -x "build/tests/fuzz/fuzz-$target"
           done
 
@@ -273,10 +348,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for target in clock log-fields; do
+          for target in clock log-fields ini ctl; do
             echo "--- $target ---"
-            "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1 \
-              "tests/fuzz/seeds/$target"
+            seeds="tests/fuzz/seeds/$target"
+            if [ -d "$seeds" ]; then
+              "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1 \
+                "$seeds"
+            else
+              "build/tests/fuzz/fuzz-$target" -runs=200 -print_final_stats=1
+            fi
           done
 
   sanitizer:
