@@ -191,63 +191,16 @@ jobs:
           STATIC: ${{ matrix.static }}
         run: |
           set -euo pipefail
-          log="evidence/build-$DISTRO-$ARCH-$CC_NAME.log"
+          # The recipe lives in tools/release-cell.sh and is passed to the
+          # container as a path, not as an inline script. Inline it was a
+          # single-quoted argument, and these comments contain apostrophes: the
+          # first run of this workflow closed the quote in the middle of a
+          # comment, so everything after it ran on the runner instead of in the
+          # container and died on `$EXPECTED_ARCH: unbound variable` --
+          # after meson setup had already succeeded. A path cannot do that.
           docker exec -e DISTRO="$DISTRO" -e EXPECTED_ARCH="$ARCH" \
             -e CC_NAME="$CC_NAME" -e STATIC="$STATIC" \
-            "$DISTRO_CONTAINER" sh -euc '
-              actual="$(uname -m)"
-              test "$actual" = "$EXPECTED_ARCH"
-
-              case "$CC_NAME" in
-                gcc)
-                  export CC=gcc
-                  unset AR RANLIB
-                  # GCC has no -flto=full; one partition is the same promise.
-                  lto="-flto-partition=one"
-                  ;;
-                clang)
-                  export CC=clang
-                  if command -v llvm-ar >/dev/null 2>&1; then
-                    export AR=llvm-ar RANLIB=llvm-ranlib
-                  fi
-                  # Bitcode in the objects, so the linker has to be lld.
-                  export LDFLAGS=-fuse-ld=lld
-                  lto="-flto=full"
-                  ;;
-                *) echo "unsupported compiler: $CC_NAME" >&2; exit 2 ;;
-              esac
-
-              bdir="bdir/release-$EXPECTED_ARCH-$CC_NAME"
-              echo "::group::$DISTRO / $EXPECTED_ARCH / $CC_NAME / -O3 / $lto"
-              meson setup "$bdir" --buildtype=release -Doptimization=3 \
-                -Db_lto=true -Dwerror=true -Dtests=true \
-                -Dstatic_link="$STATIC" \
-                -Dc_args="$lto" -Dc_link_args="$lto"
-
-              # The matrix is about LTO, so prove the flags reached the build:
-              # a silently ignored -Db_lto would report success about -O3 alone.
-              grep -q -- "-O3"  "$bdir/build.ninja" || { echo "-O3 did not reach the build" >&2; exit 1; }
-              grep -q -- "-flto" "$bdir/build.ninja" || { echo "LTO did not reach the build" >&2; exit 1; }
-
-              # Two logs on purpose: the compiler's output is what "no
-              # warnings" is about, while a test log legitimately contains the
-              # manager saying "warning: KillMode=control-group". Keeping them
-              # apart is the difference between a gate and a grep that always
-              # fires.
-              clog="evidence/compile-$EXPECTED_ARCH-$CC_NAME.log"
-              tlog="evidence/test-$EXPECTED_ARCH-$CC_NAME.log"
-
-              if ! meson compile -C "$bdir" -j2 >"$clog" 2>&1; then
-                cat "$clog"; exit 1
-              fi
-              cat "$clog"
-              if ! meson test -C "$bdir" --print-errorlogs --num-processes 2 \
-                   >"$tlog" 2>&1; then
-                cat "$tlog"; exit 1
-              fi
-              tail -n 12 "$tlog"
-              echo "::endgroup::"
-            '
+            "$DISTRO_CONTAINER" sh /work/tools/release-cell.sh
 
           # Judge the compiler, not the program's own log lines: `warning:` here
           # is gcc/clang/ld. -Werror turns our diagnostics into errors, but not
