@@ -117,11 +117,22 @@ static void child_standard_input(const struct hs_service_config *cfg,
     fd = open(path, O_RDONLY);
     if (fd < 0)
         child_fail(err_fd, errno);
+    /* gcc-13's analyzer calls this a leak at both steps: the open, because it
+     * cannot see that dup2() keeps the descriptor, and the dup2, because the
+     * descriptor it creates is exactly the one the child is meant to keep and
+     * never close. Same note as the conn_fd block in hs_proc_spawn_fd(). */
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
     if (fd != STDIN_FILENO) {
         if (dup2(fd, STDIN_FILENO) < 0)
             child_fail(err_fd, errno);
         (void)close(fd);
     }
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
 }
 
 static void child_redirect(const struct hs_service_config *cfg)
