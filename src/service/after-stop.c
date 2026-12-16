@@ -244,6 +244,11 @@ void hs_service_after_stop(struct hs_service *svc)
         hs_supervisor_fail_dependents(sup, svc);
     else
         hs_supervisor_stop_dependents(sup, svc);
+    /* Down for good in this generation: a start that was held back because it
+     * conflicts with this unit may try again. The retry goes through
+     * hs_supervisor_start_with_deps(), so dependencies and any second conflict
+     * are asked again rather than assumed. */
+    hs_conflicts_wake(sup, svc);
     fire_triggers(svc);
     hs_supervisor_maybe_quit(sup);
 }

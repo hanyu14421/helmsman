@@ -324,5 +324,9 @@ void hs_supervisor_resolve_chains(struct hs_supervisor *sup);
 /* Re-examine every service that is waiting on dependencies. Called after any
  * state change that a dependency could be waiting for. */
 void hs_deps_notify(struct hs_supervisor *sup);
+/* Conflicts=: hold a start while the other side is up or still stopping,
+ * and wake the held ones when this unit's own stop is final. */
+bool hs_conflicts_hold(struct hs_supervisor *sup, struct hs_service *svc);
+void hs_conflicts_wake(struct hs_supervisor *sup, struct hs_service *svc);
 
 #endif /* HELMSMAN_SUPERVISOR_INTERNAL_H */

@@ -52,6 +52,7 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
 
         hs_supervisor_disarm_restart(svc);
         svc->start_pending = false;
+        svc->waiting_conflicts = false;
         /* A start queued behind a dependency will never be attempted again;
          * leaving the flag set keeps hs_supervisor_settled() false forever. */
         svc->waiting_deps = false;

@@ -579,28 +579,6 @@ void hs_deps_notify(struct hs_supervisor *sup)
     sup->notifying = false;
 }
 
-/* Conflicts= is read before the gates: "these two are never both up" is a fact
- * about the machine, not a condition this unit has to satisfy. Whatever else
- * the start would say, the other side has to be going down first, and a stop
- * that is already in flight needs nothing more.
- *
- * The conflicting unit ends like any other stop, so whatever depended on it
- * follows it down -- the same cascade a request would produce. */
-static void stop_conflicts(struct hs_supervisor *sup, struct hs_service *svc)
-{
-    size_t i;
-
-    for (i = 0; i < svc->ncon; i++) {
-        struct hs_service *c = svc->con[i];
-
-        if (c->rt.state != HS_SVC_STARTED && c->rt.state != HS_SVC_STARTING)
-            continue;
-        hs_log(HS_LOG_NOTICE, "service %s: conflicts with %s, stopping it",
-               svc->name, c->name);
-        (void)hs_supervisor_stop(sup, c);
-    }
-}
-
 int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
                                   struct hs_service *svc)
 {
@@ -615,7 +593,15 @@ int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
         svc->start_pending = true;
         return -EBUSY;
     }
-    stop_conflicts(sup, svc);
+    /* Conflicts= is read before the gates: "these two are never both up" is a
+     * fact about the machine, not a condition this unit has to satisfy. If the
+     * other side is up it is stopped here; either way this start waits, because
+     * a unit in `stopping` still has a process and the promise covers that
+     * window too. hs_conflicts_wake() retries through this function. */
+    if (hs_conflicts_hold(sup, svc)) {
+        svc->waiting_conflicts = true;
+        return -EAGAIN;
+    }
     rc = hs_deps_gate(sup, svc);
     if (rc < 0) {
         if (rc == -HS_EDEPFAILED)
