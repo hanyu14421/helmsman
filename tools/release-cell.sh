@@ -78,8 +78,65 @@ if ! meson compile -C "$bdir" -j2 >"$clog" 2>&1; then
     exit 1
 fi
 cat "$clog"
+# What a red cell owes the reader: which knob it turned. `exit status 1` on a
+# cell that is -O3 *and* LTO *and* static (on musl) leaves four suspects, and
+# three of them would be fixed by changing nothing in the program. The first
+# run of this matrix had two alpine cells die inside one unit test -- SIGILL on
+# x86_64, SIGTRAP on aarch64, the two shapes a compiler uses for "this cannot
+# be reached" -- while the same test passed on glibc under both compilers and
+# on musl under clang. So a failing cell re-runs just its failed tests with one
+# knob moved at a time, and reports which move makes it green.
+diagnose() {
+    # The full meson name, suite prefix included: `meson test file` matches
+    # nothing, `meson test "unit - helmsman:file"` matches one test.
+    names=$(grep " FAIL " "$tlog" |
+        sed -E 's/^ *[0-9]+\/[0-9]+ +//; s/ +FAIL .*$//' |
+        grep -v '^$' | sort -u | tr '\n' ' ')
+    if [ -z "$names" ]; then
+        echo "diagnosis: nothing to narrow -- the build itself failed"
+        return 0
+    fi
+    echo "diagnosis: failed tests: $names"
+    echo "diagnosis: $(uname -m), $CC_NAME $("$CC_NAME" --version | head -1)"
+    "$CC_NAME" -dM -E -x c /dev/null 2>/dev/null | grep -i "fortify" ||
+        echo "diagnosis: no _FORTIFY_SOURCE in the default preprocessor macros"
+    "$CC_NAME" -Q --help=target 2>/dev/null | grep -E "march=|mtune=" ||
+        echo "diagnosis: -Q --help=target said nothing about -march"
+
+    set +e
+    for spec in "O2-lto:2:true:$STATIC" "O3-nolto:3:false:$STATIC" \
+        "O3-lto-dynamic:3:true:false"; do
+        tag=${spec%%:*}
+        rest=${spec#*:}
+        opt=${rest%%:*}
+        rest=${rest#*:}
+        lt=${rest%%:*}
+        st=${rest#*:}
+        d="bdir/diag-$tag"
+        dlog="evidence/diag-$tag.log"
+        {
+            echo "=== $tag: -O$opt, LTO=$lt, static=$st ==="
+            meson setup "$d" --buildtype=release -Doptimization="$opt" \
+                -Db_lto="$lt" -Dwerror=true -Dtests=true \
+                -Dstatic_link="$st" \
+                -Dc_args="$lto" -Dc_link_args="$lto" &&
+                meson test -C "$d" --print-errorlogs --num-processes 2 $names
+        } >"$dlog" 2>&1
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            echo "diagnosis: $tag -> GREEN (so this is the knob that matters)"
+        else
+            echo "diagnosis: $tag -> still red (rc=$rc)"
+        fi
+        cat "$dlog"
+        rm -rf "$d"
+    done
+    set -e
+}
+
 if ! meson test -C "$bdir" --print-errorlogs --num-processes 2 >"$tlog" 2>&1; then
     cat "$tlog"
+    diagnose
     exit 1
 fi
 tail -n 12 "$tlog"
