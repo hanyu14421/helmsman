@@ -15,6 +15,7 @@ unit_tests = {
   # forbidden rather than stubbing the kernel's answer.
   'mount-unit-runtime': {'src': files('test-mount-unit-runtime.c')},
   # Shares the supervisor fixture: the event stream is what a subscriber sees.
+  'helper': {'src': files('test-helper.c')},
   'announce': {'src': files('test-announce.c'),
                'inc': include_directories('../../src/service')},
   # The ceilings and refusals of the same layer, where one cannot be recorded.

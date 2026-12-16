@@ -9,6 +9,7 @@
  * decisions, not part of the state machine.
  */
 #include "helmsman/compat.h"
+#include "helmsman/helper.h"
 #include "helmsman/clock.h"
 #include "helmsman/kill-mode.h"
 #include "helmsman/log.h"
@@ -115,5 +116,9 @@ bool hs_reap_aux(struct hs_supervisor *sup, pid_t pid, int status)
         hs_supervisor_maybe_quit(sup);
         return true;
     }
+    /* A blocking call the manager ran out of process (see helmsman/helper.h):
+     * its answer is the manager's, not any service's. */
+    if (hs_helper_claim(pid))
+        return true;
     return false;
 }
