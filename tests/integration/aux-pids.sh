@@ -295,11 +295,18 @@ wait_mgr_exit
 # already spent most of TimeoutStopSec= leaves the cleanup a little, not all
 # of it again. 4s budget, 3s shutdown script, a cleanup that would run 30s:
 # the machine must be done in about 4s, not 7.
+#
+# The service dies on SIGTERM immediately, and that is part of the case rather
+# than decoration: a shell that traps TERM exits at the end of its current
+# `sleep 1`, and on a slow machine that second is the whole remainder of the
+# budget. When it was written with a trapping shell, the cleanup started with
+# nothing left and was killed before it could write its pid -- the case then
+# failed on the pid file while the manager was behaving exactly as designed.
 mkdir -p "$wrk/share-units"
 cat >"$wrk/share-units/share.service" <<UNIT
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+ExecStart=/bin/sh -c 'exec sleep 1000'
 ExecStop=/bin/sh -c 'sleep 3'
 ExecStopPost=/bin/sh -c 'echo \$\$ >$wrk/share.pid; exec sleep 30'
 TimeoutStopSec=4s
