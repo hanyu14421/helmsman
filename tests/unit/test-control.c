@@ -451,8 +451,16 @@ static void test_out_queue(void)
     HS_CHECK(hs_ctl_out_append(&out, big, sizeof(big)));
     HS_EQ_U64(hs_ctl_out_pending(&out), 20 + sizeof(big));
 
-    /* An append that cannot fit anywhere is refused as a whole. */
-    HS_CHECK(!hs_ctl_out_append(&out, big, HS_CTL_OUT_MAX));
+    /* An append that cannot fit anywhere is refused as a whole. The request
+     * has to be backed by a buffer that large: handing it `big` and asking
+     * for HS_CTL_OUT_MAX is a read past the end the moment the early return
+     * stops being enough, and -O3 with LTO inlines far enough to say so
+     * (`-Wstringop-overread`, which is right). */
+    {
+        static char too_much[HS_CTL_OUT_MAX];
+
+        HS_CHECK(!hs_ctl_out_append(&out, too_much, HS_CTL_OUT_MAX));
+    }
     HS_EQ_U64(hs_ctl_out_pending(&out), 20 + sizeof(big));
 }
 
