@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "service/supervisor-internal.h"
 
 /* One decoded chunk per DATA line; 96 raw bytes is at most 384 escaped ones,
  * which leaves room for "DATA <id> " and the newline inside the line buffer. */
@@ -241,6 +242,14 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
     struct hs_service *svc = hs_supervisor_find(ctl->sup, name);
     int rc;
 
+    if (!svc) {
+        /* A name this manager has not read is not the same as a name that is
+         * not there: read the disk before answering, then read what the unit
+         * it found names (DESIGN 7.5). */
+        svc = hs_supervisor_pull_in(ctl->sup, &ctl->dirs, name);
+        if (svc)
+            (void)hs_supervisor_pull_in_refs(ctl->sup, &ctl->dirs);
+    }
     if (!svc) {
         (void)snprintf(why, whycap, "no such unit");
         return -ENOENT;
@@ -463,6 +472,9 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
             break;
         }
+        /* The file may name neighbours the manager has never seen; a name in a
+         * file the operator just loaded is still worth a read. */
+        (void)hs_supervisor_pull_in_refs(ctl->sup, &ctl->dirs);
         hs_unit_name_from_path(req.arg, name, sizeof(name));
         (void)snprintf(payload, sizeof(payload), "loaded %s", name);
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);

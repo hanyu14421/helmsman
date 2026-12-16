@@ -50,6 +50,7 @@ test_sources = files(
   'integration/notify-user.sh',
   'integration/notify-twice.sh',
   'integration/accept-yes.sh',
+  'integration/pull-in.sh',
   'integration/activation-deps.sh',
   'integration/aux-pids.sh',
   'integration/adopt.sh',
@@ -309,6 +310,12 @@ test('control-cleanup',
 
 test('control',
   find_program('integration/control.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+test('pull-in',
+  find_program('integration/pull-in.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
   suite: 'integration')

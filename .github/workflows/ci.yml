@@ -297,6 +297,15 @@ jobs:
         # a compile error is a stale list.
         run: python3 tools/mutate-forking.py
 
+      - name: Require every pull-in mutation to be caught
+        shell: bash
+        # Four mutations of the loading rule, judged by one script that boots
+        # with an empty unit directory and drops the files in afterwards -- the
+        # only shape in which "on disk but not loaded" can exist while the boot
+        # scan is still eager. A survivor is a hole; a compile error means this
+        # list has gone stale.
+        run: python3 tools/mutate-pull-in.py
+
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)
     runs-on: ubuntu-24.04

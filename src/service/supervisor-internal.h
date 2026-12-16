@@ -321,6 +321,19 @@ struct hs_service *hs_service_find_by_name(const struct hs_supervisor *sup,
  * from the link pass, after every unit exists. */
 void hs_supervisor_resolve_chains(struct hs_supervisor *sup);
 
+/*
+ * Defined in units.c: the loading model. A name that some unit file mentions is
+ * worth one read of the disk -- dinit's answer, not systemd's cached tree.
+ * pull_in() returns the unit, reading it if this is the first time anyone named
+ * it; pull_in_refs() walks the closure over every kind of reference the format
+ * has and returns how many units it added.
+ */
+struct hs_service *hs_supervisor_pull_in(struct hs_supervisor *sup,
+                                         const struct hs_unit_dirs *dirs,
+                                         const char *name);
+size_t hs_supervisor_pull_in_refs(struct hs_supervisor *sup,
+                                  const struct hs_unit_dirs *dirs);
+
 /* Re-examine every service that is waiting on dependencies. Called after any
  * state change that a dependency could be waiting for. */
 void hs_deps_notify(struct hs_supervisor *sup);

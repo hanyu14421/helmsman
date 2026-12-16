@@ -41,6 +41,101 @@ static bool wants_has(const struct hs_service *svc, const char *other)
     return false;
 }
 
+/* How many rounds "read what the new units name" may take. A chain longer than
+ * this is truncated in silence, which is the price of a rule that terminates
+ * on its own rather than a limit anyone is expected to reach. */
+#define HS_PULL_IN_ROUNDS 16u
+
+struct hs_service *hs_supervisor_pull_in(struct hs_supervisor *sup,
+                                         const struct hs_unit_dirs *dirs,
+                                         const char *name)
+{
+    struct hs_diag_list diags;
+    struct hs_service *svc;
+    char path[512];
+    char why[192];
+
+    if (!sup || !dirs || !name || name[0] == '\0')
+        return NULL;
+    svc = hs_supervisor_find(sup, name);
+    if (svc)
+        return svc;
+    /* Not loaded yet is not the same as not there. dinit's answer to a name it
+     * has not read is to read it; this is that read, in the one place that
+     * knows the unit directories. */
+    if (hs_unit_resolve(dirs, name, path, sizeof(path)) != 0)
+        return NULL;
+    if (hs_unit_masked_path(path)) {
+        /* An empty file and a mask both end in "not loaded", but only one of
+         * them is the operator talking. Say which, or the name looks broken. */
+        hs_log(HS_LOG_NOTICE, "unit %s: masked, not read by name", name);
+        return NULL;
+    }
+    hs_diag_init(&diags);
+    if (hs_supervisor_load_file(sup, path, &diags, why, sizeof(why)) != 0) {
+        hs_log(HS_LOG_WARN, "unit %s: rejected while being loaded by name: %s",
+               name, why);
+        return NULL;
+    }
+    svc = hs_supervisor_find(sup, name);
+    if (svc)
+        svc->from_dirs = true;
+    return svc;
+}
+
+/* Every name in `names` that is worth a file read. Returns the number of units
+ * this call added, so the caller can tell "nothing new" from "one more link in
+ * the chain". */
+static size_t pull_in_vec(struct hs_supervisor *sup,
+                          const struct hs_unit_dirs *dirs,
+                          const struct hs_strvec *names)
+{
+    size_t before = hs_supervisor_service_count(sup);
+    size_t i;
+
+    for (i = 0; i < names->len; i++)
+        (void)hs_supervisor_pull_in(sup, dirs, names->items[i]);
+    return hs_supervisor_service_count(sup) - before;
+}
+
+size_t hs_supervisor_pull_in_refs(struct hs_supervisor *sup,
+                                  const struct hs_unit_dirs *dirs)
+{
+    size_t added = 0;
+    size_t round;
+
+    if (!sup || !dirs)
+        return 0;
+    for (round = 0; round < HS_PULL_IN_ROUNDS; round++) {
+        size_t seen = hs_supervisor_service_count(sup);
+        size_t i;
+        size_t grew = 0;
+
+        /* Only the units that were here when the round began: one this round
+         * loads gets its own turn in the next one, which is how a chain is
+         * walked one link at a time instead of mid-iteration. */
+        for (i = 0; i < seen; i++) {
+            const struct hs_service *svc = hs_supervisor_service_at(sup, i);
+
+            if (!svc)
+                continue;
+            grew += pull_in_vec(sup, dirs, &svc->cfg.requires);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.binds_to);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.part_of);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.wants);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.conflicts);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.on_failure);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.on_success);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.after);
+            grew += pull_in_vec(sup, dirs, &svc->cfg.before);
+        }
+        added += grew;
+        if (grew == 0)
+            break;
+    }
+    return added;
+}
+
 static void apply_wants_links(struct hs_supervisor *sup,
                               const struct hs_unit_dirs *dirs)
 {
@@ -191,6 +286,7 @@ int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
         }
     }
     removed = drop_vanished(sup, dirs, &names);
+    (void)hs_supervisor_pull_in_refs(sup, dirs);
     apply_wants_links(sup, dirs);
     (void)hs_supervisor_link_deps(sup);
     hs_deps_notify(sup);
@@ -254,6 +350,7 @@ int hs_supervisor_load_dirs(struct hs_supervisor *sup,
         failed++;
     }
 
+    (void)hs_supervisor_pull_in_refs(sup, dirs);
     apply_wants_links(sup, dirs);
     (void)hs_supervisor_link_deps(sup);
     hs_deps_notify(sup);
