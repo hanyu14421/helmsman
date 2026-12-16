@@ -168,6 +168,15 @@ struct hs_service_config {
     /* Not names but paths: resolved into units when the graph is built, by
      * escaping each path the way a mount unit's name escapes its Where=. */
     struct hs_strvec requires_mounts_for;
+    /* A unit that may not run beside this one: starting either stops the
+     * other. One declaration is enough -- the link is made both ways, because
+     * "these two cannot both be up" is not a direction. */
+    struct hs_strvec conflicts;
+    /* What to start when this one ends: OnFailure= when the end was a failure,
+     * OnSuccess= when it was not. Both are triggers, not dependencies: the
+     * unit they name failing changes nothing about this one's own verdict. */
+    struct hs_strvec on_failure;
+    struct hs_strvec on_success;
 
     /* [Service] */
     enum hs_service_type type;

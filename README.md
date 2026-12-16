@@ -3,15 +3,37 @@
 A PID 1 service manager in C. Single-threaded, no locks, no sandbox, no binary
 log format.
 
-Status: **M3 in progress** — build skeleton, compatibility layer, event loop, logging,
-unit loader with its checker, four-state state machine, process supervision
-(fork/exec, reaping, TERM→KILL escalation, restart policy), and the dependency
-graph with its scheduler (Requires= / Wants= / Depends-ms= / After= / Before=,
-cycle detection, stop propagation), and the control socket with its client
-(`helmsmanctl`: list, status [unit], start, stop, restart, signal, setenv, unsetenv,
-env, load, unload, enable, disable, mask, unmask, reload, catlog, subscribe,
-shutdown). `subscribe` keeps the connection open and prints one `EVENT` line per
-state change, so nothing has to poll.
+Status: **M4 in progress** — what is in the tree and tested:
+
+- **Core**: build skeleton, C18 compatibility layer, event loop, logging, the
+  unit loader with its checker (`helmsman-check`), the four-state machine with
+  its derived `failed`, and process supervision: fork/exec, reaping, the
+  TERM→KILL escalation, `KillMode=`/`KillSignal=`, restart policy with its
+  budget, `Type=simple|exec|oneshot|internal|notify|forking`.
+- **Dependencies**: `Requires=` `Wants=` `BindsTo=` `PartOf=` `Depends-ms=`
+  `After=` `Before=` `RequiresMountsFor=`, cycle detection, stop propagation,
+  and failure propagation: `Conflicts=` (both directions), `OnFailure=`,
+  `OnSuccess=`.
+- **Stop lifecycle**: `ExecStartPre=` `ExecStartPost=` `ExecStop=` `ExecStopPost=`,
+  stop budgets, `RemainAfterExit=`, `Runtime/State/Cache/LogsDirectory=`.
+- **Activation**: `.socket` (stream, datagram, `Accept=`, the three sockopts,
+  backoff on failed activation) and `.timer` (monotonic and calendar, persistent,
+  accuracy and random delay).
+- **Four kinds of unit**: `.service`, `.socket`, `.timer`, `.mount`.
+- **Identity and limits**: `User=`/`Group=` with the NSS path, `UMask=`,
+  `Nice=`/`OOMScoreAdjust=`, the `Limit*` family, `StandardInput=`.
+- **Early boot**: the staged boot (S0–S8) with fstab mounting, root fsck,
+  recovery, seed write-back and the shutdown pass that unmounts in reverse.
+- **Control socket** with `helmsmanctl`: `list`, `list-sockets`, `status`,
+  `start`, `stop`, `restart`, `signal`, `setenv`, `unsetenv`, `env`, `load`,
+  `unload`, `enable`, `disable`, `mask`, `unmask`, `reload`, `catlog`,
+  `subscribe`, `shutdown`, `poweroff`, `reboot`, `halt`, `version`.
+  `subscribe` keeps the connection open and prints one `EVENT` line per state
+  change, so nothing has to poll.
+
+Not in the tree yet: the `.target` kind, RT-signal shutdown, D-Bus activation,
+and the fstab-to-`.mount` generator (`docs/DESIGN.md` §10.5.1: the dinit shape,
+a unit per fstab line, not autofs).
 
 ## Build
 

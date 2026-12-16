@@ -113,6 +113,69 @@ static bool has_service(struct hs_service **list, size_t n,
     return false;
 }
 
+/* Conflicts=: "these two may not both be up" is not a direction, so the edge
+ * goes into both lists and one declaration covers starting either of them.
+ * Written once per pair -- a unit may not conflict with itself, and that is
+ * refused at load time, so this cannot double a unit into its own list. */
+static void link_conflicts(struct hs_supervisor *sup)
+{
+    size_t i, k;
+
+    for (i = 0; i < sup->count; i++) {
+        struct hs_service *svc = sup->services[i];
+
+        for (k = 0; k < svc->cfg.conflicts.len; k++) {
+            const char *name = svc->cfg.conflicts.items[k];
+            struct hs_service *other = find_service(sup, name);
+
+            if (!other || other == svc) {
+                /* Same reasoning as link_triggers: a name missing at this
+                 * link may be the unit that is loading next. The unit itself
+                 * is the one that reports a conflict that cannot be resolved:
+                 * /run/helmsman never sees it, so nothing is silently wrong. */
+                hs_log(HS_LOG_DEBUG, "service %s: conflicts with %s, which %s",
+                       svc->name, name, other ? "is itself" : "is not loaded yet");
+                continue;
+            }
+            if (svc->ncon < HS_DEPS_MAX && !has_service(svc->con, svc->ncon, other))
+                svc->con[svc->ncon++] = other;
+            if (other->ncon < HS_DEPS_MAX &&
+                !has_service(other->con, other->ncon, svc))
+                other->con[other->ncon++] = svc;
+        }
+    }
+}
+
+/* OnFailure= / OnSuccess=: a trigger, resolved one way. The unit named may not
+ * exist yet (it can be loaded later, before this one ends), so a miss is a
+ * warning now and a re-link at load time picks it up. */
+static void link_triggers(struct hs_supervisor *sup, struct hs_service *svc,
+                          const struct hs_strvec *names,
+                          struct hs_service **dst, size_t *ndst,
+                          const char *key)
+{
+    size_t i;
+
+    *ndst = 0;
+    for (i = 0; i < names->len; i++) {
+        const char *name = names->items[i];
+        struct hs_service *dep = find_service(sup, name);
+
+        if (!dep || dep == svc) {
+            /* Not a warning: deps are re-linked after every load, so a name
+             * that is missing now may simply not be loaded yet. What is
+             * actionable is the unit that fires with an empty list, and that
+             * says so where it fires. */
+            hs_log(HS_LOG_DEBUG, "service %s: %s names %s, which %s", svc->name,
+                   key, name, dep ? "is itself" : "is not defined yet");
+            continue;
+        }
+        if (*ndst < HS_DEPS_MAX && !has_service(dst, *ndst, dep))
+            dst[(*ndst)++] = dep;
+    }
+}
+
+
 /* RequiresMountsFor= names paths, and a path is not a unit: what the unit
  * needs is whoever mounts that path, or any of its parents, because opening
  * /srv/data walks through /srv. The name for a path is exactly what a mount
@@ -307,6 +370,7 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
         int r;
 
         svc->nreq = svc->nmil = svc->nwant = svc->nrdep = 0;
+        svc->ncon = 0;
         /* Edges are being recomputed from scratch: an old "missing" verdict
          * and the failure it caused are conclusions, not facts. */
         svc->dep_missing = false;
@@ -330,7 +394,14 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
         if (rc == 0 && r < 0)
             rc = r;
         r = link_list(sup, svc, &svc->cfg.wants, svc->want, &svc->nwant, false);
+        link_triggers(sup, svc, &svc->cfg.on_failure, svc->ofail, &svc->nofail,
+                      "OnFailure=");
+        link_triggers(sup, svc, &svc->cfg.on_success, svc->osucc, &svc->nosucc,
+                      "OnSuccess=");
     }
+    /* Conflicts= after every name is resolvable one way: it writes into both
+     * units' lists, so it cannot run inside the per-unit loop above. */
+    link_conflicts(sup);
     /* Reverse stop edges come from BindsTo= and PartOf= only. Requires= is a
      * start gate: the dependent keeps running if the dependency is stopped,
      * which is what systemd does and what a reader of Requires= expects. A
@@ -507,6 +578,28 @@ void hs_deps_notify(struct hs_supervisor *sup)
     sup->notifying = false;
 }
 
+/* Conflicts= is read before the gates: "these two are never both up" is a fact
+ * about the machine, not a condition this unit has to satisfy. Whatever else
+ * the start would say, the other side has to be going down first, and a stop
+ * that is already in flight needs nothing more.
+ *
+ * The conflicting unit ends like any other stop, so whatever depended on it
+ * follows it down -- the same cascade a request would produce. */
+static void stop_conflicts(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    size_t i;
+
+    for (i = 0; i < svc->ncon; i++) {
+        struct hs_service *c = svc->con[i];
+
+        if (c->rt.state != HS_SVC_STARTED && c->rt.state != HS_SVC_STARTING)
+            continue;
+        hs_log(HS_LOG_NOTICE, "service %s: conflicts with %s, stopping it",
+               svc->name, c->name);
+        (void)hs_supervisor_stop(sup, c);
+    }
+}
+
 int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
                                   struct hs_service *svc)
 {
@@ -521,6 +614,7 @@ int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
         svc->start_pending = true;
         return -EBUSY;
     }
+    stop_conflicts(sup, svc);
     rc = hs_deps_gate(sup, svc);
     if (rc < 0) {
         if (rc == -HS_EDEPFAILED)

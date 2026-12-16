@@ -45,6 +45,57 @@ static void on_restart_timer(struct hs_loop *loop, void *user)
 
 
 
+/* OnFailure= / OnSuccess= fire here, and only here: after the restart policy
+ * has said it is not coming back. A unit that crashes and is restarted did not
+ * "fail" in the sense this key means -- it is back.
+ *
+ * Three rules, each of which a wrong manager gets wrong:
+ *
+ *   - A stop someone asked for is not a failure. `stop` then OnFailure= would
+ *     make the rescue unit part of every orderly shutdown.
+ *   - A shutdown fires nothing: the machine is going down, and every unit is
+ *     failing on its way out.
+ *   - A unit that a trigger started does not fire its own. Otherwise A fails,
+ *     its OnFailure= brings B up, B fails, its OnFailure= brings A up -- a ring
+ *     with no exit and no rate limiter to break it (see `triggered`).
+ *
+ * The units are started, not gated: one of them failing changes nothing about
+ * this unit's verdict, which is already final. */
+static void fire_triggers(struct hs_service *svc)
+{
+    struct hs_supervisor *sup = svc->sup;
+    struct hs_service **list;
+    size_t n;
+    size_t i;
+    const char *key;
+    bool was_triggered = svc->triggered;
+
+    /* Read once and cleared: the next generation's verdict is its own. */
+    svc->triggered = false;
+    if (sup->shutting_down || svc->stop_requested || was_triggered)
+        return;
+    if (hs_state_is_failed(&svc->rt)) {
+        list = svc->ofail;
+        n = svc->nofail;
+        key = "OnFailure=";
+    } else {
+        list = svc->osucc;
+        n = svc->nosucc;
+        key = "OnSuccess=";
+    }
+    for (i = 0; i < n; i++) {
+        struct hs_service *t = list[i];
+
+        if (t == svc)
+            continue;
+        if (t->rt.state == HS_SVC_STARTED || t->rt.state == HS_SVC_STARTING)
+            continue;
+        hs_log(HS_LOG_NOTICE, "service %s: %s %s", svc->name, key, t->name);
+        t->triggered = true;
+        (void)hs_supervisor_start_with_deps(sup, t);
+    }
+}
+
 void hs_service_after_stop(struct hs_service *svc)
 {
     struct hs_supervisor *sup = svc->sup;
@@ -180,6 +231,7 @@ void hs_service_after_stop(struct hs_service *svc)
         hs_supervisor_fail_dependents(sup, svc);
     else
         hs_supervisor_stop_dependents(sup, svc);
+    fire_triggers(svc);
     hs_supervisor_maybe_quit(sup);
 }
 

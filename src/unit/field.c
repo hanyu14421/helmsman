@@ -62,6 +62,13 @@ const struct hs_field hs_service_fields[] = {
       "becomes a Requires= on whichever .mount unit provides it or any of its "
       "parent directories -- opening /srv/data walks through /srv. A path no "
       "unit mounts is ignored, not refused."),
+    F("Unit", "Conflicts", HS_FIELD_STRVEC, conflicts, NULL,
+      "Two units that may not both be up: starting either one stops the other."),
+    F("Unit", "OnFailure", HS_FIELD_STRVEC, on_failure, NULL,
+      "Start these units when this one ends in failure. A trigger, not a "
+      "dependency."),
+    F("Unit", "OnSuccess", HS_FIELD_STRVEC, on_success, NULL,
+      "Start these units when this one ends without failing."),
     F("Unit", "Depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
       "Milestone dependency: it must reach started once, then it is "
       "forgotten. Its later failure does not affect this service. "

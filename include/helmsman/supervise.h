@@ -243,6 +243,20 @@ struct hs_service {
     size_t nwant;
     struct hs_service *rdep[HS_DEPS_MAX]; /* hard dependents, for stop order */
     size_t nrdep;
+    /* Conflicts=, resolved both ways: starting either side stops the other.
+     * A trigger, not a gate -- it has no say in whether this unit may start. */
+    struct hs_service *con[HS_DEPS_MAX];
+    size_t ncon;
+    /* OnFailure= / OnSuccess=: what to hand the failure to. Also not gates. */
+    struct hs_service *ofail[HS_DEPS_MAX];
+    size_t nofail;
+    struct hs_service *osucc[HS_DEPS_MAX];
+    size_t nosucc;
+    /* This generation was started by a trigger (OnFailure= / OnSuccess=). A
+     * trigger started unit that fails does not fire its own: A fails, B comes
+     * up, B fails, A comes up -- a ring with no exit, and this manager has no
+     * start rate limiter to break it. */
+    bool triggered;
 };
 
 /* The service a socket unit starts: `Service=` if it was written, otherwise
