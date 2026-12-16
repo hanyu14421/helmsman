@@ -81,10 +81,14 @@ while [ ! -S "$ctl_sock" ]; do
 done
 
 wait_log() {
+    # Fifteen seconds, not five: `start` returns when the service is handed to
+    # the kernel, and the first write can still land later -- a coverage build
+    # on a loaded machine hit that gap and reported "nothing was written" for a
+    # unit that was running. What is asserted below is still the content.
     i=0
     while [ ! -s "$1" ]; do
         i=$((i + 1))
-        [ "$i" -gt 100 ] && fail "nothing was written to $1"
+        [ "$i" -gt 300 ] && fail "nothing was written to $1"
         sleep 0.05
     done
 }
