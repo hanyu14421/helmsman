@@ -985,6 +985,7 @@ Type = swap
 - **`Where=` 必须绝对、已简化、不含 `.`/`..`/`//`、不含符号链接**，四条都在加载期查，**不静默规范化**。规范化一次就等于允许两个名字指向同一个挂载点，而名字是依赖的输入。
 - **未知键默认报错**并给编辑距离建议（§5.3），`[Mount]` 不例外。**不做自动挂载，也不预留键**：`TimeoutIdleSec=`、`AutomountMinIdle=` 之类是未知键，直接报错——理由见 §2，要监听内核、维护超时卸载、处理占用竞态，复杂度远超收益。
 - **没有 `TimeoutStartSec=`**：挂载是同步系统调用，唯一会等的地方是 `DeviceWait=`。给一个不等待的单元配超时，只会制造一条永远不成立的规则。
+- **没有自动重试，恢复要一次显式 `start`**：挂载失败之后不重试。`DeviceWait=` 负责"设备可能晚到"这一种，而且只对 `ENOENT`、有上限；`EPERM`/`ENOTSUP`/`EBADTYPE`/`EACCES` 不会因为再等一会儿而消失，重试只是把"配置错了"重复成"配置错了 N 次"。`Restart=` 是**进程生命周期**策略——进程退出、按退出原因决定要不要再拉起、`restart_interval` 控制节奏——挂载没有进程可退出，复用它等于让管进程的策略去管资源操作。让无进程单元进重启循环，得先回答：重试窗口里单元是 `stopped` 还是 `starting`？依赖方在那段时间看到的是什么？手动 `stop` 能不能取消重试、关机时谁撤销它？重试期间别人已经把挂载点挂上了（adopt 的上位情形）算谁的？连续失败如何影响依赖它的服务？这些答案凑起来是一套新的生命周期机制，不是一次扩展。**`.swap` 同一条规则**：`Type=swap` 走 `swapon(2)`，它也没有进程，`[Mount]` 段不能因为 `Type=` 不同就有两条重试语义。加载期已经把这条路封住：`.mount`/`.swap` 里出现 `[Service]` 段是错误（`Restart=` 属于它），所以"写了 `Restart=` 却被静默忽略"这种半吊子状态不会出现。
 - **`Options=` 里写 `remount` 时丢弃并 WARN**：reload 才是 remount 的唯一来源（理由见下）。
 
 **判定分两层，别让一层替另一层回答。** 布尔问题"这个目录是不是挂载根"用 `statx`；"挂的是什么、参数是什么、还在不在"用 `/proc/self/mountinfo`。systemd 262 就是这么分的：`is_mount_point_at()` 用 `statx(AT_NO_AUTOMOUNT|AT_STATX_DONT_SYNC, …, STATX_ATTR_MOUNT_ROOT)`，而 mount 单元自己的状态全部来自 mountinfo（`MOUNT_PROC_IS_MOUNTED` / `JUST_MOUNTED` / `JUST_CHANGED`）。前者便宜、不碰网络；后者是唯一能说出"别人把它 remount 成只读了"的地方。**两种做法问的不是同一个问题，把它们对立起来才是翻车的方式。**

@@ -186,6 +186,11 @@ static void swap_is_the_same_kind(void)
     /* swapon(2) takes the area, not the name of a filesystem. */
     expect_refused("[Mount]\nWhat = swap\nType = swap\n", HS_UNIT_MOUNT,
                    "the area itself");
+    /* A swap unit has no process either, so the same refusal applies: one
+     * rule for both, rather than "Restart= works on a mount but not a swap". */
+    expect_refused("[Mount]\nWhat = /dev/sda2\nType = swap\n"
+                   "[Service]\nRestart = always\n",
+                   HS_UNIT_MOUNT, "[Service] keys belong in a .service unit");
 }
 
 static void mount_refuses_service_keys(void)

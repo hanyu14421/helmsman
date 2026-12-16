@@ -119,8 +119,8 @@ void hs_unit_check_mount(const struct hs_service_config *cfg,
 
     if (cfg->sections & HS_SECTION_SERVICE)
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                    "[Service] keys belong in a .service unit: a mount unit "
-                    "runs nothing and has no process to configure",
+                    "[Service] keys belong in a .service unit: a mount or swap "
+                    "unit runs nothing and has no process to configure",
                     NULL);
     if (cfg->sections & HS_SECTION_SOCKET)
         hs_diag_add(diags, 0, HS_DIAG_ERROR,

@@ -169,6 +169,7 @@ namespace（root 走 `CLONE_NEWNS`；非 root 先 `CLONE_NEWUSER` 并把 uid/gid
 | `reload-cannot-change-type` | `Type=` 从 tmpfs 改成 ramfs → 返回 0、reason = `drift`、仍然挂着（超级块不换，留给 stop 加 start） |
 | `stop-detaches-when-shutdown` | 打开挂载点里的文件造 `EBUSY`：`detach_ok=false` 时失败且 reason = `ebusy`；`=true`（关机）时成功且 reason = `detached` |
 | `swap-needs-a-device` | `HS_SKIP`：swap 要真的块设备或带签名的 swap 文件，命名空间里没有 |
+| `swap-is-a-mount` 的第三条 | swap 写 `[Service]`（`Restart=`）被拒，与 `.mount` 同一条规则：一个 `[Mount]` 段不因 `Type=` 不同而有两套重试语义 |
 | `reason-names` | 12 个 reason 每个都有非空名字、且两两不同（`status` 打印这些，同一个"失败"两种拼法是等着被报的 bug） |
 
 四个变异确认过这组能红：把 adopt 分支短路（`if (false)`）→ `start-adopts-and-drifts` 红；
