@@ -62,6 +62,16 @@ esac
 # can be reproduced by hand (which is how the recipe was debugged).
 mkdir -p evidence
 
+# The job page shows a log one virtualized window at a time, which makes a
+# diagnosis buried near the end almost unreachable. Everything that a reader
+# needs in order to start work goes into a summary file as well, and the
+# workflow copies it to the run page.
+summary_file="evidence/summary-$EXPECTED_ARCH-$CC_NAME.md"
+note() {
+    echo "$*" | tee -a "$summary_file"
+}
+: >"$summary_file"
+
 bdir="bdir/release-$EXPECTED_ARCH-$CC_NAME"
 echo "::group::$DISTRO / $EXPECTED_ARCH / $CC_NAME / -O3 / $lto"
 lto_args=""
@@ -127,12 +137,16 @@ diagnose() {
         sed -E 's/^ *[0-9]+\/[0-9]+ +//; s/ +FAIL .*$//' |
         grep -v '^$' | sort -u >"$names" || true
     if [ ! -s "$names" ]; then
-        echo "diagnosis: nothing to narrow -- no test was named in the log"
+        note "nothing to narrow: no test was named in the log"
         return 0
     fi
-    echo "diagnosis: failed tests:"
-    sed 's/^/  /' "$names"
-    echo "diagnosis: $(uname -m), $("$CC_NAME" --version | head -1)"
+    {
+        echo "failed tests:"
+        sed 's/^/  - /' "$names"
+        echo
+        echo "'$(uname -m)', $("$CC_NAME" --version | head -1)"
+    } >>"$summary_file"
+    cat "$summary_file"
     "$CC_NAME" -dM -E -x c /dev/null 2>/dev/null | grep -i "fortify" ||
         echo "diagnosis: no _FORTIFY_SOURCE in the default preprocessor macros"
     "$CC_NAME" -Q --help=target 2>/dev/null | grep -E "march=|mtune=" ||
@@ -141,11 +155,18 @@ diagnose() {
     for bin in $(grep " FAIL " "$tlog" |
         grep -oE "/work/bdir/[^ ]+/tests/unit/[A-Za-z0-9_.-]+" | sort -u); do
         echo "::group::backtrace of ${bin##*/}"
+        {
+            echo
+            echo '```'
+        } >>"$summary_file"
         if install_debugger; then
-            gdb -batch -q -ex run -ex "bt 25" "$bin" 2>&1 | tail -45 || true
+            gdb -batch -q -ex run -ex "bt 25" "$bin" 2>&1 | tail -45 |
+                tee -a "$summary_file" || true
         else
-            echo "no gdb in this image; install one to see where it died"
+            echo "no gdb in this image; install one to see where it died" |
+                tee -a "$summary_file"
         fi
+        echo '```' >>"$summary_file"
         echo "::endgroup::"
     done
 
@@ -177,9 +198,9 @@ diagnose() {
         } >"$dlog" 2>&1
         rc=$?
         if [ "$rc" -eq 0 ]; then
-            echo "diagnosis: $tag -> GREEN (so this is the knob that matters)"
+            note "$tag -> GREEN (this is the knob that matters)"
         else
-            echo "diagnosis: $tag -> still red (rc=$rc)"
+            note "$tag -> still red (rc=$rc)"
             grep -E "FAIL|killed by signal|^ERROR" "$dlog" | head -8 || true
         fi
         rm -rf "$d"
@@ -194,3 +215,16 @@ if ! meson test -C "$bdir" --print-errorlogs --num-processes 2 >"$tlog" 2>&1; th
 fi
 tail -n 12 "$tlog"
 echo "::endgroup::"
+
+# The workflow greps for warnings and fails the cell on any; the summary says
+# which lines they were, so a red cell does not need its artifact downloaded to
+# be understood.
+if grep -q "warning:" "$clog" 2>/dev/null; then
+    {
+        echo
+        echo "compiler warnings:"
+        echo '```'
+        grep "warning:" "$clog" | head -10
+        echo '```'
+    } >>"$summary_file"
+fi

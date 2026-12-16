@@ -220,6 +220,21 @@ jobs:
             fi
           done
 
+      - name: Publish the diagnosis
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The job log is virtualized: a reader scrolls one window at a time
+          # and the part that matters is usually the last one. Whatever the
+          # cell wrote down about a red build goes to the run page instead,
+          # where it is visible without opening anything.
+          shopt -s nullglob
+          for f in evidence/summary-*.md; do
+            echo "## ${f##*summary-}" >>"$GITHUB_STEP_SUMMARY"
+            cat "$f" >>"$GITHUB_STEP_SUMMARY"
+          done
+
       - name: Verify the static binary has no loader
         if: matrix.static
         shell: bash
