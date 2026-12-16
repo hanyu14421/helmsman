@@ -122,6 +122,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     dst->exec_user = NULL;
     dst->exec_group = NULL;
     dst->log_file = NULL;
+    dst->stdin_file = NULL;
     dst->unit = NULL;
     dst->socket_user = NULL;
     dst->socket_group = NULL;
@@ -135,6 +136,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
         (rc = clone_str(&dst->exec_user, src->exec_user)) != 0 ||
         (rc = clone_str(&dst->exec_group, src->exec_group)) != 0 ||
         (rc = clone_str(&dst->log_file, src->log_file)) != 0 ||
+        (rc = clone_str(&dst->stdin_file, src->stdin_file)) != 0 ||
         (rc = clone_str(&dst->unit, src->unit)) != 0 ||
         (rc = clone_str(&dst->socket_user, src->socket_user)) != 0 ||
         (rc = clone_str(&dst->socket_group, src->socket_group)) != 0 ||

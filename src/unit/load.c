@@ -269,6 +269,38 @@ static int apply_scalar(struct hs_service_config *cfg,
         cfg->log_type = target;
         return 0;
     }
+    case HS_FIELD_STDIN: {
+        const char *path = NULL;
+        enum hs_stdin_target target;
+
+        if (strcmp(value, "null") == 0 || strcmp(value, "none") == 0) {
+            target = HS_STDIN_NULL;
+        } else if (strcmp(value, "inherit") == 0) {
+            target = HS_STDIN_INHERIT;
+        } else if (strncmp(value, "file:", 5) == 0) {
+            target = HS_STDIN_FILE;
+            path = value + 5;
+        } else {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR, "unknown value",
+                        "expected one of: null, inherit, file:PATH");
+            return -EINVAL;
+        }
+        if (path && (path[0] != '/' || path[1] == '\0')) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "the input path must be absolute",
+                        "write file:/etc/foo, not file:foo");
+            return -EINVAL;
+        }
+        free(cfg->stdin_file);
+        cfg->stdin_file = NULL;
+        if (path) {
+            cfg->stdin_file = hs_strdup(path);
+            if (!cfg->stdin_file)
+                return -ENOMEM;
+        }
+        cfg->stdin_type = target;
+        return 0;
+    }
     case HS_FIELD_ENUM: {
         const struct hs_field_choice *c;
 

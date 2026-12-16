@@ -19,6 +19,7 @@ test_sources = files(
   'unit/test-loop-stress.c',
   'unit/test-ini.c',
   'unit/test-load.c',
+  'unit/test-stdin.c',
   'unit/test-str.c',
   'unit/test-ring.c',
   'unit/test-catlog.c',

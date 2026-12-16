@@ -222,6 +222,13 @@ const struct hs_field hs_service_fields[] = {
       restart_prevent_status, NULL,
       "Statuses that are never restarted whatever Restart= says, and are not "
       "counted as failures. Same spellings as SuccessExitStatus=."),
+    F("Service", "RestartForceExitStatus", HS_FIELD_STATUS_SET,
+      restart_force_status, NULL,
+      "Statuses that ask for a restart even when the end looks clean -- the "
+      "key for a service that reports trouble by exiting 0. Restart=on-failure "
+      "then restarts it, Restart=always already would, and Restart=no still "
+      "wins: a manager that overrules `never` cannot be read off the file. A "
+      "status named by both this and RestartPreventExitStatus= is prevented."),
     F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
       "How long a oneshot may run before it is ended as timed out. "
       "Default 90s."),
@@ -248,6 +255,11 @@ const struct hs_field hs_service_fields[] = {
       "exec; lowering it needs a privilege."),
     F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
       "none, console, pipe, file:PATH (truncate) or append:PATH."),
+    F("Service", "StandardInput", HS_FIELD_STDIN, stdin_type, NULL,
+      "null (default), inherit, or file:PATH. `inherit` reads the manager's "
+      "own descriptor and is ours, not systemd's: nothing should need it, and "
+      "a unit that has it is the only one that can. tty is RunAsConsole='s "
+      "job; data and socket are channel handoffs this manager does not do."),
     F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
       "Start this service when the manager starts, whether or not anything "
       "wants it. Default yes. Our own key: systemd's boot is driven by "

@@ -104,6 +104,12 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
          * same question. */
         svc->rt.restart_prevented =
             hs_unit_status_prevents_restart(&svc->cfg, status);
+        /* Both sets are read here, from the raw status, and both survive the
+         * clean rewrite below: SuccessExitStatus= may turn the end into
+         * "exited 0", but the two restart sets are about what the unit asked
+         * for, not about what the exit now reads as. */
+        svc->rt.restart_forced = hs_unit_status_forces_restart(&svc->cfg,
+                                                               status);
         if (hs_unit_status_is_declared_clean(&svc->cfg, status)) {
             hs_log(HS_LOG_NOTICE,
                    "service %s: ended on status %d, named clean by "

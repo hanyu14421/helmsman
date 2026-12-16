@@ -259,3 +259,17 @@ bool hs_unit_status_prevents_restart(const struct hs_service_config *cfg,
                                         WTERMSIG(status));
     return false;
 }
+
+bool hs_unit_status_forces_restart(const struct hs_service_config *cfg,
+                                   int status)
+{
+    if (!cfg)
+        return false;
+    if (WIFEXITED(status))
+        return hs_status_set_has_code(&cfg->restart_force_status,
+                                      WEXITSTATUS(status));
+    if (WIFSIGNALED(status))
+        return hs_status_set_has_signal(&cfg->restart_force_status,
+                                        WTERMSIG(status));
+    return false;
+}

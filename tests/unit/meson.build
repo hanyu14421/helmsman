@@ -83,6 +83,8 @@ unit_tests = {
   'units': {'src': files('test-units.c')},
   'exec-stop': {'src': files('test-exec-stop.c')},
   'proc': {'src': files('test-proc.c')},
+  # StandardInput=: the spawn contract from fd 0's side, with real children.
+  'stdin': {'src': files('test-stdin.c')},
   'deps': {'src': files('test-deps.c')},
   'restart': {'src': files('test-restart.c')},
   'exit-status': {'src': files('test-exit-status.c')},

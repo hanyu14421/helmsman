@@ -77,6 +77,9 @@ struct hs_svc_runtime {
      * no restart, whatever the policy. Set where the status is read, cleared
      * when the next generation starts. */
     bool restart_prevented;
+    /* The end this generation just had is named by RestartForceExitStatus=:
+     * restart even though it looks clean. Same lifetime as the flag above. */
+    bool restart_forced;
     struct hs_svc_status last;
 };
 

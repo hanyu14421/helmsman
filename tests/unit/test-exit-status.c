@@ -138,13 +138,37 @@ static void prevents_restart(void)
     HS_CHECK(!hs_unit_status_prevents_restart(&cfg, signalled(SIGTERM)));
 }
 
+/* RestartForceExitStatus=: the same parser, the opposite instruction. It is
+ * asked of the raw status, so a status the unit also calls clean still reads
+ * as one to come back from. */
+static void forces_restart(void)
+{
+    struct hs_service_config cfg;
+    char err[96];
+
+    hs_service_config_init(&cfg);
+    HS_CHECK(!hs_unit_status_forces_restart(&cfg, exited(0)));
+    err[0] = '\0';
+    HS_EQ_I64(hs_status_set_parse(&cfg.restart_force_status, "0 SIGUSR1", err,
+                                  sizeof(err)),
+              0);
+    /* Zero is the case the key exists for: a service that says "trouble"
+     * with the only status that normally means "done". */
+    HS_CHECK(hs_unit_status_forces_restart(&cfg, exited(0)));
+    HS_CHECK(hs_unit_status_forces_restart(&cfg, signalled(SIGUSR1)));
+    HS_CHECK(!hs_unit_status_forces_restart(&cfg, exited(1)));
+    HS_CHECK(!hs_unit_status_forces_restart(&cfg, signalled(SIGUSR2)));
+    hs_service_config_free(&cfg);
+}
+
 /* The loader reaches the same two sets through the field table: a value lands
  * in the config, and a bad member rejects the whole key with a diagnostic. */
 static void loads_from_a_file(void)
 {
     const char *text = "[Service]\nType=internal\n"
                        "SuccessExitStatus=3 SIGSEGV\n"
-                       "RestartPreventExitStatus=42\n";
+                       "RestartPreventExitStatus=42\n"
+                       "RestartForceExitStatus=7 SIGUSR1\n";
     const char *bad = "[Service]\nType=internal\n"
                       "SuccessExitStatus=3 SIGBOGUS\n";
     struct hs_service_config cfg;
@@ -155,6 +179,8 @@ static void loads_from_a_file(void)
     HS_CHECK(hs_status_set_has_code(&cfg.success_status, 3));
     HS_CHECK(hs_status_set_has_signal(&cfg.success_status, SIGSEGV));
     HS_CHECK(hs_status_set_has_code(&cfg.restart_prevent_status, 42));
+    HS_CHECK(hs_status_set_has_code(&cfg.restart_force_status, 7));
+    HS_CHECK(hs_status_set_has_signal(&cfg.restart_force_status, SIGUSR1));
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
@@ -246,6 +272,52 @@ static void restart_policy_honours_the_set(void)
     HS_CHECK(!rt.restart_prevented);
 }
 
+/* The force flag's three edges: it turns a clean end into a restart under
+ * on-failure, it does not overrule Restart=no, and prevention wins when both
+ * sets name the same status. */
+static void restart_forced_decision(void)
+{
+    struct hs_service_config cfg;
+    struct hs_svc_runtime rt;
+
+    hs_service_config_init(&cfg);
+    cfg.restart = HS_RESTART_ON_FAILURE;
+    hs_svc_runtime_init(&rt);
+
+    rt.state = HS_SVC_STOPPED;
+    rt.reason = HS_STOP_NORMAL;
+    /* Clean, and not named: on-failure leaves it stopped. */
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
+
+    rt.restart_forced = true;
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NOW);
+
+    /* `Restart=no` is the unit's last word: a forced status does not turn a
+     * file that says "never" into one that restarts. */
+    cfg.restart = HS_RESTART_NO;
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
+
+    /* Named by both sets: the prevent set wins, so a contradictory file
+     * stops rather than restarting. */
+    cfg.restart = HS_RESTART_ON_FAILURE;
+    rt.restart_prevented = true;
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
+
+    /* The give-up limit still applies: a forced status that recurs on every
+     * run is a crash loop, whatever the unit called it. */
+    rt.restart_prevented = false;
+    cfg.restart_limit = 3;
+    rt.restarts = 3;
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_GIVE_UP);
+
+    /* And the flag does not survive the next start. */
+    rt.restarts = 0;
+    cfg.restart_limit = -1;
+    HS_EQ_I64(hs_state_apply(&rt, HS_EV_START, NULL), 0);
+    HS_CHECK(!rt.restart_forced);
+    hs_service_config_free(&cfg);
+}
+
 int main(int argc, char **argv)
 {
     const struct hs_test_case cases[] = {
@@ -253,9 +325,11 @@ int main(int argc, char **argv)
         { "parse-rejects", parse_rejects },
         { "clean-and-declared", clean_and_declared },
         { "prevents-restart", prevents_restart },
+        { "forces-restart", forces_restart },
         { "loads-from-a-file", loads_from_a_file },
         { "kill-signal", kill_signal },
         { "restart-policy-honours-the-set", restart_policy_honours_the_set },
+        { "restart-forced-decision", restart_forced_decision },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

@@ -61,6 +61,29 @@ RestartSec=50ms
 ExecStart=/bin/sh -c 'exit 3'
 UNIT
 
+# Exit 0, named as a reason to come back: the key for a service that reports
+# trouble with the only status that usually means "done". RestartLimit=1 keeps
+# it to one return, so the log has exactly one restart to find.
+cat >"$units/force0.service" <<UNIT
+[Service]
+Type=simple
+RestartForceExitStatus=0
+Restart=on-failure
+RestartLimit=1
+RestartSec=50ms
+ExecStart=/bin/sh -c 'exit 0'
+UNIT
+
+# The control for it: the same exit and the same policy, no key. Stays down.
+cat >"$units/quiet0.service" <<UNIT
+[Service]
+Type=simple
+Restart=on-failure
+RestartLimit=1
+RestartSec=50ms
+ExecStart=/bin/sh -c 'exit 0'
+UNIT
+
 # A stop asked for it, and the exit it chose is named clean: the stop worked,
 # and the record says so instead of filing a failure.
 cat >"$units/cooperative.service" <<UNIT
@@ -110,6 +133,7 @@ wait_state() {
 wait_state "clean3.service=stopped"
 wait_state "veto.service=failed"
 wait_state "plain.service=failed"
+wait_state "quiet0.service=stopped"
 wait_state "once.service=started"
 wait_state "cooperative.service=started"
 
@@ -139,6 +163,18 @@ grep -q "cooperative.service=failed" "$wrk/list" &&
     fail "a clean end during a stop was recorded as a failure"
 grep -q "plain.service: restarting" "$wrk/mgr.log" ||
     fail "the control never restarted, so the test proves nothing"
+
+# RestartForceExitStatus=0: the clean end came back, and its control did not.
+grep -q "force0.service: restarting (attempt 1)" "$wrk/mgr.log" ||
+    fail "RestartForceExitStatus=0 was ignored"
+# It came back once and then gave up: the limit is not overruled by the key,
+# and the end state is the clean one the unit actually had.
+grep -q "force0.service: giving up after 1 restart" "$wrk/mgr.log" ||
+    fail "the forced restart ignored RestartLimit=: $(cat "$wrk/mgr.log")"
+grep -q "force0.service=stopped" "$wrk/list" ||
+    fail "a forced status left a failure on the record: $(cat "$wrk/list")"
+grep -q "quiet0.service: restarting" "$wrk/mgr.log" &&
+    fail "the quiet control restarted, so the case above proves nothing"
 
 # The clean rewrite says what it did, so the record is not silently altered.
 grep -q "ended on status 3, named clean" "$wrk/mgr.log" ||

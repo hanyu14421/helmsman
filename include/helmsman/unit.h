@@ -90,6 +90,21 @@ enum hs_service_type {
     HS_SVC_TYPE_NOTIFY,
 };
 
+/* StandardInput= values. `tty`, `data` and `socket` are not here: the first
+ * needs the console handoff a later design owns, the other two are ways to
+ * hand a process bytes the manager does not have. */
+enum hs_stdin_target {
+    /* /dev/null: the default, and the only safe one. A service that inherits
+     * the manager's descriptor reads whatever the manager was reading --
+     * a serial console line, a control client's pipe -- and steals it. */
+    HS_STDIN_NULL = 0,
+    /* The manager's own descriptor. Named rather than defaulted so the old
+     * behavior stays reachable for the one unit that wants it. */
+    HS_STDIN_INHERIT,
+    /* A file, opened read-only. */
+    HS_STDIN_FILE,
+};
+
 enum hs_restart_policy {
     HS_RESTART_NO = 0,
     HS_RESTART_ON_FAILURE,
@@ -207,6 +222,10 @@ struct hs_service_config {
      * for"), so zero cannot double as "not named". */
     unsigned umask_mode;
     char *log_file;
+    /* StandardInput=: what the service reads on fd 0. Its own path, like
+     * log_file, because `file:` names one file. */
+    enum hs_stdin_target stdin_type;
+    char *stdin_file;
     /* RuntimeDirectory= / StateDirectory=: directories the manager makes
      * before ExecStartPre= and, for the runtime ones, removes when the unit
      * finally stops. Names are relative and resolved under the manager's
@@ -246,6 +265,11 @@ struct hs_service_config {
     /* RestartPreventExitStatus=: statuses that veto a restart whatever
      * Restart= says. The unit asked for this end; coming back would undo it. */
     struct hs_status_set restart_prevent_status;
+    /* RestartForceExitStatus=: statuses that ask for a restart even when the
+     * end looks clean. It makes a chosen end read as a failure for Restart=;
+     * it does not overrule Restart=no, and RestartPreventExitStatus= still
+     * wins when a status is in both sets (see field.c). */
+    struct hs_status_set restart_force_status;
     long restart_limit;
     bool auto_start;
     bool run_as_console;
@@ -373,6 +397,9 @@ enum hs_field_kind {
     HS_FIELD_INT,
     HS_FIELD_DURATION,
     HS_FIELD_STDOUT,
+    /* StandardInput=: its own kind because the values are its own, and
+     * `file:` carries a path the target field stores beside the enum. */
+    HS_FIELD_STDIN,
     HS_FIELD_ENUM,
     HS_FIELD_STRVEC,
     /* A file mode: octal, with the two words the earlier boolean spelling

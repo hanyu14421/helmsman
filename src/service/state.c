@@ -116,6 +116,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             rt->last.exit_code = -1;
             rt->last.term_signal = 0;
             rt->restart_prevented = false;
+            rt->restart_forced = false;
             return 0;
         case HS_EV_STOP:
             return 0; /* stopping what is already stopped is not an error */
@@ -304,6 +305,12 @@ enum hs_restart_action hs_state_restart_decision(const struct hs_svc_runtime *rt
     if (rt->restart_prevented)
         return HS_RESTART_NONE;
     failed = hs_state_is_failed(rt);
+    /* RestartForceExitStatus= says this end is not a resting place even when
+     * it reads clean. It is not a stronger Restart=: `no` still means no, and
+     * the give-up limit still applies, because a status that recurs on every
+     * run is a crash loop whatever the unit called it. */
+    if (rt->restart_forced)
+        failed = true;
 
     if (cfg->restart == HS_RESTART_NO)
         return HS_RESTART_NONE;

@@ -314,7 +314,7 @@ static inline bool is_failure(stopped_reason_t r) {
 
 ### 7.1 落地结论（M2）
 
-- **只有一套拼写，就是 systemd 的**：`Requires=` / `Wants=` / `After=` / `Before=` / `Type=` / `ExecStart=` / `Environment=` / `WorkingDirectory=` / `Restart=` / `RestartSec=` / `TimeoutStopSec=` / `StandardOutput=`。不提供 dinit 拼法（`depends-on` / `waits-for` / `command` / `type=process`）的别名——两套拼写意味着两套文档、两套报错、两套测试，而写错的那一套只会静默变成"未知键"。
+- **只有一套拼写，就是 systemd 的**：`Requires=` / `Wants=` / `After=` / `Before=` / `Type=` / `ExecStart=` / `Environment=` / `WorkingDirectory=` / `Restart=` / `RestartSec=` / `TimeoutStopSec=` / `StandardOutput=` / `StandardInput=`。不提供 dinit 拼法（`depends-on` / `waits-for` / `command` / `type=process`）的别名——两套拼写意味着两套文档、两套报错、两套测试，而写错的那一套只会静默变成"未知键"。
 - **真正自有的键**明确标注为自有：`Depends-ms=`、`RestartLimit=`、`AutoStart=`、`RunAsConsole=`、`Type=internal`。它们在 `--fields` 的帮助文本里写明 "Our own key"。
 - **图在 `unit/graph.c`**，只认名字与边，不认识服务；Kahn 拓扑 + 环检测，成环时把剩余节点名字拼进诊断。自环直接拒绝。依赖名在**加载期**校验（非空、不以 `.`/`@` 开头、无 `/`），带行号。
 - **边方向永远是"from 必须先于 to"**：`Before=` 存成反向边；`Requires=` 同时是顺序边与依赖边。
@@ -588,6 +588,8 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 `RestartPreventExitStatus=` 走另一条路：它不改变记录（`exit 3` 仍然是失败），只置一个 `restart_prevented` 位，`hs_state_restart_decision()` 在读 `Restart=` 之前先看它。区别是语义上的——`SuccessExitStatus=` 说"这不是失败"，`RestartPreventExitStatus=` 说"这是失败，但别再起来了"，后者对应一次正常的、有意的自毁。
 
 两个集合都存成位图（退出码 0..255，信号 1..64），所以 `RestartPreventExitStatus=3` 的重启判定是一次移位。信号可以写 `SIGSEGV` 或 `SEGV`，实时信号可以写 `RTMIN+3`——用偏移而不是数字，因为 glibc 与 musl 的 `SIGRTMIN` 不是同一个数。
+
+`RestartForceExitStatus=` 是同一个位图的第三份拷贝，方向相反：它置 `restart_forced` 位，在 `hs_state_restart_decision()` 里把这次结束**读成失败**，于是 `Restart=on-failure` 会把它拉回来。典型用途是"用 `exit 0` 报错"的服务——它只有这一个状态码可用。三条边界是刻意的：`Restart=no` 仍然赢（一个会推翻 `never` 的管理器，从此不能从文件读出行为），`RestartLimit=` 仍然生效（每次都出现的强制状态就是崩溃循环），两套集合都点名同一个状态时 **prevent 赢**（写矛盾文件的单元应该停下，而不是起来）。两个位都在 reap 处、从原始 wait status 读出，因此 `SuccessExitStatus=` 把状态改写成 `exit 0` 之后依然算数——问的是"单元说了什么"，不是"记录现在读起来像什么"。
 
 `KillSignal=` 决定停止第一步发哪个信号（默认 `SIGTERM`）。它不是"更礼貌的 SIGKILL"：升级到 `SIGKILL` 的那一步永远不可配置，否则一个写错的值就能让 `stop` 变成一次无限等待。信号名与前面两个集合共用同一个解析器，`SIGQUIT` 与 `QUIT`、`RTMIN+3` 都可以。`stop_event()` 认的信号也换成它——被单元自己选定的停止信号杀死，仍然是"停止按它说的做到了"，记录里不该出现 `terminated-by-signal`。`KillSignal=SIGKILL` 与 `SIGSTOP` 合法但各给一条 WARN：前者让进程没有收尾机会，后者根本不会退出，每次停止都要走完 `TimeoutStopSec=`。
 
@@ -1413,6 +1415,7 @@ systemd 在 `crash-handler.c` 里写得很直白：*"If we are running in a cont
 - 状态行不带 `helmsman: ` 前缀（该前缀只用于主日志）
 - 日志输出格式**是对外接口**：一旦有人 grep 它，就冻结了。格式版本写进控制协议，新增字段只能追加
 - 默认不捕获服务输出（`StandardOutput=none`）；写了 `StandardOutput=file:` / `append:` 才落文件，默认权限 0600
+- 服务的**输入**默认接 `/dev/null`（`StandardInput=null`，与 systemd 同）。这是有意的默认值，不是缺席：继承管理器的 fd 0 意味着服务会读走串口控制台的下一行命令行，或控制客户端的管道。单位里要读某个文件就写 `StandardInput=file:/path`，要旧行为写 `inherit`（自有值，systemd 无此拼法——没有单元应该需要它）。`file:` 打不开**让启动失败**，与 `StandardOutput=` 的"打不开就继续用继承的 fd"相反：输出还有地方可去，输入退回去读的就是管理器自己的描述符。`tty` 归 `RunAsConsole=`，`data` / `socket` 是管理器不做的通道交接，都不在解析器里
 - 捕获缓冲区是**有界且允许丢**的：每个服务 32 KiB 环形缓冲，写超了的旧字节被丢弃并计数，`catlog` 的收尾摘要里报 `<N> dropped`。一个刷屏的服务最多浪费 32 KiB 内存，不会拖垮 PID 1；丢弃数是次数统计，不是"日志被静默吞了"
 - 服务退出时先读完管道再关闭，`catlog` 因此能读到"最后的话"——崩溃现场正是最需要它的时刻
 - 轮转：按大小上限 + 保留份数，自己实现，不依赖外部 `logrotate`（早期启动阶段它还不存在）

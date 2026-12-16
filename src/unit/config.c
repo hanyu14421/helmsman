@@ -29,6 +29,9 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->kind = HS_UNIT_SERVICE;
     cfg->restart = HS_RESTART_NO;
     cfg->log_type = HS_LOG_NONE;
+    /* systemd's default and the only safe one: nothing reads the manager's
+     * own descriptor unless the unit says StandardInput=inherit. */
+    cfg->stdin_type = HS_STDIN_NULL;
     cfg->restart_delay_ms = 200;
     cfg->restart_interval_ms = 60000;
     cfg->start_timeout_ms = 90000;
@@ -94,6 +97,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     free(cfg->exec_user);
     free(cfg->exec_group);
     free(cfg->log_file);
+    free(cfg->stdin_file);
     free(cfg->unit);
     free(cfg->mount_what);
     free(cfg->mount_where);

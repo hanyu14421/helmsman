@@ -74,4 +74,13 @@ bool hs_unit_status_is_declared_clean(const struct hs_service_config *cfg,
 bool hs_unit_status_prevents_restart(const struct hs_service_config *cfg,
                                      int status);
 
+/*
+ * Does `RestartForceExitStatus=` name this status? Such an end is restarted
+ * even though it looks clean: the unit said this one is not a resting place.
+ * Asked separately from the policy so the precedence is decided in one place
+ * (hs_state_restart_decision): a status in both sets is prevented, not forced.
+ */
+bool hs_unit_status_forces_restart(const struct hs_service_config *cfg,
+                                   int status);
+
 #endif /* HELMSMAN_STATUS_SET_H */

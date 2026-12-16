@@ -87,6 +87,43 @@ static void child_redirect_to(const char *path, int flags)
     (void)close(fd);
 }
 
+/* Point fd 0 at what StandardInput= says. Separate from child_redirect()
+ * because its failure rules are the opposite: a log file that cannot be
+ * opened leaves the inherited descriptor (the output still has somewhere to
+ * go), while an input file that cannot be opened must fail the start -- the
+ * service would otherwise read the manager's own descriptor, which is the
+ * exact thing the key exists to stop. */
+static void child_standard_input(const struct hs_service_config *cfg,
+                                 int err_fd)
+{
+    const char *path;
+    int fd;
+
+    switch (cfg->stdin_type) {
+    case HS_STDIN_INHERIT:
+        return;
+    case HS_STDIN_NULL:
+        path = "/dev/null";
+        break;
+    case HS_STDIN_FILE:
+        path = cfg->stdin_file;
+        if (!path)
+            child_fail(err_fd, EINVAL);
+        break;
+    default:
+        child_fail(err_fd, EINVAL);
+        return;
+    }
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        child_fail(err_fd, errno);
+    if (fd != STDIN_FILENO) {
+        if (dup2(fd, STDIN_FILENO) < 0)
+            child_fail(err_fd, errno);
+        (void)close(fd);
+    }
+}
+
 static void child_redirect(const struct hs_service_config *cfg)
 {
     switch (cfg->log_type) {
@@ -338,6 +375,11 @@ static int spawn_cmd(const struct hs_service_config *cfg,
          * otherwise point stdout at /dev/null for HS_LOG_PIPE, so it runs
          * first and the dup2 below replaces the result. */
         child_redirect(cfg);
+        /* Accept=yes already has an input: the connection. Asking for a file
+         * as well would be a second, unread descriptor at best and a failed
+         * instance start at worst. */
+        if (conn_fd < 0)
+            child_standard_input(cfg, err[1]);
         if (want_pipe) {
             (void)close(out[0]);
             (void)dup2(out[1], STDOUT_FILENO);
