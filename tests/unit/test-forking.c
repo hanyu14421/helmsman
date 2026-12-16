@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -146,6 +147,19 @@ static void test_start_ticks_of_a_dead_pid(void)
     HS_CHECK(hs_proc_start_ticks(0x7ffffff0, &ticks) != 0);
 }
 
+/* The start-side decision, without a process: a generation that could not read
+ * its own start time has nothing to bind a pid file to, and the fallback it
+ * must not take is "the pid exists, so it is mine" -- that is precisely the
+ * earlier generation's file being adopted. */
+static void test_bind_needs_a_start_time(void)
+{
+    HS_EQ_I64(hs_forking_bind(0, 12345), HS_FORKING_PID_UNBOUND);
+    HS_EQ_I64(hs_forking_bind(0, 0), HS_FORKING_PID_UNBOUND);
+    HS_EQ_I64(hs_forking_bind(500, 499), HS_FORKING_PID_OTHER);
+    HS_EQ_I64(hs_forking_bind(500, 500), HS_FORKING_PID_MAIN);
+    HS_EQ_I64(hs_forking_bind(500, 501), HS_FORKING_PID_MAIN);
+}
+
 static void test_check_main_without_a_process(void)
 {
     struct hs_service svc;
@@ -238,11 +252,27 @@ static void test_pidfile_parsing_edges(void)
     big[sizeof(big) - 2] = '\n';
     big[sizeof(big) - 1] = '\0';
     HS_EQ_I64(read_back(big, &pid), -EFBIG);
-    /* Not a file at all, and a file with no answer in it at all: neither is a
-     * race, so neither may be waited out. /dev/zero is the one that would hang
-     * a reader with no bound. */
-    HS_EQ_I64(hs_forking_read_pid("/tmp", &pid), -EIO);
-    HS_EQ_I64(hs_forking_read_pid("/dev/zero", &pid), -EFBIG);
+    /* Not a file at all, a device, and a FIFO: none of them can ever hold a
+     * pid, and the two that a reader could wait on (a FIFO with no writer, a
+     * device that answers slowly) are refused before any read. /dev/zero is
+     * the one that would read forever without a bound. */
+    HS_EQ_I64(hs_forking_read_pid("/tmp", &pid), -ENOTSUP);
+    HS_EQ_I64(hs_forking_read_pid("/dev/zero", &pid), -ENOTSUP);
+    {
+        char fifo[] = "/tmp/hs-pidfile-fifo-XXXXXX";
+
+        if (mkstemp(fifo) < 0)
+            HS_SKIP("could not make a temporary name");
+        unlink(fifo);
+        if (mkfifo(fifo, 0600) != 0) {
+            HS_SKIP("could not make a FIFO");
+        } else {
+            /* If this call blocks, the suite times out: that is the failure,
+             * and it is the one the manager would take with it. */
+            HS_EQ_I64(hs_forking_read_pid(fifo, &pid), -ENOTSUP);
+            unlink(fifo);
+        }
+    }
 }
 
 /* "Cannot read it yet" and "cannot read it ever" are different answers, and
@@ -285,8 +315,8 @@ static void test_check_main_is_exact(void)
      * handed out again, or the file is from another run. */
     svc.main_start_ticks = ticks + 1;
     HS_EQ_I64(hs_forking_check_main(&svc), HS_FORKING_PID_OTHER);
-    /* Never verified: nothing to compare, so the stop proceeds on the pid it
-     * has rather than refusing to end the unit. */
+    /* No recorded identity: forking is still STARTING, and the pid is the
+     * launcher this manager forked, so the stop is asking for it to be ended. */
     svc.main_start_ticks = 0;
     HS_EQ_I64(hs_forking_check_main(&svc), HS_FORKING_PID_MAIN);
     /* Reaped: the number names nobody, whatever it was recorded as. */
@@ -342,6 +372,7 @@ int main(int argc, char **argv)
         { "pidfile without forking", test_pidfile_without_forking_warns },
         { "start ticks", test_start_ticks },
         { "start ticks dead pid", test_start_ticks_of_a_dead_pid },
+        { "bind needs a start time", test_bind_needs_a_start_time },
         { "pidfile parsing", test_pidfile_parsing },
         { "pidfile parsing edges", test_pidfile_parsing_edges },
         { "pidfile unreadable", test_pidfile_unreadable_is_not_a_wait },

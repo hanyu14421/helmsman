@@ -41,9 +41,11 @@ int hs_proc_become_subreaper(void);
  * the pid in a pid file is the daemon this start produced rather than a
  * stranger that inherited the number.
  *
- * Returns 0 and *ticks, -ESRCH when there is no such process (or it is a
- * zombie: /proc/<pid>/stat still exists but the leader is gone from the
- * system's point of view only after the reap), or -errno.
+ * Returns 0 and *ticks, -ESRCH when there is no such process, or -errno. A
+ * zombie still answers -- /proc/<pid>/stat is there until the reap, and its
+ * start time is a real one -- so a caller that must not adopt a dead process
+ * has to look at the state itself; this call answers "which process holds the
+ * number and when it began", not "is it alive".
  */
 int hs_proc_start_ticks(pid_t pid, unsigned long long *ticks);
 

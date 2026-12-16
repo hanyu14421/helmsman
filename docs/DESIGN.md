@@ -214,7 +214,7 @@ struct hs_field {
   - **`ExecStartPre=` 是一个列表键，每行一条命令**，按书写顺序执行；切分推迟到每次 spawn（`hs_cmdline_split` 在子进程 fork 之前），因为准备命令短命、不值得在加载期占一份 argv
   - **`ExecStop=` 走同一个函数、同一套规则**，结果放 `cfg->cmd_stop`。两把键一条规则，不是两份实现：写 `ExecStop=` 的人能用 `ExecStart=` 能用的每一种引号，检查器报的也是同一句话
 
-**明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值、引号内的变量展开与管道。`Type=` 目前只认 `simple` / `oneshot` / `internal`；`exec` / `notify` / `forking` 是路线图，不是现状。
+**明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值、引号内的变量展开与管道。`Type=` 目前只认 `simple` / `oneshot` / `internal` / `notify` / `forking`；`exec` / `dbus` 是路线图，不是现状。
 
 ### 5.3 未知键
 
@@ -775,13 +775,18 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 | 问题 | 答"是" | 答"否" |
 | --- | --- | --- |
 | 启动进程退出 0 了吗 | 继续看 pid 文件 | `the launcher ended (exit 3, signal 0) without handing over a daemon`，reason 取它自己的状态 |
+| `PIDFile=` 是普通文件吗 | 继续看内容 | `is not a regular file`（管道、设备、目录、套接字），`start-failed`；**打开之前就拒绝**，不重试 |
 | `PIDFile=` 里有 pid 吗 | 继续校验 | 文件还没出现 → 20ms 后再看，直到启动预算用完（`stopped (timed-out)`）；文件在、内容不是 pid → `start-failed` |
 | 那个 pid 还活着吗 | 继续校验 | `names pid N, which is not running`，`start-failed` |
 | 它比启动进程更早存在吗 | 采纳，`STARTED` | `which began before this start did`，`start-failed`；**且绝不向它发信号** |
 
 "文件还没出现"和"文件内容不对"必须分开：前者是 daemon 还在写（慢机器、helper 晚一步），等一等就对了；后者等一万年也还是那个内容。把它们合成一个"启动失败"，会让慢机器上正确的服务随机失败；合成一个"继续等"，会让写错路径的单元挂满整个启动预算。
 
+**读一个文件之前，先确认它是文件**。这一条不是洁癖。pid 文件的路径来自单元文件，可能被谁换成了 FIFO；`open(2)` 一个没有写者的 FIFO 会一直等到有人打开写端，而管理器是单线程事件循环，`SIGTERM` 又躺在 `signalfd` 里——那一次 `open` 就是整台机器停在启动上，连关机命令都进不来。所以读法固定为 `open(O_RDONLY|O_NONBLOCK|O_CLOEXEC)` 之后 `fstat`，只认 `S_ISREG`：管道、设备、目录、套接字统一 `ENOTSUP`，一次说清，绝不当"还没写好"去重试。`/dev/zero` 因此也在这一步被拒，64 字节的读上界只是第二道闸。
+
 **身份用 starttime 绑定，不用 PID**。PID 是内核对名字的复用，不是身份。启动进程自己的 starttime（`/proc/<pid>/stat` 第 22 字段）就是上界：daemon 是它 fork 的，不可能比它更早存在。两个数出自同一个字段，是同一只钟的同一种度量，所以**不需要容差**——早哪怕一个 tick，它就是启动之前就已经在跑的进程，也就是仅有的两种坏情况：上一次开机留下的 pid 文件，或内核把号发给了别人。采纳时把 daemon 的 starttime 记进 `main_start_ticks`。
+
+**上界读不到就不认领**。`/proc` 没挂（initramfs 早期）或被隐藏时，拿不到启动进程自己的 starttime，也就没有东西能把 pid 文件里的号绑到这一代上。此时"pid 存在即认领"正是这一节要拒的那件事——旧一代留下的文件会被当成新 daemon。所以答案是 `unbound`、`start-failed`，日志说明缺的是 `/proc`，而不是悄悄把校验关掉。
 
 **停止前再比一次，而且是精确相等**。停止时要发信号的是"这个号"，而号可能已经换了主人：daemon 刚死、内核把号发给一个无关进程。所以 `begin_stop` 与 `ExecStop=` 退出之后各查一次 `hs_forking_check_main()`：
 
@@ -803,11 +808,11 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **不做的**：不做 systemd 的 `GuessMainPID=`（猜出来的 pid 正是这一节要拒绝的东西）；不检测"是不是真的 daemonize 了"（`setsid`、双 fork 都无所谓，pid 文件说谁就是谁）；不因为采纳失败就去杀进程树里"看起来像"的那个——`KillMode=` 只管已采纳的那一代。
 
-`tests/integration/forking.sh` 二十格，每格一个"谁是单元"的回答：正常交接与停止、启动进程非零退出、pid 文件从不出现、pid 已是尸体、pid 比启动更早（**并且断言那个进程没被信号打到**）、启动进程还活着时被 stop、daemon 自己退出且不被记成收养、空文件等出 pid、启动进程死于信号、等待中被 stop、内容不是 pid、外层父进程还活着因而无法收养的 daemon（stop 时才发现它没了）、隔两代的 daemon、路径是目录、路径是 `/dev/zero`、第二代重启后仍能停、采纳后 `ExecStartPost=` 失败要把 daemon 一起结束、超时后才出现的 pid（**断言状态仍是 failed 且 stop 不碰它**）、pid 文件里写的是管理器自己（**断言管理器活下来了**）、上一个 generation 的身份不带到下一个（**第二代启动进程还活着时被 stop 必须真的被结束**）。
+`tests/integration/forking.sh` 二十一格，每格一个"谁是单元"的回答：正常交接与停止、启动进程非零退出、pid 文件从不出现、pid 已是尸体、pid 比启动更早（**并且断言那个进程没被信号打到**）、启动进程还活着时被 stop、daemon 自己退出且不被记成收养、空文件等出 pid、启动进程死于信号、等待中被 stop、内容不是 pid、外层父进程还活着因而无法收养的 daemon（stop 时才发现它没了）、隔两代的 daemon、路径是目录、路径是 `/dev/zero`、第二代重启后仍能停、采纳后 `ExecStartPost=` 失败要把 daemon 一起结束、超时后才出现的 pid（**断言状态仍是 failed 且 stop 不碰它**）、pid 文件里写的是管理器自己（**断言管理器活下来了**）、上一个 generation 的身份不带到下一个（**第二代启动进程还活着时被 stop 必须真的被结束**）、`PIDFile=` 是 FIFO（**断言被拒、管理器还活着且仍在回答，因为这一格的失败形态不是"状态不对"，是管理器在 `open` 上消失**）。
 
-`tests/unit/test-forking.c` 管纸面那一半：缺 `PIDFile=`、相对路径、`Accept=yes`、错配的 WARN，pid 文件的十种形状（无换行、CRLF、前导零、`pid_max` 两端、粘了字母、两个数字、超长、目录、`/dev/zero`），以及 starttime 比对的四个边界（相等、差一个 tick、未记录、已被 reap）。
+`tests/unit/test-forking.c` 管纸面那一半：缺 `PIDFile=`、相对路径、`Accept=yes`、错配的 WARN，pid 文件的十种形状（无换行、CRLF、前导零、`pid_max` 两端、粘了字母、两个数字、超长、目录、`/dev/zero`、FIFO），以及 starttime 比对的四个边界（相等、差一个 tick、未记录、已被 reap）。
 
-`tools/mutate-forking.py` 是这一套的照妖镜：十一条语义变异，先由单测判、单测没抓住才去起一个真的管理器跑集成脚本，要求十一条全部被抓。两个判官的分工写在脚本头上：纸面的错在纸面上抓，活得错才值得一次进程启动。
+`tools/mutate-forking.py` 是这一套的照妖镜：十三条语义变异，先由单测判、单测没抓住才去起一个真的管理器跑集成脚本，要求十三条全部被抓。两个判官的分工写在脚本头上：纸面的错在纸面上抓，活得错才值得一次进程启动。
 
 ### 10.1 实现要点（M1 落地）
 

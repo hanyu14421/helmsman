@@ -41,9 +41,21 @@ MUTATIONS = [
     (
         "identity-never-refuses",
         "src/service/forking.c",
-        "    return ticks < svc->start_ticks ? HS_FORKING_PID_OTHER\n"
-        "                                    : HS_FORKING_PID_MAIN;",
+        "    return pid_ticks < launcher_ticks ? HS_FORKING_PID_OTHER\n"
+        "                                      : HS_FORKING_PID_MAIN;",
         "    return HS_FORKING_PID_MAIN;",
+    ),
+    (
+        "unbound-adopts-anyway",
+        "src/service/forking.c",
+        "    if (launcher_ticks == 0)\n        return HS_FORKING_PID_UNBOUND;",
+        "    if (launcher_ticks == 0)\n        return HS_FORKING_PID_MAIN;",
+    ),
+    (
+        "not-a-regular-file-anyway",
+        "src/service/forking.c",
+        "    if (!S_ISREG(st.st_mode)) {",
+        "    if (0 && !S_ISREG(st.st_mode)) {",
     ),
     (
         "empty-pidfile-rejected",
