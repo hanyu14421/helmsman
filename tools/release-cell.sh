@@ -127,53 +127,35 @@ install_debugger() {
     command -v gdb >/dev/null 2>&1
 }
 
+# A name in a meson test log is a display name, and it has two spellings in the
+# wild: `unit - helmsman:file` from meson 1.4 and later, and
+# `helmsman:unit / file` from before that. Both carry the same two facts -- the
+# suite and the test -- and neither can be handed back to `meson test` as a
+# selector (neither `unit - helmsman:file` nor `unit:file` resolves). What does
+# resolve is `--suite <suite> <test>`. That mistake cost an afternoon: three
+# knobs ran zero tests, called it "still red", and the summary read as if four
+# settings had been measured. So the two halves are read here, out of either
+# spelling, and every knob afterwards has to prove it ran something.
+split_name() {
+    case "$1" in
+    *" / "*) bare=${1##* / }; suite=${1#*:}; suite=${suite%% / *} ;;
+    *" - "*) suite=${1%% - *}; bare=${1#*:} ;;
+    *) suite=""; bare=$1 ;;
+    esac
+}
+
 # What a red cell owes the reader: which knob it turned. `exit status 1` on a
 # cell that is -O3 *and* LTO *and* static (on musl) leaves four suspects, and
 # three of them would be fixed by changing nothing in the program. So a failing
 # cell re-runs just its failed tests with one knob moved at a time, and reports
 # which move makes it green.
 diagnose() {
-    # A name in a meson test log is a display name -- `unit - helmsman:file` --
-    # and it cannot be handed back to `meson test`: neither that form nor
-    # `unit:file` resolves, so a knob re-ran zero tests and reported "still
-    # red" no matter what the program did. What resolves is the bare name
-    # filtered by the suite, `meson test --suite unit file`, and both halves
-    # come out of the display name, which is `<suite> - <project>:<name>`.
-    #
-    # Two earlier versions of this function were wrong in the same direction
-    # and both looked like evidence: one word-split a string into three
-    # arguments that matched nothing, this one passed the display name. A knob
-    # that never ran reads exactly like a knob that ran and failed, so the
-    # result is checked below -- `does not match any test` in a knob's log
-    # marks it "did not run", not "still red".
     names="evidence/failed-tests-$EXPECTED_ARCH-$CC_NAME.txt"
     grep " FAIL " "$tlog" |
         sed -E 's/^ *[0-9]+\/[0-9]+ +//; s/ +FAIL .*$//' |
         grep -v '^$' | sort -u >"$names" || true
     if [ ! -s "$names" ]; then
         note "nothing to narrow: no test was named in the log"
-        return 0
-    fi
-
-    # Before turning any knob, make sure the names in the log are names this
-    # build knows: `--list` prints the same display form the log printed, so a
-    # name that is absent here is a parsing problem, not a test result. Three
-    # knobs that cannot select anything would each print "still red", and that
-    # is indistinguishable from three real failures -- which is how this
-    # function lied for an afternoon.
-    meson test -C "$bdir" --list 2>/dev/null | sort -u >"$names.known" || true
-    unresolved=0
-    while IFS= read -r name; do
-        if ! grep -Fxq "$name" "$names.known"; then
-            note "not in this build's test list: $name"
-            unresolved=1
-        fi
-    done <"$names"
-    if [ "$unresolved" -eq 1 ]; then
-        note ""
-        note "diagnosis cannot narrow this cell: the names in the test log do not"
-        note "match the build's test list (a meson output format change would do"
-        note "this). No knob was turned, so there is nothing here to read as red."
         return 0
     fi
     {
@@ -190,9 +172,11 @@ diagnose() {
 
     install_debugger || true
     while IFS= read -r name; do
-        # `unit - helmsman:file` -> suite `unit`, binary tests/unit/test-file.
-        [ "${name%% - *}" = unit ] || continue
-        bin="$bdir/tests/unit/test-${name#*:}"
+        split_name "$name"
+        # Only the unit suite has one binary per test; an integration test is a
+        # shell script that needs a manager, not a backtrace.
+        [ "$suite" = unit ] || continue
+        bin="$bdir/tests/unit/test-$bare"
         [ -x "$bin" ] || continue
         echo "::group::backtrace of ${bin##*/}"
         {
@@ -235,22 +219,31 @@ diagnose() {
                 -Db_lto=false -Dwerror=true -Dtests=true \
                 -Dstatic_link="$st" $extra &&
                 while IFS= read -r name; do
-                    meson test -C "$d" --print-errorlogs --num-processes 2 \
-                        --suite "${name%% - *}" "${name#*:}"
+                    split_name "$name"
+                    if [ -n "$suite" ]; then
+                        meson test -C "$d" --print-errorlogs --num-processes 2 \
+                            --suite "$suite" "$bare"
+                    else
+                        # Unrecognised spelling: ask for everything rather than
+                        # for nothing. A run that selected no test at all is
+                        # precisely the failure this function must not be able
+                        # to produce.
+                        meson test -C "$d" --print-errorlogs --num-processes 2
+                    fi
                 done <"$names"
         } >"$dlog" 2>&1
         rc=$?
-        if [ "$rc" -eq 0 ]; then
-            note "$tag -> GREEN (this is the knob that matters)"
-        elif grep -q "test name does not match any test" "$dlog"; then
-            # A knob that never ran a test says nothing about the program, and
-            # saying "still red" would let a broken selector masquerade as a
-            # result -- which is exactly what happened to the first three
-            # versions of this loop.
-            note "$tag -> DID NOT RUN (the name did not resolve; this is a bug"
-            note "  in the diagnosis, not a finding about the program)"
-            grep "test name does not match any test" "$dlog" | head -3 |
-                sed 's/^/  /'
+        # Did the suite report anything at all? A selected test prints
+        # `<n>/<m> <name> <RESULT>`; no line of that shape means no test ran,
+        # and then neither a green nor a red exit code means anything.
+        ran=0
+        grep -qE "^ *[0-9]+/[0-9]+ " "$dlog" && ran=1
+        if [ "$rc" -eq 0 ] && [ "$ran" -eq 1 ]; then
+            note "$tag -> GREEN (the run passed with this knob alone changed)"
+        elif [ "$ran" -eq 0 ]; then
+            note "$tag -> DID NOT RUN (no test reported a result: configure or"
+            note "  build failed first, which is a different finding)"
+            grep -E "^ERROR|error:|fatal" "$dlog" | head -5 || true
             broken=1
         else
             note "$tag -> still red (rc=$rc)"

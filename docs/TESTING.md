@@ -306,7 +306,7 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
 
 - **`docker exec ... sh -euc '...'` 里的撇号**。注释里一个 `compiler's` 就把单引号字符串提前闭合了，后面的行全部跑在 runner 上，`meson setup` 明明已经成功，构建步骤却在 1 秒内死在 `EXPECTED_ARCH: unbound variable`。容器脚本因此放在 `tools/release-cell.sh`，传的是路径。
 - **`lto-wrapper: warning: using serial compilation of N LTRANS jobs`**。ninja 不提供 GNU make jobserver，gcc 想并行做 LTRANS 时只能串行并提示一句，命令行关不掉（`-flto=N` 仍要 jobserver，`-flto=jobserver` 要一个我们不存在的 Makefile）。门禁逐字让这一句，别的 `warning:` 照样红，且这句仍打印、仍进摘要。门禁是"零诊断"，不是"零字母 w"。
-- **日志里的测试名不是 `meson test` 的选择器**。`unit - helmsman:file` 是显示名（`<套件> - <项目>:<名字>`），回喂给 meson 必然 `does not match any test`；要选一个测试得拆成 `--suite unit file`。这条不是程序的问题，但它让三个旋钮整整一个下午都在"跑 0 个测试然后报红"，所以它进了这份清单。
+- **日志里的测试名不是 `meson test` 的选择器**。显示名有两种拼法：meson 1.4 之后是 `unit - helmsman:file`（`<套件> - <项目>:<名字>`），再早是 `helmsman:integration / cgroup-scope`（`<项目>:<套件> / <名字>`）。两种都不能回喂给 `meson test`，它只收 `--suite <套件> <测试>`。这条不是程序的问题，但它让三个旋钮整整一个下午都在"跑 0 个测试然后报红"——所以现在的判据不看名字解析成不成功，只看这次运行有没有产出 `<n>/<m> <名字> <结论>` 那样的进度行：没有，就是没跑，不是红。
 
 ## 模糊测试
 
