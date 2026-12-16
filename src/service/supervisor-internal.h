@@ -189,17 +189,29 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup,
  */
 bool hs_forking_launcher_exit(struct hs_service *svc, int status);
 /* The pid in a rather small file, or why there is none yet: 0 and *out,
- * -ENOENT / -EACCES / -EAGAIN for "not yet", -EINVAL for "not a pid". Exported
- * for its own tests -- the parsing rules are the part that has to be right
- * before any identity check can mean anything. */
+ * -ENOENT / -EACCES / -EAGAIN for "not yet", -EINVAL for "not a pid",
+ * -ENOTSUP for "not a regular file" (a FIFO, a device, a directory: opening
+ * one can wait forever, so it is refused before any read). Exported for its
+ * own tests -- the parsing rules are the part that has to be right before any
+ * identity check can mean anything. */
 int hs_forking_read_pid(const char *path, pid_t *out);
 /* Which process holds the pid the unit claims: the same one this start
- * produced, nobody, or a stranger that inherited the number. */
+ * produced, nobody, a stranger that inherited the number, or a number this
+ * generation never had an identity to bind it to. */
 enum hs_forking_pid {
     HS_FORKING_PID_MAIN = 0,
     HS_FORKING_PID_GONE,
     HS_FORKING_PID_OTHER,
+    /* The start could not read its own start time, so the file's pid cannot be
+     * told apart from one left by an earlier generation. Not "adopt it". */
+    HS_FORKING_PID_UNBOUND,
 };
+/* The start-side decision on its own: does `pid_ticks` name a process that
+ * began no earlier than `launcher_ticks`? Zero launcher ticks means the start
+ * has no identity, which is UNBOUND, not MAIN. Pure so both answers can be
+ * tested without a manager. */
+enum hs_forking_pid hs_forking_bind(unsigned long long launcher_ticks,
+                                    unsigned long long pid_ticks);
 enum hs_forking_pid hs_forking_check_main(const struct hs_service *svc);
 /* A stop that arrives before a daemon was adopted: adopt the pid file's
  * process if it verifies, so the stop has something to end. */

@@ -20,6 +20,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -137,6 +140,37 @@ static void test_start_ticks(void)
     HS_EQ_I64(hs_proc_start_ticks(0, &one), -EINVAL);
 }
 
+/* A process that has exited and has not been reaped is still a process with a
+ * start time: /proc/<pid>/stat is there until the parent collects it, and a
+ * launcher that exits 0 is forking's normal shape -- it is a zombie by design,
+ * and its start time is the bound everything else is compared against. So this
+ * call must answer for a zombie, and a caller that must not adopt a dead
+ * process has to look at the state itself (see the header). A "zombie is not a
+ * process" rule here turned eight concurrent runs of the integration script
+ * into five, which is how this test came to exist. */
+static void test_a_zombie_still_answers(void)
+{
+    unsigned long long ticks = 0;
+    int status = 0;
+    pid_t child;
+
+    child = fork();
+    if (child < 0)
+        HS_SKIP("could not fork");
+    if (child == 0) {
+        _exit(0);
+    }
+    /* Wait for it to be gone without collecting it: waitpid(WNOWAIT) leaves
+     * the zombie in place, which is exactly the state being asked about. */
+    if (waitpid(child, &status, WNOWAIT) != child)
+        HS_SKIP("could not wait without reaping");
+    HS_EQ_I64(hs_proc_start_ticks(child, &ticks), 0);
+    HS_CHECK_MSG(ticks > 0, "the zombie's start time read as zero");
+    HS_EQ_I64(waitpid(child, &status, 0), child);
+    /* Collected: now the same number names nobody. */
+    HS_CHECK(hs_proc_start_ticks(child, &ticks) != 0);
+}
+
 static void test_start_ticks_of_a_dead_pid(void)
 {
     unsigned long long ticks = 0;
@@ -144,6 +178,23 @@ static void test_start_ticks_of_a_dead_pid(void)
     /* No process has this number, and the answer must be a refusal rather than
      * a zero some caller mistakes for "began at boot". */
     HS_CHECK(hs_proc_start_ticks(0x7ffffff0, &ticks) != 0);
+}
+
+/* The start-side decision, without a process: a generation that could not read
+ * its own start time has nothing to bind a pid file to, and the fallback it
+ * must not take is "the pid exists, so it is mine" -- that is precisely the
+ * earlier generation's file being adopted. */
+static void test_bind_needs_a_start_time(void)
+{
+    HS_EQ_I64(hs_forking_bind(0, 12345), HS_FORKING_PID_UNBOUND);
+    HS_EQ_I64(hs_forking_bind(0, 0), HS_FORKING_PID_UNBOUND);
+    HS_EQ_I64(hs_forking_bind(500, 499), HS_FORKING_PID_OTHER);
+    HS_EQ_I64(hs_forking_bind(500, 500), HS_FORKING_PID_MAIN);
+    HS_EQ_I64(hs_forking_bind(500, 501), HS_FORKING_PID_MAIN);
+    /* A pid that began at the first tick of the boot is older than every
+     * launcher this manager will ever fork, so it is a stranger even though
+     * its number is nonzero. */
+    HS_EQ_I64(hs_forking_bind(1, 0), HS_FORKING_PID_OTHER);
 }
 
 static void test_check_main_without_a_process(void)
@@ -238,11 +289,107 @@ static void test_pidfile_parsing_edges(void)
     big[sizeof(big) - 2] = '\n';
     big[sizeof(big) - 1] = '\0';
     HS_EQ_I64(read_back(big, &pid), -EFBIG);
-    /* Not a file at all, and a file with no answer in it at all: neither is a
-     * race, so neither may be waited out. /dev/zero is the one that would hang
-     * a reader with no bound. */
-    HS_EQ_I64(hs_forking_read_pid("/tmp", &pid), -EIO);
-    HS_EQ_I64(hs_forking_read_pid("/dev/zero", &pid), -EFBIG);
+    /* Not a file at all, a device, and a FIFO: none of them can ever hold a
+     * pid, and the two that a reader could wait on (a FIFO with no writer, a
+     * device that answers slowly) are refused before any read. /dev/zero is
+     * the one that would read forever without a bound. */
+    HS_EQ_I64(hs_forking_read_pid("/tmp", &pid), -ENOTSUP);
+    HS_EQ_I64(hs_forking_read_pid("/dev/zero", &pid), -ENOTSUP);
+    {
+        char fifo[] = "/tmp/hs-pidfile-fifo-XXXXXX";
+
+        if (mkstemp(fifo) < 0)
+            HS_SKIP("could not make a temporary name");
+        unlink(fifo);
+        if (mkfifo(fifo, 0600) != 0) {
+            HS_SKIP("could not make a FIFO");
+        } else {
+            /* If this call blocks, the suite times out: that is the failure,
+             * and it is the one the manager would take with it. */
+            HS_EQ_I64(hs_forking_read_pid(fifo, &pid), -ENOTSUP);
+            unlink(fifo);
+        }
+    }
+}
+
+/* A symlink is where the file is, not what it is: the check is on the thing
+ * the open landed on, so a unit that keeps its pid file behind a stable name
+ * and repoints it is served, and a link to /dev/zero is still refused. */
+static void test_a_symlink_is_read_through(void)
+{
+    char target[] = "/tmp/hs-pidfile-target-XXXXXX";
+    char link[] = "/tmp/hs-pidfile-link-XXXXXX";
+    pid_t pid = -1;
+    int fd;
+
+    fd = mkstemp(target);
+    if (fd < 0)
+        HS_SKIP("could not make a temporary file");
+    if (write(fd, "4321\n", 5) < 0) {
+        close(fd);
+        unlink(target);
+        HS_SKIP("could not write the temporary file");
+    }
+    close(fd);
+    /* mkstemp makes the name; the link needs a name of its own that does not
+     * exist yet, so take one and remove it again. */
+    fd = mkstemp(link);
+    if (fd < 0) {
+        unlink(target);
+        HS_SKIP("could not make a temporary name");
+    }
+    close(fd);
+    unlink(link);
+    if (symlink(target, link) != 0) {
+        unlink(target);
+        HS_SKIP("could not make a symlink");
+    }
+    HS_EQ_I64(hs_forking_read_pid(link, &pid), 0);
+    HS_EQ_I64(pid, 4321);
+    unlink(link);
+    /* The same link, pointing at something that can never hold a pid. */
+    if (symlink("/dev/zero", link) == 0) {
+        HS_EQ_I64(hs_forking_read_pid(link, &pid), -ENOTSUP);
+        unlink(link);
+    }
+    unlink(target);
+}
+
+/* A socket cannot even be opened: open(2) answers ENXIO, one step before the
+ * fstat that would have called it a socket. What matters is that the answer is
+ * final -- not in the set the start waits on -- and that it arrives without
+ * blocking, because this runs on the manager's loop. */
+static void test_a_socket_is_refused(void)
+{
+    struct sockaddr_un addr;
+    char path[] = "/tmp/hs-pidfile-sock-XXXXXX";
+    pid_t pid = -1;
+    int fd;
+    int rc;
+
+    fd = mkstemp(path);
+    if (fd < 0)
+        HS_SKIP("could not make a temporary name");
+    close(fd);
+    unlink(path);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path))
+        HS_SKIP("temporary path too long for a socket");
+    strcpy(addr.sun_path, path);
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        HS_SKIP("could not make a socket");
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        HS_SKIP("could not bind the socket");
+    }
+    rc = hs_forking_read_pid(path, &pid);
+    close(fd);
+    unlink(path);
+    HS_CHECK_MSG(rc != 0, "a socket was read as a pid file");
+    HS_CHECK_MSG(rc != -ENOENT && rc != -EACCES && rc != -EAGAIN,
+                 "a socket answered 'not yet': the start would wait for it");
 }
 
 /* "Cannot read it yet" and "cannot read it ever" are different answers, and
@@ -285,8 +432,8 @@ static void test_check_main_is_exact(void)
      * handed out again, or the file is from another run. */
     svc.main_start_ticks = ticks + 1;
     HS_EQ_I64(hs_forking_check_main(&svc), HS_FORKING_PID_OTHER);
-    /* Never verified: nothing to compare, so the stop proceeds on the pid it
-     * has rather than refusing to end the unit. */
+    /* No recorded identity: forking is still STARTING, and the pid is the
+     * launcher this manager forked, so the stop is asking for it to be ended. */
     svc.main_start_ticks = 0;
     HS_EQ_I64(hs_forking_check_main(&svc), HS_FORKING_PID_MAIN);
     /* Reaped: the number names nobody, whatever it was recorded as. */
@@ -342,6 +489,10 @@ int main(int argc, char **argv)
         { "pidfile without forking", test_pidfile_without_forking_warns },
         { "start ticks", test_start_ticks },
         { "start ticks dead pid", test_start_ticks_of_a_dead_pid },
+        { "bind needs a start time", test_bind_needs_a_start_time },
+        { "a symlink is read through", test_a_symlink_is_read_through },
+        { "a socket is refused", test_a_socket_is_refused },
+        { "a zombie still answers", test_a_zombie_still_answers },
         { "pidfile parsing", test_pidfile_parsing },
         { "pidfile parsing edges", test_pidfile_parsing_edges },
         { "pidfile unreadable", test_pidfile_unreadable_is_not_a_wait },

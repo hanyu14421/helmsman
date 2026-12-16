@@ -54,6 +54,7 @@ test_sources = files(
   'integration/aux-pids.sh',
   'integration/adopt.sh',
   'integration/forking.sh',
+  'integration/forking-policy.sh',
   'integration/boot.sh',
   'integration/catlog.sh',
   'integration/check.sh',
@@ -226,6 +227,12 @@ test('adopt',
 
 test('forking',
   find_program('integration/forking.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('forking-policy',
+  find_program('integration/forking-policy.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
   suite: 'integration')

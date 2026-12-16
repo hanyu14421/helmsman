@@ -270,6 +270,20 @@ TimeoutStartSec=30
 ExecStart=/bin/sh $wrk/twice.sh $wrk/twice
 UNIT
 
+# 21. A pid file that is not a file. A FIFO has no writer until somebody opens
+# it for writing, and open(2) on one waits for that writer -- in the manager's
+# single event loop that wait is the whole system waiting, with SIGTERM sitting
+# in a signalfd. The start must be refused before any read, and the manager
+# must still be answering afterwards.
+mkfifo "$wrk/pipe.pid"
+cat >"$units/pipe.service" <<UNIT
+[Service]
+Type=forking
+PIDFile=$wrk/pipe.pid
+TimeoutStartSec=5
+ExecStart=/bin/sh -c 'exit 0'
+UNIT
+
 sock=$wrk/control
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$sock" \
     >"$wrk/mgr.log" 2>&1 &
@@ -297,6 +311,11 @@ wait_state() {
     while :; do
         "$ctl" --socket="$sock" list >"$wrk/list" 2>&1 || fail "list failed"
         grep -q "$1" "$wrk/list" && return 0
+        # `list` answers in one bounded line and silently stops when that line
+        # fills: with twenty-one units the last ones are simply not in it. Ask
+        # about this unit alone before calling its state missing.
+        "$ctl" --socket="$sock" status "${1%%=*}" >"$wrk/one" 2>&1 || true
+        grep -q "^${1%%=*} ${1#*=} " "$wrk/one" && return 0
         i=$((i + 1))
         [ "$i" -gt 200 ] && fail "$1 never appeared: $(cat "$wrk/list")"
         sleep 0.05
@@ -438,7 +457,7 @@ wait_state "isdir.service=failed"
 after=$(date +%s)
 [ $((after - before)) -lt 10 ] ||
     fail "a pid file that is a directory was waited out for $((after - before))s"
-grep -q "PIDFile= $wrk/isdir.pid does not hold a pid" "$log" ||
+grep -q "PIDFile= $wrk/isdir.pid is not a regular file" "$log" ||
     fail "a directory named as a pid file was not refused as one"
 
 # 15. A file with no end. The reader's bound is what makes this a failure
@@ -446,7 +465,7 @@ grep -q "PIDFile= $wrk/isdir.pid does not hold a pid" "$log" ||
 "$ctl" --socket="$sock" start zero.service >/dev/null 2>&1 ||
     fail "could not start zero.service"
 wait_state "zero.service=failed"
-grep -q "PIDFile= /dev/zero does not hold a pid" "$log" ||
+grep -q "PIDFile= /dev/zero is not a regular file" "$log" ||
     fail "/dev/zero as a pid file was not refused"
 
 # 16. The second generation. Its daemon began after the first generation's
@@ -497,7 +516,10 @@ wait_state "toolate.service=failed"
 wait_file "$wrk/toolate.pid"
 late=$(cat "$wrk/toolate.pid")
 sleep 0.3
-"$ctl" --socket="$sock" list | grep -q "toolate.service=failed" ||
+# `list` answers in one bounded line and stops when it fills; by this many
+# units the question has to be asked about this unit alone.
+"$ctl" --socket="$sock" status toolate.service >"$wrk/one" 2>&1 || true
+grep -q "^toolate.service failed " "$wrk/one" ||
     fail "a pid file that arrived after the failure changed the unit's state"
 grep -q "daemon $late took over" "$log" &&
     fail "a failed start adopted a daemon that named itself afterwards"
@@ -543,6 +565,16 @@ wait_state "twice.service=stopped"
 wait_gone "$gen2"
 grep -q "pid $gen2 is another process now" "$log" &&
     fail "the second launcher was judged by the first generation's start time"
+
+# 21. The FIFO was refused by name, and the manager is still answering: the
+# failure mode this guards against is not "wrong state", it is a manager that
+# opened the pipe and stopped existing for everyone else.
+wait_state "pipe.service=failed"
+grep -q "is not a regular file" "$log" ||
+    fail "a FIFO pid file was not refused as not a regular file"
+kill -0 "$mgr" 2>/dev/null || fail "the manager died on a FIFO pid file"
+"$ctl" --socket="$sock" status handed.service >/dev/null 2>&1 ||
+    fail "the manager stopped answering after a FIFO pid file"
 
 # The manager still exits on request with the far end of cell 1 gone.
 kill -TERM "$mgr" 2>/dev/null || true

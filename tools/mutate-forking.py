@@ -8,9 +8,10 @@ live start, so this tool has two judges and keeps the order that costs least:
 
   1. `tests/unit/test-forking` -- the parsers, the identity comparison, the
      load-time rules. Cheap, and it answers first.
-  2. `tests/integration/forking.sh` -- the live cells, rebuilt manager and all.
-     Only run when the unit judge let the mutation through, so a mutation the
-     unit suite already kills never pays for a manager start.
+  2. `tests/integration/forking.sh` and `tests/integration/forking-policy.sh`
+     -- the live cells, rebuilt manager and all. Only run when the unit judge
+     let the mutation through, so a mutation the unit suite already kills never
+     pays for a manager start.
 
 Every mutation must be killed by one of them. Two kinds of failure are
 reported differently, because they mean opposite things:
@@ -41,9 +42,21 @@ MUTATIONS = [
     (
         "identity-never-refuses",
         "src/service/forking.c",
-        "    return ticks < svc->start_ticks ? HS_FORKING_PID_OTHER\n"
-        "                                    : HS_FORKING_PID_MAIN;",
+        "    return pid_ticks < launcher_ticks ? HS_FORKING_PID_OTHER\n"
+        "                                      : HS_FORKING_PID_MAIN;",
         "    return HS_FORKING_PID_MAIN;",
+    ),
+    (
+        "unbound-adopts-anyway",
+        "src/service/forking.c",
+        "    if (launcher_ticks == 0)\n        return HS_FORKING_PID_UNBOUND;",
+        "    if (launcher_ticks == 0)\n        return HS_FORKING_PID_MAIN;",
+    ),
+    (
+        "not-a-regular-file-anyway",
+        "src/service/forking.c",
+        "    if (!S_ISREG(st.st_mode)) {",
+        "    if (0 && !S_ISREG(st.st_mode)) {",
     ),
     (
         "empty-pidfile-rejected",
@@ -106,6 +119,28 @@ MUTATIONS = [
         "    hs_forking_forget(svc);",
         "    (void)0;",
     ),
+    (
+        "stop-side-zero-is-unbound",
+        "src/service/forking.c",
+        "    if (svc->main_start_ticks == 0)\n        return HS_FORKING_PID_MAIN;",
+        "    if (svc->main_start_ticks == 0)\n        return HS_FORKING_PID_UNBOUND;",
+    ),
+    # A request to stop is held final twice -- by the decision (a TERMREQUEST
+    # reason is not a failure) and by the caller (a stop_requested flag) -- so
+    # disabling one of them changes nothing any test can see. This mutation
+    # takes the rule itself: a clean exit that starts to read as a failure.
+    (
+        "a-clean-exit-is-a-failure",
+        "src/service/state.c",
+        "    case HS_STOP_NORMAL:\n"
+        "    case HS_STOP_TERMREQUEST:\n"
+        "    case HS_STOP_UNKNOWN:\n"
+        "        return false;",
+        "    case HS_STOP_NORMAL:\n"
+        "    case HS_STOP_TERMREQUEST:\n"
+        "    case HS_STOP_UNKNOWN:\n"
+        "        return true;",
+    ),
 ]
 
 
@@ -167,8 +202,12 @@ def main():
         built = run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
         if built.returncode != 0:
             return None, "does not compile"
-        res = run(["sh", "tests/integration/forking.sh", manager, ctl])
-        return res.returncode != 0, first_failure(res.stdout, res.stderr)
+        for script in ("tests/integration/forking.sh",
+                       "tests/integration/forking-policy.sh"):
+            res = run(["sh", script, manager, ctl])
+            if res.returncode != 0:
+                return True, first_failure(res.stdout, res.stderr)
+        return False, ""
 
     try:
         for name, path, old, new in chosen:
@@ -225,6 +264,9 @@ def main():
     elif run([unit_target]).returncode != 0:
         green = False
     elif run(["sh", "tests/integration/forking.sh", manager, ctl]).returncode != 0:
+        green = False
+    elif run(["sh", "tests/integration/forking-policy.sh",
+              manager, ctl]).returncode != 0:
         green = False
     if not green:
         print("the unmutated suite is red: restore the tree before reading this",

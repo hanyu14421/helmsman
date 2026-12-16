@@ -155,7 +155,8 @@ struct hs_service {
      * make the pid in it mean this start's daemon and not a stranger --
      * `start_ticks` when this generation began, `main_start_ticks` what the
      * adopted process said about itself. Zero means "not known", and an
-     * unknown never refuses anything. */
+     * unknown adopts nothing: a pid that cannot be bound to this generation is
+     * refused at start and not signalled at stop. */
     struct hs_loop_timer *pidfile_timer;
     unsigned long long start_ticks;
     unsigned long long main_start_ticks;
