@@ -1,0 +1,158 @@
+/*
+ * The `list` answer, in as many lines as the table needs.
+ *
+ * It used to be one line, formatted into a 512-byte payload and cut off when
+ * that filled up: a machine with twenty-two units got a list that stopped at
+ * the thirteenth and looked complete, because nothing in the answer said "and
+ * more". Every grep for a name then depended on where in the table it sat,
+ * which is the sort of failure that sends a reader to the wrong file.
+ *
+ * The shape of the text is unchanged -- `name=state;name=state` -- it is only
+ * allowed to continue on the next DATA line, always broken at a `;` and always
+ * starting a line with a name. So `grep '(^\\|;)foo.service='` keeps working,
+ * and so does anything that reads the whole answer as one string.
+ */
+#include "internal.h"
+
+#include "helmsman/control.h"
+#include "helmsman/log.h"
+#include "helmsman/service.h"
+#include "helmsman/supervise.h"
+
+#include <stdio.h>
+#include <string.h>
+
+const char *hs_ctl_state_word(const struct hs_service *svc)
+{
+    if (svc->rt.state == HS_SVC_STOPPED && hs_state_is_failed(&svc->rt))
+        return "failed";
+    return hs_unit_state_name(svc->cfg.kind, svc->rt.state);
+}
+
+/* The one line `status` answers with for a single unit. A file system has no
+ * pid and no restart count, so printing them as -1 and 0 says "not running"
+ * in the words of a process -- which is the one thing a mount is not. Kept as
+ * a function of the unit rather than of the connection so the two shapes can
+ * be read side by side in a test. */
+void hs_ctl_unit_line(const struct hs_service *svc, const char *install,
+                      char *buf, size_t cap)
+{
+    size_t used;
+
+    if (svc->cfg.kind == HS_UNIT_MOUNT) {
+        (void)snprintf(buf, cap, "%s %s %s install=%s", svc->name,
+                       hs_ctl_state_word(svc),
+                       hs_mount_reason_name(svc->mount_reason),
+                       install ? install : "unknown");
+        return;
+    }
+    used = (size_t)snprintf(buf, cap,
+                            "%s %s %s pid=%ld restarts=%u install=%s",
+                            svc->name, hs_ctl_state_word(svc),
+                            hs_stop_reason_name(svc->rt.reason), (long)svc->pid,
+                            svc->rt.restarts, install ? install : "unknown");
+    /* Description= is the one line the unit file wrote for a human, and until
+     * now nothing ever read it: the help text promised `status` would show it
+     * and the line had no place for it. Appended, so every field before it
+     * keeps its position. */
+    if (svc->cfg.description && used < cap) {
+        char desc[HS_SERVICE_NAME_MAX * 2];
+        size_t j = 0;
+        const char *p;
+
+        for (p = svc->cfg.description; *p && j + 1 < sizeof(desc); p++)
+            /* Whitespace inside a field value has to be quoted, and a quote
+             * inside a quote would need an escaping rule no reader of this
+             * line implements: a space and a single quote keep the shape. */
+            if (*p == '"')
+                desc[j++] = '\'';
+            else if (*p == '\n' || *p == '\t')
+                desc[j++] = ' ';
+            else
+                desc[j++] = *p;
+        desc[j] = '\0';
+        if (j > 0)
+            (void)snprintf(buf + used, cap - used, " desc=\"%s\"", desc);
+    }
+}
+
+/* One DATA line per chunk. `last` adds the trailing newline the single-line
+ * answer used to end with, so a small table is byte-for-byte what it was. */
+static int flush(struct hs_control *ctl, struct conn *c, unsigned long id,
+                 char *reply, size_t cap, char *chunk, size_t *used, bool last)
+{
+    char esc[HS_CTL_LINE_MAX * 2];
+    size_t n;
+
+    /* A line that stops in the middle of the answer ends with the ";": the
+     * rows on either side of a break must still read as one string, or a
+     * consumer that joins the DATA lines gets "startedu09" where the answer
+     * said "started;u09". */
+    if (!last && (*used == 0 || chunk[*used - 1] != ';')) {
+        chunk[(*used)++] = ';';
+        chunk[*used] = '\0';
+    }
+    if (last) {
+        chunk[(*used)++] = '\n';
+        chunk[*used] = '\0';
+    }
+    if (hs_ctl_escape(esc, sizeof(esc), chunk, *used) == 0)
+        return -1;
+    n = hs_ctl_reply_data(reply, cap, id, esc);
+    if (n <= 0)
+        return -1;
+    if (hs_ctl_conn_send(ctl, c, reply, (size_t)n) < 0)
+        return -1;
+    *used = 0;
+    chunk[0] = '\0';
+    return 0;
+}
+
+size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id,
+                        char *reply, size_t cap)
+{
+    /* Half the line budget: the escape above can double a chunk, and a chunk
+     * that does not fit would drop units silently -- the defect this file is. */
+    char chunk[HS_CTL_LINE_MAX / 2];
+    size_t used = 0;
+    size_t rows = 0;
+    size_t i;
+
+    chunk[0] = '\0';
+    for (i = 0; i < hs_supervisor_service_count(ctl->sup); i++) {
+        const struct hs_service *svc = hs_supervisor_service_at(ctl->sup, i);
+        /* Sized from the name limit, not from a guess: a 63-character name
+         * plus "=state" did not fit in 160 in the first draft of this file,
+         * and a unit that did not fit was dropped in silence -- the same
+         * defect this file exists to remove, one buffer smaller. */
+        char item[HS_SERVICE_NAME_MAX + 16];
+        int n;
+
+        if (!svc)
+            continue;
+        n = snprintf(item, sizeof(item), "%s%s=%s", used ? ";" : "", svc->name,
+                     hs_ctl_state_word(svc));
+        if (n < 0 || (size_t)n >= sizeof(item)) {
+            /* Cannot happen with the sizes above; if it ever does, a name in
+             * the log beats a row that quietly vanished from the answer. */
+            hs_log(HS_LOG_ERR, "list: %s does not fit a row", svc->name);
+            continue;
+        }
+        if (used + (size_t)n + 3 > sizeof(chunk)) {
+            if (flush(ctl, c, id, reply, cap, chunk, &used, false) != 0)
+                return (size_t)-1;
+            /* The new line starts with this unit, so no separator. */
+            n = snprintf(item, sizeof(item), "%s=%s", svc->name,
+                         hs_ctl_state_word(svc));
+            if (n < 0 || (size_t)n >= sizeof(item))
+                continue;
+        }
+        (void)memcpy(chunk + used, item, (size_t)n);
+        used += (size_t)n;
+        chunk[used] = '\0';
+        rows++;
+    }
+    if (used > 0 && flush(ctl, c, id, reply, cap, chunk, &used, true) != 0)
+        return (size_t)-1;
+    return rows;
+}

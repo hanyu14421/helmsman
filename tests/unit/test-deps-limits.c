@@ -74,9 +74,10 @@ static void mounts_for(struct hs_service *svc, const char *path)
 }
 
 /* Seventeen units cannot all be stopped by one, because the table holds
- * sixteen. The seventeenth is dropped with a message, and the point of the
- * case is what it does *not* do: it does not wrap, overwrite or corrupt the
- * sixteen that fit, so stopping the target still takes down exactly those. */
+ * sixteen. The seventeen are not "sixteen plus a stray": the one whose edge
+ * could not be recorded is refused a start, because a BindsTo= its target has
+ * no record of is a promise nothing will keep. The sixteen that fit still stop
+ * with their target. */
 static void test_too_many_dependents(void)
 {
     struct fixture f;
@@ -100,21 +101,22 @@ static void test_too_many_dependents(void)
     HS_EQ_ERR(hs_supervisor_link_deps(f.sup), ENOSPC);
     HS_EQ_U64(base->nrdep, HS_DEPS_MAX);
 
-    for (i = 0; i <= HS_DEPS_MAX; i++)
+    for (i = 0; i < HS_DEPS_MAX; i++)
         HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, parts[i]), 0);
+    /* Fail-closed: the unrecorded dependent never comes up at all. */
+    HS_CHECK(parts[HS_DEPS_MAX]->deps_incomplete);
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, parts[HS_DEPS_MAX]),
+              HS_EDEPFAILED);
+    HS_EQ_I64(parts[HS_DEPS_MAX]->rt.state, HS_SVC_STOPPED);
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, base), 0);
-    for (i = 0; i <= HS_DEPS_MAX; i++)
+    for (i = 0; i < HS_DEPS_MAX; i++)
         HS_EQ_I64(parts[i]->rt.state, HS_SVC_STARTED);
 
     hs_supervisor_stop_dependents(f.sup, base);
     hs_supervisor_stop(f.sup, base);
-    /* The first sixteen follow; the one that could not be recorded does not,
-     * and that is the whole cost of the ceiling -- a unit left running with a
-     * BindsTo= its target no longer honours. */
     for (i = 0; i < HS_DEPS_MAX; i++)
         HS_CHECK_MSG(parts[i]->rt.state != HS_SVC_STARTED,
                      "a recorded dependent kept running");
-    HS_EQ_I64(parts[HS_DEPS_MAX]->rt.state, HS_SVC_STARTED);
     fixture_close(&f);
 }
 
@@ -222,6 +224,146 @@ static void test_requires_mounts_for_limits(void)
     fixture_close(&f);
 }
 
+
+/* A conflict is a statement about a pair, so it is recorded twice or not at
+ * all. The regression this pins: when only one side had room, `start A` saw no
+ * conflict and `start B` refused -- the same two units, two answers, decided by
+ * which one was asked first. */
+static void test_conflicts_are_symmetric(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+    struct hs_service *b;
+    size_t i;
+
+    HS_REQUIRE(fixture_open(&f));
+    a = add(&f, "a.service", HS_SVC_TYPE_INTERNAL);
+    b = add(&f, "b.service", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(a != NULL);
+    HS_REQUIRE(b != NULL);
+    /* Fill a's conflict list to the ceiling with units that really exist. */
+    for (i = 0; i < HS_DEPS_MAX; i++) {
+        char name[32];
+        struct hs_service *other;
+
+        (void)snprintf(name, sizeof(name), "c%zu.service", i);
+        other = add(&f, name, HS_SVC_TYPE_INTERNAL);
+        HS_REQUIRE(other != NULL);
+        HS_REQUIRE(hs_strvec_push_dup(&a->cfg.conflicts, name) == 0);
+    }
+    /* One more pair, and neither side has room for the other. */
+    b->cfg.auto_start = false;
+    HS_REQUIRE(hs_strvec_push_dup(&b->cfg.conflicts, "a") == 0);
+
+    (void)hs_supervisor_link_deps(f.sup);
+    HS_CHECK(a->deps_incomplete);
+    HS_CHECK(b->deps_incomplete);
+    /* Neither direction may be recorded. */
+    for (i = 0; i < a->ncon; i++)
+        HS_CHECK(a->con[i] != b);
+    HS_EQ_U64(b->ncon, 0);
+    /* And both refuse, whichever is asked first. */
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), HS_EDEPFAILED);
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, b), HS_EDEPFAILED);
+    fixture_close(&f);
+}
+
+/* OnFailure= past the ceiling used to be dropped with no trace at all. It is an
+ * error now, and the unit that cannot keep its own word does not start. */
+static void test_trigger_overflow_refuses(void)
+{
+    struct fixture f;
+    struct hs_service *t;
+    size_t i;
+
+    HS_REQUIRE(fixture_open(&f));
+    t = add(&f, "t.service", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(t != NULL);
+    for (i = 0; i <= HS_DEPS_MAX; i++) {
+        char name[32];
+
+        (void)snprintf(name, sizeof(name), "handler%zu.service", i);
+        HS_REQUIRE(add(&f, name, HS_SVC_TYPE_INTERNAL) != NULL);
+        HS_REQUIRE(hs_strvec_push_dup(&t->cfg.on_failure, name) == 0);
+    }
+    (void)hs_supervisor_link_deps(f.sup);
+    HS_EQ_U64(t->nofail, HS_DEPS_MAX);
+    HS_CHECK(t->deps_incomplete);
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, t), HS_EDEPFAILED);
+    fixture_close(&f);
+}
+
+/* After= is a "not yet", and the only thing it can wait for is a start that is
+ * already happening. Two units asked for in one breath come up in file order;
+ * a unit nobody asked for does not hold anybody back. */
+static void test_ordering_holds_only_in_flight(void)
+{
+    struct fixture f;
+    struct hs_service *app;
+    struct hs_service *db;
+
+    /* Nobody asked for db: After= alone does not start it, and app runs. */
+    HS_REQUIRE(fixture_open(&f));
+    app = add(&f, "app.service", HS_SVC_TYPE_INTERNAL);
+    db = add(&f, "db.service", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(app != NULL);
+    HS_REQUIRE(db != NULL);
+    app->cfg.auto_start = false;
+    db->cfg.auto_start = false;
+    HS_REQUIRE(hs_strvec_push_dup(&app->cfg.after, "db") == 0);
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    HS_EQ_U64(app->nord, 1);
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, app), 0);
+    HS_EQ_I64(app->rt.state, HS_SVC_STARTED);
+    HS_EQ_I64(db->rt.state, HS_SVC_STOPPED);
+    fixture_close(&f);
+
+    /* Both requested: db on its way means app waits, and the change that lands
+     * db wakes app without anybody polling. */
+    HS_REQUIRE(fixture_open(&f));
+    app = add(&f, "app.service", HS_SVC_TYPE_INTERNAL);
+    db = add(&f, "db.service", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(app != NULL);
+    HS_REQUIRE(db != NULL);
+    app->cfg.auto_start = false;
+    db->cfg.auto_start = false;
+    HS_REQUIRE(hs_strvec_push_dup(&app->cfg.after, "db") == 0);
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    db->order_pending = true;
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, app), EAGAIN);
+    HS_CHECK(app->waiting_deps);
+    HS_EQ_I64(app->rt.state, HS_SVC_STOPPED);
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, db), 0);
+    /* INTERNAL: it reaches started with no process at all. */
+    HS_EQ_I64(db->rt.state, HS_SVC_STARTED);
+    db->order_pending = false;
+    hs_deps_notify(f.sup);
+    HS_EQ_I64(app->rt.state, HS_SVC_STARTED);
+    fixture_close(&f);
+}
+
+/* A ring of After= waits for itself: refused at link time with the same verdict
+ * as a ring of Requires=, instead of hanging in the gate. */
+static void test_ordering_cycle_refused(void)
+{
+    struct fixture f;
+    struct hs_service *a;
+    struct hs_service *b;
+
+    HS_REQUIRE(fixture_open(&f));
+    a = add(&f, "a.service", HS_SVC_TYPE_INTERNAL);
+    b = add(&f, "b.service", HS_SVC_TYPE_INTERNAL);
+    HS_REQUIRE(a != NULL);
+    HS_REQUIRE(b != NULL);
+    HS_REQUIRE(hs_strvec_push_dup(&a->cfg.after, "b") == 0);
+    HS_REQUIRE(hs_strvec_push_dup(&b->cfg.after, "a") == 0);
+    HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
+    HS_CHECK(a->dep_missing);
+    HS_CHECK(b->dep_missing);
+    HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), HS_EDEPFAILED);
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -229,6 +371,10 @@ int main(int argc, char **argv)
         { "null_guards", test_null_guards },
         { "milestone_failure_blocks", test_milestone_failure_blocks },
         { "requires_mounts_for_limits", test_requires_mounts_for_limits },
+        { "conflicts_are_symmetric", test_conflicts_are_symmetric },
+        { "trigger_overflow_refuses", test_trigger_overflow_refuses },
+        { "ordering_holds_only_in_flight", test_ordering_holds_only_in_flight },
+        { "ordering_cycle_refused", test_ordering_cycle_refused },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

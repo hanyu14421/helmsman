@@ -71,6 +71,30 @@ static bool make_room(struct hs_supervisor *sup)
     return false;
 }
 
+/* The default MaxConnections= and the reserve have to agree: a default that
+ * the table cannot hold is a limit the documentation promises and the machine
+ * never reaches. */
+_Static_assert(HS_SUPERVISOR_MAX_INSTANCES >= 1,
+               "the unit table must leave room for at least one instance");
+
+/* Every instance still in flight, whatever template it came from. The
+ * per-socket limit bounds one listener; this bounds what connections may take
+ * out of the array. A quiescent instance is a record whose slot the next
+ * connection may have, so it is not counted -- only the reserve it can never
+ * touch is. */
+static size_t live_instances(const struct hs_supervisor *sup)
+{
+    size_t i;
+    size_t n = 0;
+
+    for (i = 0; i < sup->count; i++) {
+        if (sup->services[i]->is_instance &&
+            !hs_service_is_quiescent(sup->services[i]))
+            n++;
+    }
+    return n;
+}
+
 struct hs_service *hs_supervisor_instantiate(struct hs_supervisor *sup,
                                              const char *tmpl_name,
                                              int conn_fd)
@@ -78,6 +102,7 @@ struct hs_service *hs_supervisor_instantiate(struct hs_supervisor *sup,
     struct hs_template *tmpl = hs_supervisor_find_template(sup, tmpl_name);
     struct hs_service *svc;
     char name[HS_SERVICE_NAME_MAX];
+    int rc;
 
     if (!tmpl) {
         hs_log(HS_LOG_WARN, "socket: no template %s to instantiate",
@@ -93,6 +118,21 @@ struct hs_service *hs_supervisor_instantiate(struct hs_supervisor *sup,
         }
     } while (hs_supervisor_find(sup, name) != NULL);
 
+    /* The reserve is checked before the array is touched, not after it
+     * refuses: a connection that reaches "too many units" has already taken
+     * the slot the next `load` needed. */
+    if (live_instances(sup) >= HS_SUPERVISOR_MAX_INSTANCES) {
+        (void)make_room(sup);
+        if (live_instances(sup) >= HS_SUPERVISOR_MAX_INSTANCES) {
+            hs_log(HS_LOG_ERR,
+                   "template %s: no room for %s -- %zu instances hold the "
+                   "table (%u slots, %u kept for units)",
+                   tmpl_name, name, live_instances(sup),
+                   (unsigned)HS_SUPERVISOR_MAX_SERVICES,
+                   (unsigned)HS_SUPERVISOR_UNIT_RESERVE);
+            return NULL;
+        }
+    }
     svc = hs_service_create(sup, name);
     if (!svc) {
         (void)make_room(sup);
@@ -116,7 +156,18 @@ struct hs_service *hs_supervisor_instantiate(struct hs_supervisor *sup,
     svc->is_instance = true;
     svc->conn_fd = conn_fd;
     hs_log(HS_LOG_INFO, "template %s: %s for one connection", tmpl_name, name);
-    if (hs_supervisor_start(sup, svc) != 0) {
+    /* The cloned config may name requirements, and until this call nothing had
+     * ever turned those names into edges: the instance was started with
+     * hs_supervisor_start() and ran whether or not its Requires= was up, and a
+     * BindsTo= target could die without taking it along. A template's
+     * dependencies are the instance's dependencies -- one link pass over the
+     * table, then the same gate every other unit goes through. */
+    (void)hs_supervisor_link_deps(sup);
+    rc = hs_supervisor_start_with_deps(sup, svc);
+    /* -EAGAIN is "parked behind a dependency", which is a start in progress and
+     * not a failure: the gate runs again when the requirement lands, exactly as
+     * it does for any other unit. */
+    if (rc != 0 && rc != -EINPROGRESS && rc != -EAGAIN) {
         hs_log(HS_LOG_WARN, "%s: could not start", name);
         if (svc->conn_fd >= 0) {
             (void)close(svc->conn_fd);

@@ -58,6 +58,20 @@ int hs_proc_start_ticks(pid_t pid, unsigned long long *ticks);
  * NAME=VALUE layer (may be NULL); the unit's own Environment= is applied on
  * top of it, so a unit file always wins over a control client.
  */
+/* Where RunAsConsole= points. Defaults to /dev/console; a manager started with
+ * --console=PATH hands out that path instead, which is how a test without a
+ * console can still prove the key claims one. */
+void hs_proc_set_console_path(const char *path);
+const char *hs_console_path(void);
+
+/* Hand the child the console: its own session, the terminal as the controlling
+ * tty, and descriptors 0, 1 and 2 on it. Never returns on failure. */
+void hs_child_console(int err_fd);
+
+/* The last thing a failed child does: hand its errno to the parent through the
+ * pipe and refuse to exec. Not to be called from the manager itself. */
+void hs_child_fail(int err_fd, int err);
+
 int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
                   const struct hs_strvec *manager_env, pid_t *pid_out);
 

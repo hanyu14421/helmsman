@@ -129,6 +129,14 @@ static int parse_args(int argc, char **argv, struct options *opts)
             opts->unit_dir_args[opts->unit_dir_count++] = arg + 11;
             continue;
         }
+        if (strncmp(arg, "--fstab=", 8) == 0) {
+            opts->fstab_path = arg + 8;
+            continue;
+        }
+        if (strncmp(arg, "--console=", 10) == 0) {
+            opts->console_path = arg + 10;
+            continue;
+        }
         if (strncmp(arg, "--unit=", 7) == 0) {
             if (opts->unit_count >= HS_UNIT_ARGS_MAX) {
                 (void)fprintf(stderr, "helmsman: too many --unit options\n");
@@ -374,6 +382,17 @@ static int run_units(struct runtime *rt, bool once, bool serve_control)
 
     (void)hs_supervisor_link_deps(rt->sup);
     n = hs_supervisor_service_count(rt->sup);
+    /* Every unit this pass will ask for is "on its way" from the first start
+     * on, so `After=` holds even when the unit to wait for comes later in the
+     * table. Without this the boot order would be whatever the directory scan
+     * produced, and After= would only be true when it happened to agree with
+     * it. */
+    for (i = 0; i < n; i++) {
+        struct hs_service *svc = hs_supervisor_service_at(rt->sup, i);
+
+        if (svc && svc->cfg.auto_start)
+            svc->order_pending = true;
+    }
     for (i = 0; i < n; i++) {
         struct hs_service *svc = hs_supervisor_service_at(rt->sup, i);
 
@@ -384,6 +403,16 @@ static int run_units(struct runtime *rt, bool once, bool serve_control)
             hs_state_is_failed(&svc->rt))
             worst = worst ? worst : 1;
     }
+    /* The request has been made; from here on the state machine is the only
+     * thing that decides, and units parked behind an ordering edge are woken
+     * by the change that satisfies it. */
+    for (i = 0; i < n; i++) {
+        struct hs_service *svc = hs_supervisor_service_at(rt->sup, i);
+
+        if (svc)
+            svc->order_pending = false;
+    }
+    hs_deps_notify(rt->sup);
     if (!started_any)
         hs_log(HS_LOG_WARN, "no AutoStart service among %zu unit(s)", n);
     if (once) {
@@ -557,8 +586,11 @@ int main(int argc, char **argv)
     rt.notify_dir = opts.notify_dir;
     if (opts.test_clock)
         (void)hs_main_test_clock(opts.test_clock);
+    /* Before any unit starts: the console a RunAsConsole= unit will be given. */
+    hs_proc_set_console_path(opts.console_path);
     if (opts.unit_dir_count > 0) {
         load_unit_dirs(&rt, &opts);
+        hs_fstab_generate_default(rt.sup, opts.fstab_path, opts.root, boot_ran);
         (void)run_units(&rt, opts.once, opts.control_path != NULL);
     } else if (getpid() == 1 && opts.unit_count == 0) {
         /* The real boot: read the two install directories. A machine with no
@@ -570,6 +602,7 @@ int main(int argc, char **argv)
         /* load_unit_dirs() records the tree for SIGHUP, so the real machine
          * needs nothing extra here. */
         load_unit_dirs(&rt, &defaults);
+        hs_fstab_generate_default(rt.sup, opts.fstab_path, opts.root, boot_ran);
         (void)run_units(&rt, opts.once, opts.control_path != NULL);
     }
 

@@ -306,6 +306,22 @@ jobs:
         # list has gone stale.
         run: python3 tools/mutate-pull-in.py
 
+      - name: Require every round-6 mutation to be caught
+        shell: bash
+        # Twelve mutations of the sixth review round: the instance reserve that
+        # keeps a busy socket from eating the unit table, the streamed `list`,
+        # RunAsConsole=, EnvironmentFile=, self-reference, and the bounds of
+        # MaxConnections= and RestartLimit=. judged by the integration scripts
+        # and three unit tests that own those rules.
+        run: python3 tools/mutate-round6.py
+
+      - name: Require every fstab mutation to be caught
+        shell: bash
+        # The generator is the newest code in the tree and the easiest to
+        # believe: it writes unit text, so a wrong name or a skipped filter
+        # still "works" until a dependency cannot find the mount it needs.
+        run: python3 tools/mutate-fstab-units.py
+
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)
     runs-on: ubuntu-24.04

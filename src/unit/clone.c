@@ -105,6 +105,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
     Z(on_failure);
     Z(on_success);
     Z(environment);
+    Z(environment_file);
     Z(exec_start_pre);
     Z(exec_start_post);
     Z(exec_stop_post);
@@ -164,6 +165,7 @@ int hs_service_config_clone(struct hs_service_config *dst,
         (rc = clone_vec(&dst->on_failure, &src->on_failure)) != 0 ||
         (rc = clone_vec(&dst->on_success, &src->on_success)) != 0 ||
         (rc = clone_vec(&dst->environment, &src->environment)) != 0 ||
+        (rc = clone_vec(&dst->environment_file, &src->environment_file)) != 0 ||
         (rc = clone_vec(&dst->exec_start_pre, &src->exec_start_pre)) != 0 ||
         (rc = clone_vec(&dst->exec_start_post, &src->exec_start_post)) != 0 ||
         (rc = clone_vec(&dst->exec_stop_post, &src->exec_stop_post)) != 0 ||

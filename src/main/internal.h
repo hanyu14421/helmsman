@@ -41,6 +41,13 @@ struct options {
     size_t unit_count;
     const char *unit_dir_args[HS_UNIT_DIR_ARGS_MAX];
     size_t unit_dir_count;
+    /* --fstab=PATH: generate .mount units from this file. The real boot always
+     * uses /etc/fstab (under --root, if one is given); this flag exists so a
+     * test can hand the generator a file it wrote. */
+    const char *fstab_path;
+    /* --console=PATH: what RunAsConsole= hands out. Empty means /dev/console,
+     * which is what PID 1 uses; a test manager passes a pty. */
+    const char *console_path;
 };
 
 struct runtime {

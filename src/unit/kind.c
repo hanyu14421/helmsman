@@ -15,6 +15,7 @@
 #include <sys/resource.h>
 #include <stdio.h>
 #include <string.h>
+#include "helmsman/supervise.h"
 
 /* A name where a unit name is wanted: not a path, not blank, not longer than
  * the loader will ever look up. The suffix rules below still decide the kind;
@@ -156,6 +157,13 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
     if (triggers)
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
                     "OnCalendar= and On*Sec= belong in a .timer unit", NULL);
+    /* Chain-to= is the one name in [Unit] that is not an edge this loader
+     * links at load time, so nothing else ever looked at it: a path there
+     * became a successor the chain could never find, and the unit simply
+     * stopped. */
+    if (cfg->chain_to && cfg->chain_to[0] && !plausible_name(cfg->chain_to))
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "Chain-to= must be a unit name, not a path", NULL);
     if (cfg->kind == HS_UNIT_SOCKET) {
         if (cfg->exec_start && cfg->exec_start[0])
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
@@ -194,11 +202,31 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
         if (cfg->max_connections < 0)
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
                         "MaxConnections= cannot be negative", NULL);
+        else if (cfg->max_connections > HS_SUPERVISOR_MAX_INSTANCES)
+            /* The table is the real limit and it is shared with the units on
+             * disk. A number above what one array can hold was accepted in
+             * silence and then reached as "no room for an instance", which
+             * reads like a bug rather than a limit. */
+            hs_diag_add(diags, 0, HS_DIAG_WARN,
+                        "MaxConnections= is above what the unit table can "
+                        "hold: at most " HS_STRINGIFY(HS_SUPERVISOR_MAX_INSTANCES)
+                        " instances fit, and the listener stops accepting "
+                        "beyond that",
+                        NULL);
     } else if (cfg->socket_seen) {
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
                     "[Socket] keys belong in a .socket unit, not a .service",
                     NULL);
     }
+    /* RestartLimit= is "give up after N", and -1 is the only negative that
+     * means something ("never"). -5 used to be stored as written and then read
+     * as "never" by the comparison, which is a number the author wrote and the
+     * machine reinterpreted. */
+    if (cfg->restart_limit < -1)
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "RestartLimit= cannot be below -1: -1 means never, any "
+                    "other negative is not a count",
+                    NULL);
     /* Type=forking names a process by a file the process writes, so the file
      * is not optional and its path is not a guess: a relative pid path is
      * resolved by whoever chdir()s, and the pid it holds is a claim about a

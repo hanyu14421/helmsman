@@ -29,6 +29,15 @@
 #include <sys/types.h>
 
 #define HS_SUPERVISOR_MAX_SERVICES 32
+/* Slots an accepted connection may not take. The table is one array shared by
+ * units read from disk, units pull-in fetched and instances born from a
+ * connection -- and a socket busy enough to fill every slot used to leave the
+ * manager unable to load a single new unit, including the ones a start was
+ * about to need. Eight slots are kept for the two callers that have no way to
+ * wait: the loader and pull-in. */
+#define HS_SUPERVISOR_UNIT_RESERVE 8
+#define HS_SUPERVISOR_MAX_INSTANCES \
+    (HS_SUPERVISOR_MAX_SERVICES - HS_SUPERVISOR_UNIT_RESERVE)
 #define HS_SERVICE_NAME_MAX 64
 /* /run/helmsman/notify/ plus a 64-byte name, inside sun_path's 108. */
 #define HS_NOTIFY_PATH_MAX 96
@@ -237,7 +246,18 @@ struct hs_service {
      * covers the hard edges and milestones, not the soft ones. */
     bool gating;
     bool dep_missing;   /* a Requires= named a unit that does not exist */
+    /* A declared constraint could not be recorded in full -- a conflict with no
+     * room on one side, a trigger past the ceiling, a dependent the target
+     * cannot remember. A half-built promise is not a weaker promise: the unit
+     * must not start, because after it started nothing here would be true. */
+    bool deps_incomplete;
     bool from_dirs;     /* loaded by a directory scan, not by `load <file>` */
+    /* Masked while loaded: the file is a symlink to /dev/null (or empty) as of
+     * the last reload. A mask is an operator saying "not this one", and it has
+     * to survive the fact that the unit is already in the table -- `reload`
+     * cannot always take it out (a hard dependent pins it), and reading a name
+     * that is in the table never looks at the disk again. */
+    bool masked;
 
     /* Resolved once by hs_supervisor_link_deps(); names never outlive a
      * config, so these are only valid after that call. */
@@ -247,6 +267,15 @@ struct hs_service {
     size_t nmil;
     struct hs_service *want[HS_DEPS_MAX]; /* Wants=, best effort */
     size_t nwant;
+    /* Ordering edges (After=, and Before= of the other unit, turned around):
+     * "do not start me before this one". They never start anything and never
+     * stop anything -- they only say "not yet" while that unit is on its way. */
+    struct hs_service *ord[HS_DEPS_MAX];
+    size_t nord;
+    /* A start for this unit is in flight from the same requester (the boot
+     * pass, a client): the reason an ordering edge has something to wait for
+     * when the other unit has not been touched yet. */
+    bool order_pending;
     struct hs_service *rdep[HS_DEPS_MAX]; /* hard dependents, for stop order */
     size_t nrdep;
     /* Conflicts=, resolved both ways: starting either side stops the other.
@@ -340,6 +369,11 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup);
  * that is still coming up. */
 int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
                                   struct hs_service *svc);
+
+/* Re-run the gate of every parked unit once. Called after anything that could
+ * have satisfied a wait -- a unit started, stopped or failed, an ordering
+ * request withdrawn -- and cheap enough that there is no reason not to. */
+void hs_deps_notify(struct hs_supervisor *sup);
 
 /* Stop every service that hard-depends on `svc`, dependents first. */
 void hs_supervisor_stop_dependents(struct hs_supervisor *sup,

@@ -57,6 +57,21 @@ static void test_unit_line(void)
     svc.rt.reason = HS_STOP_EXECFAILED;
     hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
     HS_EQ_STR(line, "tmp-x.mount failed eperm install=enabled");
+
+    /* Description= is the one line of the unit file written for a person, and
+     * nothing read it: the help text promised status would show it. It is
+     * appended, so every field before it keeps its position, and a quote or a
+     * tab inside it cannot break the line for a reader. */
+    memset(&svc, 0, sizeof(svc));
+    (void)snprintf(svc.name, sizeof(svc.name), "%s", "app.service");
+    svc.cfg.kind = HS_UNIT_SERVICE;
+    svc.rt.state = HS_SVC_STARTED;
+    char desc[] = "The \"web\" front\tend";
+
+    svc.cfg.description = desc;
+    hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
+    HS_EQ_STR(line, "app.service started normal pid=0 restarts=0 install=enabled "
+                    "desc=\"The 'web' front end\"");
 }
 
 static void test_hello(void)

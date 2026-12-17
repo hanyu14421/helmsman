@@ -44,6 +44,7 @@ test_sources = files(
   'unit/test-bootutil.c',
   'integration/cgroup-scope.sh',
   'integration/fstab.sh',
+  'integration/fstab-units.sh',
   'integration/mount-unit.sh',
   'integration/mount-async.sh',
   'integration/notify-replacement.sh',
@@ -51,6 +52,13 @@ test_sources = files(
   'integration/notify-twice.sh',
   'integration/accept-yes.sh',
   'integration/pull-in.sh',
+  'integration/closure.sh',
+  'integration/mask-lifecycle.sh',
+  'integration/ordering.sh',
+  'integration/slots.sh',
+  'integration/env-file.sh',
+  'integration/run-as-console.sh',
+  'integration/list-shape.sh',
   'integration/activation-deps.sh',
   'integration/aux-pids.sh',
   'integration/adopt.sh',
@@ -243,6 +251,12 @@ test('forking-policy',
   timeout: 120,
   suite: 'integration')
 
+test('fstab-units',
+  find_program('integration/fstab-units.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
 test('chain',
   find_program('integration/chain.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
@@ -312,6 +326,48 @@ test('control',
   find_program('integration/control.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
+  suite: 'integration')
+
+test('closure',
+  find_program('integration/closure.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('mask-lifecycle',
+  find_program('integration/mask-lifecycle.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('slots',
+  find_program('integration/slots.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 180,
+  suite: 'integration')
+
+test('env-file',
+  find_program('integration/env-file.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('run-as-console',
+  find_program('integration/run-as-console.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('list-shape',
+  find_program('integration/list-shape.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('ordering',
+  find_program('integration/ordering.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
   suite: 'integration')
 
 test('pull-in',

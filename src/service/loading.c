@@ -31,15 +31,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The tally, not the stored items: past HS_DIAG_MAX a diagnostic is counted and
+ * dropped, and an error that arrives after the table is full of warnings is
+ * exactly the one a scan of items[] cannot see. A unit with 32 warnings and one
+ * error got loaded that way. */
 static bool has_error(const struct hs_diag_list *diags)
 {
-    size_t i;
-
-    for (i = 0; i < diags->count; i++) {
-        if (diags->items[i].severity == HS_DIAG_ERROR)
-            return true;
-    }
-    return false;
+    return diags->errors > 0;
 }
 
 /* One diagnostic list's first error, for a caller that speaks in one line. */
@@ -118,6 +116,27 @@ static int add_template(struct hs_supervisor *sup, const char *name,
     return 0;
 }
 
+/* Drop a template from the table. Instances keep the config they were cloned
+ * from, so this never reaches into a running unit: it only means "no new ones". */
+void hs_supervisor_forget_template(struct hs_supervisor *sup, const char *name)
+{
+    size_t i;
+
+    if (!sup || !name)
+        return;
+    for (i = 0; i < sup->ntemplates; i++) {
+        if (strcmp(sup->templates[i].name, name) != 0)
+            continue;
+        hs_service_config_free(&sup->templates[i].cfg);
+        sup->ntemplates--;
+        if (i != sup->ntemplates)
+            sup->templates[i] = sup->templates[sup->ntemplates];
+        (void)memset(&sup->templates[sup->ntemplates], 0,
+                     sizeof(sup->templates[sup->ntemplates]));
+        return;
+    }
+}
+
 struct hs_template *hs_supervisor_find_template(struct hs_supervisor *sup,
                                                 const char *name)
 {
@@ -129,6 +148,47 @@ struct hs_template *hs_supervisor_find_template(struct hs_supervisor *sup,
         if (strcmp(sup->templates[i].name, name) == 0)
             return &sup->templates[i];
     return NULL;
+}
+
+/*
+ * A unit that names itself.
+ *
+ * `Conflicts=c.service` inside c.service is the commonest typo there is, and it
+ * used to be dropped at DEBUG level: the start answered ok, the service ran,
+ * and the one line the author cared about silently did nothing. The same shape
+ * in Requires=/After=/OnFailure= means "wait for myself" or "restart myself
+ * forever", which cannot mean anything either. It is an error here, where the
+ * file name is still known, rather than a puzzle in a log at three in the
+ * morning.
+ */
+static void check_self_reference(const char *name,
+                                 const struct hs_service_config *cfg,
+                                 struct hs_diag_list *diags)
+{
+    struct {
+        const char *key;
+        const struct hs_strvec *vec;
+    } lists[] = {
+        { "Requires", &cfg->requires },   { "PartOf", &cfg->part_of },
+        { "Wants", &cfg->wants },         { "Conflicts", &cfg->conflicts },
+        { "OnFailure", &cfg->on_failure },{ "OnSuccess", &cfg->on_success },
+        { "After", &cfg->after },         { "Before", &cfg->before },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
+        size_t j;
+
+        for (j = 0; j < lists[i].vec->len; j++) {
+            char msg[160];
+
+            if (strcmp(lists[i].vec->items[j], name) != 0)
+                continue;
+            (void)snprintf(msg, sizeof(msg),
+                           "%s= names the unit itself: %s", lists[i].key, name);
+            hs_diag_add(diags, 0, HS_DIAG_ERROR, msg, NULL);
+        }
+    }
 }
 
 int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
@@ -153,6 +213,8 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
         hs_unit_check_mount_name(&cfg, name, diags);
     if (rc == 0)
         note_template_stdin(name, &cfg, diags);
+    if (rc == 0)
+        check_self_reference(name, &cfg, diags);
     if (rc == 0 && has_error(diags))
         rc = -EINVAL;
     if (rc != 0) {
@@ -304,6 +366,16 @@ int hs_supervisor_unload(struct hs_supervisor *sup, const char *name,
         return -EINVAL;
     svc = hs_supervisor_find(sup, name);
     if (!svc) {
+        /* A template is not a service, so the lookup above never sees one:
+         * `load foo@.service` succeeded and `unload foo@.service` said "no such
+         * unit", which left no way at all to retract a template short of a
+         * restart. */
+        if (hs_unit_name_is_template(name) &&
+            hs_supervisor_find_template(sup, name)) {
+            hs_supervisor_forget_template(sup, name);
+            hs_log(HS_LOG_NOTICE, "template %s: unloaded", name);
+            return 0;
+        }
         if (err)
             (void)snprintf(err, cap, "no such unit");
         return -ENOENT;

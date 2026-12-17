@@ -27,7 +27,7 @@
  * the parts worth testing (argument splitting, the loader) live outside.
  */
 /* GCOVR_EXCL_START */
-static void child_fail(int err_fd, int err)
+void hs_child_fail(int err_fd, int err)
 {
     ssize_t wrote;
 
@@ -109,15 +109,15 @@ static void child_standard_input(const struct hs_service_config *cfg,
     case HS_STDIN_FILE:
         path = cfg->stdin_file;
         if (!path)
-            child_fail(err_fd, EINVAL);
+            hs_child_fail(err_fd, EINVAL);
         break;
     default:
-        child_fail(err_fd, EINVAL);
+        hs_child_fail(err_fd, EINVAL);
         return;
     }
     fd = open(path, O_RDONLY);
     if (fd < 0)
-        child_fail(err_fd, errno);
+        hs_child_fail(err_fd, errno);
     /* gcc-13's analyzer calls this a leak at both steps: the open, because it
      * cannot see that dup2() keeps the descriptor, and the dup2, because the
      * descriptor it creates is exactly the one the child is meant to keep and
@@ -128,7 +128,7 @@ static void child_standard_input(const struct hs_service_config *cfg,
 #endif
     if (fd != STDIN_FILENO) {
         if (dup2(fd, STDIN_FILENO) < 0)
-            child_fail(err_fd, errno);
+            hs_child_fail(err_fd, errno);
         (void)close(fd);
     }
 #if defined(__GNUC__) && __GNUC__ >= 12
@@ -174,17 +174,17 @@ static void child_env_layer(const struct hs_strvec *vec, int err_fd)
         size_t key_len;
 
         if (!eq) {
-            child_fail(err_fd, EINVAL);
+            hs_child_fail(err_fd, EINVAL);
             return;
         }
         key_len = (size_t)(eq - entry);
         if (key_len == 0 || key_len >= sizeof(key))
-            child_fail(err_fd, EINVAL);
+            hs_child_fail(err_fd, EINVAL);
         else {
             memcpy(key, entry, key_len);
             key[key_len] = '\0';
             if (setenv(key, eq + 1, 1) != 0)
-                child_fail(err_fd, errno);
+                hs_child_fail(err_fd, errno);
         }
     }
 }
@@ -197,18 +197,18 @@ static void child_env_extra(const char *extra, int err_fd)
         return;
     eq = strchr(extra, '=');
     if (!eq || eq == extra)
-        child_fail(err_fd, EINVAL);
+        hs_child_fail(err_fd, EINVAL);
     else {
         char key[128];
         size_t key_len = (size_t)(eq - extra);
 
         if (key_len >= sizeof(key))
-            child_fail(err_fd, EINVAL);
+            hs_child_fail(err_fd, EINVAL);
         else {
             (void)memcpy(key, extra, key_len);
             key[key_len] = '\0';
             if (setenv(key, eq + 1, 1) != 0)
-                child_fail(err_fd, errno);
+                hs_child_fail(err_fd, errno);
         }
     }
 }
@@ -237,7 +237,7 @@ static void child_cred_env(const struct hs_cred *cred, int err_fd)
     }
     if (setenv("HOME", cred->home, 1) != 0 || setenv("USER", who, 1) != 0 ||
         setenv("LOGNAME", who, 1) != 0)
-        child_fail(err_fd, errno);
+        hs_child_fail(err_fd, errno);
 }
 
 static void child_env(const struct hs_cred *cred,
@@ -270,18 +270,18 @@ static void child_listen_fds(const int *listen, size_t nlisten, int err_fd)
 
         if (listen[i] != target) {
             if (dup2(listen[i], target) < 0)
-                child_fail(err_fd, errno);
+                hs_child_fail(err_fd, errno);
         }
         /* Inherited on purpose: this is the whole point of $LISTEN_FDS. */
         if (fcntl(target, F_SETFD, 0) != 0)
-            child_fail(err_fd, errno);
+            hs_child_fail(err_fd, errno);
     }
     (void)snprintf(buf, sizeof(buf), "%zu", nlisten);
     if (setenv("LISTEN_FDS", buf, 1) != 0)
-        child_fail(err_fd, errno);
+        hs_child_fail(err_fd, errno);
     (void)snprintf(buf, sizeof(buf), "%ld", (long)getpid());
     if (setenv("LISTEN_PID", buf, 1) != 0)
-        child_fail(err_fd, errno);
+        hs_child_fail(err_fd, errno);
 }
 
 static int spawn_cmd(const struct hs_service_config *cfg,
@@ -313,6 +313,16 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         return -EINVAL;
     }
 
+    /* Said before the fork, where the unit's name is still attached to the
+     * message: the child can only hand back an errno, and "exec failed: No
+     * such file or directory" pointed at the command line rather than at the
+     * console the unit asked for. */
+    if (cfg->run_as_console && access(hs_console_path(), F_OK) != 0) {
+        hs_log(HS_LOG_ERR,
+               "service %s: RunAsConsole=yes, but %s is not there",
+               name ? name : "?", hs_console_path());
+        return -ENOENT;
+    }
     /* The loader splits the command line while it still has line numbers to
      * report against. A config built in code (tests, and any future caller)
      * has not been through the loader, so split here rather than exec with an
@@ -381,8 +391,11 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         /* A stop that reaches the group needs a group of its own: without
          * this the service would share the manager's, and -pid would signal
          * the manager itself. Only the modes that use it pay for it. */
-        if (cfg->kill_mode != HS_KILL_PROCESS && setpgid(0, 0) != 0)
-            child_fail(err[1], errno);
+        /* A unit on the console makes its own session in child_console();
+         * joining a group first would make setsid() fail with EPERM. */
+        if (cfg->kill_mode != HS_KILL_PROCESS && !cfg->run_as_console &&
+            setpgid(0, 0) != 0)
+            hs_child_fail(err[1], errno);
         /* The pipe wins over StandardOutput=: child_redirect() is what would
          * otherwise point stdout at /dev/null for HS_LOG_PIPE, so it runs
          * first and the dup2 below replaces the result. */
@@ -390,8 +403,13 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         /* Accept=yes already has an input: the connection. Asking for a file
          * as well would be a second, unread descriptor at best and a failed
          * instance start at worst. */
-        if (conn_fd < 0)
+        if (conn_fd < 0 && !cfg->run_as_console)
             child_standard_input(cfg, err[1]);
+        /* After the redirects: the console is stdin, stdout and stderr, and a
+         * StandardOutput= that pointed them elsewhere is overridden by what
+         * the unit asked for in the first place. */
+        if (cfg->run_as_console)
+            hs_child_console(err[1]);
         if (want_pipe) {
             (void)close(out[0]);
             (void)dup2(out[1], STDOUT_FILENO);
@@ -413,7 +431,7 @@ static int spawn_cmd(const struct hs_service_config *cfg,
 #endif
             if (dup2(conn_fd, STDIN_FILENO) < 0 ||
                 dup2(conn_fd, STDOUT_FILENO) < 0)
-                child_fail(err[1], errno);
+                hs_child_fail(err[1], errno);
 #if defined(__GNUC__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
@@ -422,7 +440,7 @@ static int spawn_cmd(const struct hs_service_config *cfg,
         }
         if (cfg->working_directory && cfg->working_directory[0] != '\0' &&
             chdir(cfg->working_directory) != 0)
-            child_fail(err[1], errno);
+            hs_child_fail(err[1], errno);
         /* The mask belongs to the process, not to the exec: set it while the
          * child is still the only thing that exists, so every file the
          * service creates -- including the ones ExecStartPre= makes -- is
@@ -436,27 +454,27 @@ static int spawn_cmd(const struct hs_service_config *cfg,
          * is about to give away. rlimit.c sets both halves of every key the
          * unit named. */
         if (hs_rlimit_apply(cfg) != 0)
-            child_fail(err[1], errno);
+            hs_child_fail(err[1], errno);
         /* Same privilege argument as the limits, one step further: a nice
          * below zero or an oom_score_adj below zero is refused to an
          * unprivileged process, so both are set while the child can still
          * ask. */
         if (hs_tune_apply(cfg) != 0)
-            child_fail(err[1], errno);
+            hs_child_fail(err[1], errno);
         if (hs_cred_apply(&cred) != 0)
-            child_fail(err[1], errno);
+            hs_child_fail(err[1], errno);
         child_env(&cred, cfg, manager_env, extra_env, err[1]);
         child_listen_fds(listen, nlisten, err[1]);
 
         execv(cmd->argv[0], cmd->argv);
-        child_fail(err[1], errno);
+        hs_child_fail(err[1], errno);
         _exit(127); /* not reached */
     }
 
     /* The child sets its own group a few instructions after the fork; doing
      * it here too closes the window where a stop could still see the
      * manager's group. EACCES means the exec won that race, which is fine. */
-    if (cfg->kill_mode != HS_KILL_PROCESS)
+    if (cfg->kill_mode != HS_KILL_PROCESS && !cfg->run_as_console)
         (void)setpgid(pid, pid);
 
     (void)close(err[1]);

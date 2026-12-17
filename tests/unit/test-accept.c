@@ -10,6 +10,7 @@
 #include "helmsman/unit.h"
 
 #include "framework/hs_test.h"
+#include "helmsman/supervise.h"
 
 static void load_kind(const char *text, enum hs_unit_kind kind,
                       struct hs_service_config *cfg, struct hs_diag_list *diags)
@@ -56,7 +57,25 @@ static void test_defaults(void)
     load_kind("[Socket]\nListenStream=/run/a.sock\n", HS_UNIT_SOCKET, &cfg,
               &diags);
     HS_CHECK(!cfg.accept_connections);
-    HS_EQ_U64(cfg.max_connections, 64);
+    /* 24, not systemd's 64: the unit table holds 32 and eight slots are never
+     * given to a connection. A default the array cannot hold is a limit that
+     * is promised in the docs and never reached on the machine. */
+    HS_EQ_U64(cfg.max_connections, HS_SUPERVISOR_MAX_INSTANCES);
+    hs_service_config_free(&cfg);
+
+    /* A number the table cannot hold is a warning at load, not a surprise at
+     * the first connection: 24 instances fit and the rest are refused by the
+     * array, so the unit file should hear about it before then. */
+    load_kind("[Socket]\nListenStream=/run/a.sock\nMaxConnections=100\n",
+              HS_UNIT_SOCKET, &cfg, &diags);
+    HS_EQ_U64(cfg.max_connections, 100);
+    HS_CHECK(diags.warnings >= 1);
+    hs_service_config_free(&cfg);
+
+    load_kind("[Socket]\nListenStream=/run/a.sock\nMaxConnections=8\n",
+              HS_UNIT_SOCKET, &cfg, &diags);
+    HS_EQ_U64(cfg.max_connections, 8);
+    HS_EQ_U64(diags.warnings, 0);
     hs_service_config_free(&cfg);
 }
 

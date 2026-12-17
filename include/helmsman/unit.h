@@ -264,6 +264,11 @@ struct hs_service_config {
     unsigned cache_directory_mode;
     unsigned logs_directory_mode;
     struct hs_strvec environment;
+    /* [Service] EnvironmentFile=: files of KEY=value lines, read at start and
+     * applied after Environment= so a file can override a written default.
+     * A leading "-" makes a missing file fine; without it, a start that cannot
+     * read what the unit says it needs is a failed start. */
+    struct hs_strvec environment_file;
     enum hs_unit_kind kind;
     enum hs_restart_policy restart;
     enum hs_log_target log_type;

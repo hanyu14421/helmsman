@@ -39,34 +39,6 @@
  * give -- the ring is the limit, and it is 32 KiB (DESIGN 9.3). */
 #define HS_CATLOG_MAX 32768
 
-static const char *state_word(const struct hs_service *svc)
-{
-    if (svc->rt.state == HS_SVC_STOPPED && hs_state_is_failed(&svc->rt))
-        return "failed";
-    return hs_unit_state_name(svc->cfg.kind, svc->rt.state);
-}
-
-/* The one line `status` answers with for a single unit. A file system has no
- * pid and no restart count, so printing them as -1 and 0 says "not running"
- * in the words of a process -- which is the one thing a mount is not. Kept as
- * a function of the unit rather than of the connection so the two shapes can
- * be read side by side in a test. */
-void hs_ctl_unit_line(const struct hs_service *svc, const char *install,
-                      char *buf, size_t cap)
-{
-    if (svc->cfg.kind == HS_UNIT_MOUNT) {
-        (void)snprintf(buf, cap, "%s %s %s install=%s", svc->name,
-                       state_word(svc),
-                       hs_mount_reason_name(svc->mount_reason),
-                       install ? install : "unknown");
-        return;
-    }
-    (void)snprintf(buf, cap, "%s %s %s pid=%ld restarts=%u install=%s",
-                   svc->name, state_word(svc),
-                   hs_stop_reason_name(svc->rt.reason), (long)svc->pid,
-                   svc->rt.restarts, install ? install : "unknown");
-}
-
 /* Appends without ever writing past the end; returns false when full. */
 static bool append(char *buf, size_t cap, size_t *used, const char *text)
 {
@@ -78,32 +50,6 @@ static bool append(char *buf, size_t cap, size_t *used, const char *text)
     *used += n;
     buf[*used] = '\0';
     return true;
-}
-
-static void format_list(struct hs_control *ctl, char *out, size_t cap)
-{
-    size_t used = 0;
-    size_t i;
-    size_t written = 0;
-
-    out[0] = '\0';
-    for (i = 0; i < hs_supervisor_service_count(ctl->sup); i++) {
-        const struct hs_service *svc = hs_supervisor_service_at(ctl->sup, i);
-        char item[128];
-        int n;
-
-        if (!svc)
-            continue;
-        n = snprintf(item, sizeof(item), "%s%s=%s", written ? ";" : "",
-                     svc->name, state_word(svc));
-        if (n < 0)
-            break;
-        if (!append(out, cap, &used, item))
-            break;
-        written++;
-    }
-    if (written == 0)
-        (void)snprintf(out, cap, "none");
 }
 
 static void format_env(struct hs_control *ctl, char *out, size_t cap)
@@ -175,7 +121,7 @@ static size_t send_list_sockets(struct hs_control *ctl, struct conn *c,
                                                       : "-",
                                  svc->cfg.socket_group ? svc->cfg.socket_group
                                                        : "-",
-                                 state_word(svc));
+                                 hs_ctl_state_word(svc));
 
                 if (n < 0 || (size_t)n >= sizeof(line))
                     continue; /* one address too long to print, not the rest */
@@ -240,16 +186,28 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
                     size_t whycap)
 {
     struct hs_service *svc = hs_supervisor_find(ctl->sup, name);
+    size_t added;
     int rc;
 
-    if (!svc) {
-        /* A name this manager has not read is not the same as a name that is
-         * not there: read the disk before answering, then read what the unit
-         * it found names (DESIGN 7.5). */
+    /* Read the disk before answering: a name this manager has not read is not
+     * the same as a name that is not there (DESIGN 7.5). */
+    if (!svc)
         svc = hs_supervisor_pull_in(ctl->sup, &ctl->dirs, name);
-        if (svc)
-            (void)hs_supervisor_pull_in_refs(ctl->sup, &ctl->dirs);
+    /* And then read what it names, whether or not this manager had already read
+     * it. This used to happen only for a name that was not loaded yet, which
+     * made the whole rule apply once, at the worst possible moment: `app` is
+     * loaded at boot with Requires=database.service, database.service is
+     * installed an hour later, and `ctl start app` then failed on a dependency
+     * that is sitting on disk because the closure had already been "done". */
+    added = hs_supervisor_pull_in_refs(ctl->sup, &ctl->dirs);
+    if (added > 0) {
+        /* New units are new edges: without this the requirement stays a
+         * "missing" verdict from boot and the start is refused anyway. */
+        (void)hs_supervisor_link_deps(ctl->sup);
+        hs_deps_notify(ctl->sup);
     }
+    if (!svc)
+        svc = hs_supervisor_find(ctl->sup, name);
     if (!svc) {
         (void)snprintf(why, whycap, "no such unit");
         return -ENOENT;
@@ -293,10 +251,17 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
     }
 
     switch (req.verb) {
-    case HS_CTL_LIST:
-        format_list(ctl, payload, sizeof(payload));
-        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
+    case HS_CTL_LIST: {
+        size_t rows = hs_ctl_send_list(ctl, c, req.id, reply, sizeof(reply));
+
+        if (rows == (size_t)-1)
+            return; /* the connection is gone, nothing left to answer */
+        /* The answer itself went out as DATA; this line is the count, and a
+         * client that streamed it prints it to stderr beside the names. */
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id,
+                              rows == 0 ? "none" : "units listed");
         break;
+    }
     case HS_CTL_STATUS: {
         struct hs_service *svc;
 
@@ -551,8 +516,15 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
             break;
         }
-        (void)hs_supervisor_reload_dirs(ctl->sup, &ctl->dirs, summary,
-                                        sizeof(summary));
+        /* A rescan that could not happen is not a rescan that found nothing:
+         * answering "ok" over an unreadable unit directory told the operator
+         * the tree had been read. */
+        if (hs_supervisor_reload_dirs(ctl->sup, &ctl->dirs, summary,
+                                      sizeof(summary)) != 0) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    summary[0] ? summary : "reload failed");
+            break;
+        }
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, summary);
         break;
     }

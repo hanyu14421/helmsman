@@ -96,6 +96,9 @@ size_t hs_supervisor_active_instances(const struct hs_supervisor *sup,
 struct hs_template *hs_supervisor_find_template(struct hs_supervisor *sup,
                                                 const char *name);
 
+/* Drop a template: no new instances, running ones keep their clone. */
+void hs_supervisor_forget_template(struct hs_supervisor *sup, const char *name);
+
 /* ExecStartPre=, in exec-pre.c: one child at a time, in order. */
 int hs_exec_pre_step(struct hs_service *svc);
 void hs_exec_pre_exit(struct hs_service *svc, int status);
@@ -161,6 +164,10 @@ void hs_service_announce(const struct hs_service *svc, bool failed);
 
 /* Defined in dirs.c. */
 int hs_dirs_prepare(struct hs_supervisor *sup, struct hs_service *svc);
+/* Replace or append one KEY=value in a unit's environment. */
+int hs_env_put(struct hs_strvec *vec, const char *key, const char *value);
+/* Read every EnvironmentFile= of the unit into its environment. */
+int hs_env_file_apply(struct hs_service_config *cfg);
 void hs_dirs_teardown(struct hs_service *svc);
 void hs_dirs_maybe_teardown(struct hs_service *svc);
 
@@ -336,7 +343,7 @@ size_t hs_supervisor_pull_in_refs(struct hs_supervisor *sup,
 
 /* Re-examine every service that is waiting on dependencies. Called after any
  * state change that a dependency could be waiting for. */
-void hs_deps_notify(struct hs_supervisor *sup);
+
 /* Conflicts=: hold a start while the other side is up or still stopping,
  * and wake the held ones when this unit's own stop is final. */
 bool hs_conflicts_hold(struct hs_supervisor *sup, struct hs_service *svc);

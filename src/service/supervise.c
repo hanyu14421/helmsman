@@ -360,6 +360,14 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
         return -EINVAL;
     if (sup->shutting_down)
         return -ESHUTDOWN;
+    /* A mask outranks a start request, whether it arrived at load time or while
+     * the unit was loaded (DESIGN 7.5). Refusing here and not at each caller
+     * means every road to a start -- the control socket, a dependency gate, a
+     * trigger, a template instance -- honours it with one check. */
+    if (svc->masked) {
+        hs_log(HS_LOG_WARN, "unit %s: masked, not started", svc->name);
+        return -EPERM;
+    }
     /* Ask the table first, and only then touch this generation's bookkeeping.
      * A start request that the unit already satisfies -- starting, or already
      * started -- must not disarm the restart timer or clear stop_requested on
@@ -400,6 +408,10 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     /* The directories come before the first command that might want them:
      * RuntimeDirectory= and StateDirectory= exist for ExecStartPre= too. */
     rc = hs_dirs_prepare(sup, svc);
+    /* After the directories, so a file may name $RUNTIME_DIRECTORY that the
+     * line just above created, and after Environment=, whose values it wins. */
+    if (rc == 0)
+        rc = hs_env_file_apply(&svc->cfg);
     if (rc != 0) {
         /* No process was reached: the directory the unit asked for could not
          * be made, which is not an exec failure. */

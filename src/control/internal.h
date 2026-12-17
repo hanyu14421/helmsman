@@ -96,6 +96,12 @@ int hs_ctl_conn_send(struct hs_control *ctl, struct conn *c, const char *buf,
 void hs_ctl_conn_subscribe(struct hs_control *ctl, struct conn *c);
 void hs_ctl_conn_unsubscribe(struct hs_control *ctl, struct conn *c);
 
+/* Defined in list.c: the `list` answer, streamed when the table is larger than
+ * one line, and the one word that names a unit's state. */
+size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id,
+                        char *reply, size_t cap);
+const char *hs_ctl_state_word(const struct hs_service *svc);
+
 /* Push every pending byte once, bounded; for the shutdown path. */
 void hs_ctl_flush_all(struct hs_control *ctl);
 

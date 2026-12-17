@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include "helmsman/supervise.h"
 
 void hs_service_config_init(struct hs_service_config *cfg)
 {
@@ -62,10 +63,13 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->on_unit_inactive_ms = UINT64_MAX;
     /* A listener is root-only until the unit says otherwise. */
     cfg->socket_mode = 0600;
-    /* systemd's default for MaxConnections=: a number, because "no limit" on
-     * a public socket is a way to run out of memory one connection at a
-     * time. 0 still means no limit, for whoever asks for it explicitly. */
-    cfg->max_connections = 64;
+    /* A number, because "no limit" on a public socket is a way to run out of
+     * memory one connection at a time -- and the number is what the table can
+     * actually hold. systemd's 64 is written against a hash map that grows;
+     * ours is 32 slots shared with the units on disk, eight of which a
+     * connection may never take. 0 still means no limit, for whoever asks. */
+
+    cfg->max_connections = HS_SUPERVISOR_MAX_INSTANCES;
     /* Directories are 0755 unless the unit says otherwise: readable by
      * everyone, writable by the owner, which is what a service that hands a
      * socket to another user needs. */
@@ -126,6 +130,7 @@ void hs_service_config_free(struct hs_service_config *cfg)
     hs_strvec_clear(&cfg->on_failure);
     hs_strvec_clear(&cfg->on_success);
     hs_strvec_clear(&cfg->environment);
+    hs_strvec_clear(&cfg->environment_file);
     hs_strvec_clear(&cfg->exec_start_pre);
     hs_strvec_clear(&cfg->exec_start_post);
     hs_strvec_clear(&cfg->exec_stop_post);

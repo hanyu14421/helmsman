@@ -96,7 +96,7 @@ static int dir_tokens(const char *text, char ***out, size_t *n)
  * start, so a restart does not pile up copies. The new string is built before
  * the old one is released: if the allocation fails, the array must still hold
  * something the later clear can free. */
-static int put_env(struct hs_strvec *vec, const char *key, const char *value)
+int hs_env_put(struct hs_strvec *vec, const char *key, const char *value)
 {
     size_t klen = strlen(key);
     size_t vlen = strlen(value);
@@ -293,7 +293,7 @@ static int prepare_one(struct hs_strvec *names, const char *root,
     if (!joined)
         return 0;
     {
-        int rc = put_env(env, env_key, joined);
+        int rc = hs_env_put(env, env_key, joined);
 
         free(joined);
         return rc;

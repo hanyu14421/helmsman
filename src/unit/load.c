@@ -127,7 +127,6 @@ static int apply_scalar(struct hs_service_config *cfg,
     switch (field->kind) {
     case HS_FIELD_STRING: {
         char **slot = (char **)(void *)(base + field->offset);
-
         /* "Key=" with nothing after it means "unset", the same as it means
          * for a list. Storing "" instead would make an empty value
          * indistinguishable from an absent one at every use site. */
@@ -334,33 +333,6 @@ static int apply_scalar(struct hs_service_config *cfg,
     return -EINVAL;
 }
 
-/* Keys whose values are unit names. A name that cannot be a node in the graph
- * is refused here rather than at link time, so `helmsman-check` reports it
- * with a line number while the file is still in the author's hands. */
-static bool is_name_field(const struct hs_field *field)
-{
-    static const char *const names[] = {
-        "Requires", "BindsTo", "PartOf", "Wants", "Depends-ms", "After",
-        "Before", "WantedBy", "Chain-to",
-    };
-    size_t i;
-
-    for (i = 0; i < HS_ARRAY_LEN(names); i++) {
-        if (strcmp(field->name, names[i]) == 0)
-            return true;
-    }
-    return false;
-}
-
-static bool valid_unit_name(const char *name)
-{
-    if (name[0] == '\0' || name[0] == '.' || name[0] == '@')
-        return false;
-    if (strchr(name, '/') != NULL)
-        return false;
-    return strlen(name) < HS_GRAPH_NAME_MAX;
-}
-
 static bool is_dir_field(const struct hs_field *field)
 {
     return strcmp(field->name, "RuntimeDirectory") == 0 ||
@@ -404,7 +376,7 @@ static int apply_strvec(struct hs_service_config *cfg,
         hs_strvec_clear(vec);
         return 0;
     }
-    if (is_name_field(field) && !valid_unit_name(value)) {
+    if (hs_field_names_units(field) && !hs_value_unit_name_ok(value)) {
         hs_diag_add(diags, lineno, HS_DIAG_ERROR,
                     "not a valid unit name",
                     "a name is non-empty, has no '/', and does not start with '.' or '@'");
@@ -506,6 +478,13 @@ static void check_required(struct hs_service_config *cfg,
                   diags);
     check_command("ExecStop", cfg->exec_stop, &cfg->cmd_stop, diags);
     check_command("ExecReload", cfg->exec_reload, &cfg->cmd_reload, diags);
+    /* Chain-to= is the one scalar that names a unit, and it was checked
+     * nowhere: a path in it was accepted at load time and failed at handover,
+     * where the line number is gone. */
+    if (cfg->chain_to &&
+        !hs_value_unit_name_ok(cfg->chain_to))
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "Chain-to= must be a unit name, not a path", NULL);
     if ((cfg->log_type == HS_LOG_FILE || cfg->log_type == HS_LOG_FILE_TRUNC) &&
         !cfg->log_file) {
         /* Cannot happen through the loader (the path is parsed with the

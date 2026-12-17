@@ -13,6 +13,7 @@
 #include "framework/hs_test.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <sys/mount.h>
@@ -281,6 +282,49 @@ static void test_bad_arguments(void)
     HS_EQ_STR(data, "");
 }
 
+/* The generator is a pure translation: fstab entry in, unit text out. It is
+ * tested here rather than only through the boot test because the escape, the
+ * name and the four lines of text are what a `list` shows and what the
+ * loader then has to accept -- a wrong name is a mount unit nothing finds. */
+static void test_unit_text(void)
+{
+    struct hs_fstab_entry e;
+    char name[128];
+    char text[512];
+
+    memset(&e, 0, sizeof(e));
+    snprintf(e.what, sizeof(e.what), "/dev/sda1");
+    snprintf(e.where, sizeof(e.where), "/var");
+    snprintf(e.fstype, sizeof(e.fstype), "ext4");
+    snprintf(e.options, sizeof(e.options), "defaults,noatime");
+    HS_EQ_I64(hs_fstab_unit_text(&e, name, sizeof(name), text, sizeof(text)),
+              0);
+    HS_EQ_STR(name, "var.mount");
+    HS_CHECK(strstr(text, "[Unit]\n") == text);
+    HS_CHECK(strstr(text, "Description=Mount /var (from fstab)") != NULL);
+    HS_CHECK(strstr(text, "What=/dev/sda1") != NULL);
+    HS_CHECK(strstr(text, "Where=/var") != NULL);
+    HS_CHECK(strstr(text, "Type=ext4") != NULL);
+    HS_CHECK(strstr(text, "Options=defaults,noatime") != NULL);
+    HS_CHECK(strstr(text, "[Install]") == NULL);
+
+    /* A nested mount point keeps its shape, so the name of the unit and the
+     * directory it mounts cannot drift apart. */
+    snprintf(e.where, sizeof(e.where), "/var/lib/docker");
+    HS_EQ_I64(hs_fstab_unit_text(&e, name, sizeof(name), text, sizeof(text)),
+              0);
+    HS_EQ_STR(name, "var-lib-docker.mount");
+
+    /* Both buffers refuse to truncate: a half-written unit is a unit that
+     * mounts somewhere else. */
+    HS_EQ_I64(hs_fstab_unit_text(&e, name, 4, text, sizeof(text)),
+              -ENAMETOOLONG);
+    HS_EQ_I64(hs_fstab_unit_text(&e, name, sizeof(name), text, 16),
+              -ENAMETOOLONG);
+    HS_EQ_I64(hs_fstab_unit_text(NULL, name, sizeof(name), text, sizeof(text)),
+              -EINVAL);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -294,6 +338,7 @@ int main(int argc, char **argv)
         { "find-missing", test_find_missing },
         { "under-and-reasons", test_under_and_skip_reasons },
         { "bad-arguments", test_bad_arguments },
+        { "unit-text", test_unit_text },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

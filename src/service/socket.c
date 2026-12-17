@@ -485,6 +485,9 @@ static void on_acceptable(struct hs_loop *loop, int fd, uint32_t events,
 
         if (max > 0 &&
             hs_supervisor_active_instances(sup, tmpl) >= (size_t)max) {
+            hs_log(HS_LOG_INFO,
+                   "socket %s: %ld instances of %s, not accepting", sock->name,
+                   max, tmpl);
             hs_socket_disarm(sock);
             return;
         }

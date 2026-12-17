@@ -31,9 +31,13 @@ Status: **M4 in progress** — what is in the tree and tested:
   `subscribe` keeps the connection open and prints one `EVENT` line per state
   change, so nothing has to poll.
 
-Not in the tree yet: the `.target` kind, RT-signal shutdown, D-Bus activation,
-and the fstab-to-`.mount` generator (`docs/DESIGN.md` §10.5.1: the dinit shape,
-a unit per fstab line, not autofs).
+- **fstab → `.mount` units** (`--fstab=PATH`, and `/etc/fstab` on a real PID 1
+  boot): one unit per line, the dinit shape, not autofs. The boot pass mounts;
+  the generated units adopt what is already there (`docs/DESIGN.md` §10.5.1).
+- **Console and configuration files**: `RunAsConsole=yes` gives a getty the
+  controlling terminal, and `EnvironmentFile=` reads its keys at start.
+
+Not in the tree yet: the `.target` kind, RT-signal shutdown, D-Bus activation.
 
 ## Build
 

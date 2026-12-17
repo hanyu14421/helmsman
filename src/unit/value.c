@@ -152,3 +152,31 @@ bool hs_value_limit(const char *value, int64_t *out)
     *out = v;
     return true;
 }
+
+bool hs_value_unit_name_ok(const char *name)
+{
+    if (!name || name[0] == '\0' || name[0] == '.' || name[0] == '@')
+        return false;
+    if (strchr(name, '/') != NULL)
+        return false;
+    return strlen(name) < HS_GRAPH_NAME_MAX;
+}
+
+bool hs_field_names_units(const struct hs_field *field)
+{
+    static const char *const names[] = {
+        "Requires", "BindsTo", "PartOf", "Wants", "Depends-ms", "After",
+        "Before", "WantedBy", "Chain-to",
+        /* The keys that name a unit without being edges: a conflict, a trigger
+         * and a socket's service are all names the loader will later look up,
+         * so a '/' in one of them is the same typo as a '/' in Requires=. */
+        "Conflicts", "OnFailure", "OnSuccess",
+    };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(names); i++) {
+        if (strcmp(field->name, names[i]) == 0)
+            return true;
+    }
+    return false;
+}

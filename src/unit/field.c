@@ -133,6 +133,13 @@ const struct hs_field hs_service_fields[] = {
       "Directory the program starts in. Empty means /."),
     F("Service", "Environment", HS_FIELD_STRVEC, environment, NULL,
       "One KEY=value per line; may repeat. Inherited by the program."),
+    F("Service", "EnvironmentFile", HS_FIELD_STRVEC, environment_file, NULL,
+      "A file of KEY=value lines, read when the unit starts and applied after "
+      "Environment=, so the file wins. Read in order, one line per key, "
+      "#comments and blank lines allowed. A leading - makes a missing file "
+      "acceptable; without it the start fails, because a service that asked "
+      "for its configuration and did not get it is not the service the unit "
+      "described."),
     F("Service", "KillMode", HS_FIELD_ENUM, kill_mode, kill_modes,
       "Which processes a stop reaches: process (default, only the one this "
       "manager started), control-group (the process group it leads), mixed "

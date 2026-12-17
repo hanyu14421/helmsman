@@ -20,6 +20,7 @@
 #include "helmsman/log.h"
 #include "helmsman/service.h"
 #include "helmsman/str.h"
+#include "helmsman/strerror.h"
 #include "helmsman/supervise.h"
 #include "helmsman/unit.h"
 
@@ -41,10 +42,11 @@ static bool wants_has(const struct hs_service *svc, const char *other)
     return false;
 }
 
-/* How many rounds "read what the new units name" may take. A chain longer than
- * this is truncated in silence, which is the price of a rule that terminates
- * on its own rather than a limit anyone is expected to reach. */
-#define HS_PULL_IN_ROUNDS 16u
+/* One round can add at least one unit and the table holds
+ * HS_SUPERVISOR_MAX_SERVICES, so this many rounds is a bound nothing legitimate
+ * can reach. It is not a limit to be tuned: a closure that is still growing
+ * here is a closure that cannot converge, and it says so instead of stopping. */
+#define HS_PULL_IN_ROUNDS (HS_SUPERVISOR_MAX_SERVICES + 1u)
 
 struct hs_service *hs_supervisor_pull_in(struct hs_supervisor *sup,
                                          const struct hs_unit_dirs *dirs,
@@ -81,6 +83,24 @@ struct hs_service *hs_supervisor_pull_in(struct hs_supervisor *sup,
     if (svc)
         svc->from_dirs = true;
     return svc;
+}
+
+/* A path is not a unit name; the unit that satisfies it is the one whose name
+ * spells the path (DESIGN 7.5, and the same translation RequiresMountsFor=
+ * already does at link time). One read per path -- the unescaped path never
+ * appears on disk as a unit. */
+static void pull_in_path(struct hs_supervisor *sup,
+                         const struct hs_unit_dirs *dirs, const char *path)
+{
+    char esc[HS_UNIT_NAME_MAX];
+    char name[HS_UNIT_NAME_MAX + 8];
+
+    if (path[0] != '/')
+        return;
+    if (!hs_unit_name_escape(path, esc, sizeof(esc)))
+        return;
+    (void)snprintf(name, sizeof(name), "%s.mount", esc);
+    (void)hs_supervisor_pull_in(sup, dirs, name);
 }
 
 /* Every name in `names` that is worth a file read. Returns the number of units
@@ -128,11 +148,50 @@ size_t hs_supervisor_pull_in_refs(struct hs_supervisor *sup,
             grew += pull_in_vec(sup, dirs, &svc->cfg.on_success);
             grew += pull_in_vec(sup, dirs, &svc->cfg.after);
             grew += pull_in_vec(sup, dirs, &svc->cfg.before);
+            /* The milestone edge is a gate like Requires=, and it was the one
+             * kind of gate this walk did not read: a Depends-ms= target that is
+             * on disk but unloaded made the dependent fail for a missing
+             * requirement that was sitting right there. */
+            grew += pull_in_vec(sup, dirs, &svc->cfg.depends_ms);
+            /* Three references that were spelled out as a field rather than a
+             * list, and each one is the only reason its target would ever be
+             * needed: a chain's successor, the service a socket activates, the
+             * unit a timer fires. */
+            /* Counted by the table, not by the return value: pull_in() answers
+             * with the unit whether it read it or found it, and a "growth" that
+             * is really "already here" would keep the loop running to its
+             * ceiling and report a closure that never converged. */
+            {
+                size_t before = hs_supervisor_service_count(sup);
+
+                if (svc->cfg.chain_to)
+                    (void)hs_supervisor_pull_in(sup, dirs, svc->cfg.chain_to);
+                if (svc->cfg.service)
+                    (void)hs_supervisor_pull_in(sup, dirs, svc->cfg.service);
+                if (svc->cfg.unit)
+                    (void)hs_supervisor_pull_in(sup, dirs, svc->cfg.unit);
+                grew += hs_supervisor_service_count(sup) - before;
+            }
+            /* Paths last: needed only when a mount unit was written by hand for
+             * a path some service names, which is exactly the case this walk is
+             * for. */
+            {
+                size_t before = hs_supervisor_service_count(sup);
+                size_t k;
+
+                for (k = 0; k < svc->cfg.requires_mounts_for.len; k++)
+                    pull_in_path(sup, dirs, svc->cfg.requires_mounts_for.items[k]);
+                grew += hs_supervisor_service_count(sup) - before;
+            }
         }
         added += grew;
         if (grew == 0)
             break;
     }
+    if (round >= HS_PULL_IN_ROUNDS)
+        hs_log(HS_LOG_ERR,
+               "unit loading: the name closure did not converge after %u rounds; "
+               "some references were not followed", HS_PULL_IN_ROUNDS);
     return added;
 }
 
@@ -182,6 +241,50 @@ static bool listed(const struct hs_strvec *names, const char *name)
             return true;
     }
     return false;
+}
+
+/* The mask is a fact about the disk, and a loaded unit has to be told about it:
+ * a unit in the table is never looked up on disk again, so without this pass the
+ * only way to mask something was to have it masked at boot. Runs before
+ * drop_vanished(), which cannot remove a masked unit a dependent still pins. */
+static void mark_masked(struct hs_supervisor *sup,
+                        const struct hs_unit_dirs *dirs)
+{
+    size_t count = hs_supervisor_service_count(sup);
+    size_t i;
+
+    for (i = 0; i < count; i++) {
+        struct hs_service *svc = hs_supervisor_service_at(sup, i);
+        char path[512];
+
+        if (!svc || !svc->from_dirs)
+            continue;
+        svc->masked = hs_unit_resolve(dirs, svc->name, path, sizeof(path)) == 0 &&
+                      hs_unit_masked_path(path);
+    }
+}
+
+/* Templates live outside the service table, so drop_vanished() -- which walks
+ * services -- never saw them: deleting or masking foo@.service left a template
+ * that went on producing instances from a file that no longer says that. */
+static void drop_vanished_templates(struct hs_supervisor *sup,
+                                    const struct hs_unit_dirs *dirs)
+{
+    size_t i = 0;
+
+    while (i < sup->ntemplates) {
+        const char *name = sup->templates[i].name;
+        char path[512];
+        bool present = hs_unit_resolve(dirs, name, path, sizeof(path)) == 0 &&
+                       !hs_unit_masked_path(path);
+
+        if (present) {
+            i++;
+            continue;
+        }
+        hs_log(HS_LOG_NOTICE, "template %s: gone from disk, unloaded", name);
+        hs_supervisor_forget_template(sup, name);
+    }
 }
 
 /* Unload the units that a rescan says are gone. Collected first, because
@@ -238,10 +341,19 @@ int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
     size_t failed = 0;
     size_t removed;
     size_t i;
+    int scan;
 
     if (!sup || !dirs)
         return -EINVAL;
-    if (hs_unit_scan(dirs, &names) != 0) {
+    scan = hs_unit_scan(dirs, &names);
+    if (scan != 0) {
+        /* Also to the log, not only to the caller: a machine that came up with
+         * half a unit table has to say so somewhere that outlives the client
+         * that asked. */
+        char scan_why[128];
+
+        hs_log(HS_LOG_ERR, "cannot scan unit directories: %s",
+               hs_strerror(-scan, scan_why, sizeof(scan_why)));
         if (err)
             (void)snprintf(err, cap, "cannot scan unit directories");
         return -EINVAL;
@@ -260,10 +372,19 @@ int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
         hs_diag_init(&diags);
         svc = hs_supervisor_find(sup, name);
         if (!svc) {
+            bool known_template = hs_supervisor_find_template(sup, name) != NULL;
+
             if (hs_supervisor_load_file(sup, path, &diags, why, sizeof(why)) == 0) {
                 svc = hs_supervisor_find(sup, name);
-                if (svc)
+                if (svc) {
                     svc->from_dirs = true;
+                } else if (known_template) {
+                    /* A template that was already here: the file changed, the
+                     * table was replaced in place. Counting it as "new" said a
+                     * reload had added something it had only rewritten. */
+                    updated++;
+                    continue;
+                }
                 added++;
             } else {
                 hs_log(HS_LOG_WARN, "unit %s: rejected: %s", name, why);
@@ -285,7 +406,9 @@ int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
             failed++;
         }
     }
+    mark_masked(sup, dirs);
     removed = drop_vanished(sup, dirs, &names);
+    drop_vanished_templates(sup, dirs);
     (void)hs_supervisor_pull_in_refs(sup, dirs);
     apply_wants_links(sup, dirs);
     (void)hs_supervisor_link_deps(sup);
@@ -311,10 +434,19 @@ int hs_supervisor_load_dirs(struct hs_supervisor *sup,
     size_t masked = 0;
     size_t failed = 0;
     size_t i;
+    int scan;
 
     if (!sup || !dirs)
         return -EINVAL;
-    if (hs_unit_scan(dirs, &names) != 0) {
+    scan = hs_unit_scan(dirs, &names);
+    if (scan != 0) {
+        /* Also to the log, not only to the caller: a machine that came up with
+         * half a unit table has to say so somewhere that outlives the client
+         * that asked. */
+        char scan_why[128];
+
+        hs_log(HS_LOG_ERR, "cannot scan unit directories: %s",
+               hs_strerror(-scan, scan_why, sizeof(scan_why)));
         if (err)
             (void)snprintf(err, cap, "cannot scan unit directories");
         return -EINVAL;

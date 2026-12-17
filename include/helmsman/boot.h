@@ -10,6 +10,8 @@
 
 #include "helmsman/compat.h"
 
+struct hs_supervisor;
+
 /* ---- container and PID 1 ------------------------------------------------- */
 
 enum hs_virt {
@@ -177,6 +179,27 @@ enum hs_fstab_skip {
 };
 
 enum hs_fstab_skip hs_fstab_skip_reason(const struct hs_fstab_entry *e);
+
+/* The unit text one fstab line becomes: [Unit] Description, [Mount] What,
+ * Where, Type, Options. `name` comes back as the unit name the rest of the tree
+ * will use (hs_unit_name_escape() of Where plus .mount), so a log line and the
+ * unit file cannot disagree. Pure: no syscalls, no allocation. */
+int hs_fstab_unit_text(const struct hs_fstab_entry *e, char *name,
+                       size_t name_cap, char *text, size_t text_cap);
+
+/* Reads an fstab and loads one .mount unit per entry the boot pass would have
+ * mounted. Runs after the boot stages, so a mount point that is already there
+ * is adopted by the unit's own start rather than mounted a second time. A line
+ * that cannot be turned into a unit costs that line, not the rest. */
+int hs_fstab_generate(struct hs_supervisor *sup, const char *path,
+                      size_t *generated);
+
+/* The same, choosing the file the way the manager is allowed to: an explicit
+ * path when one was given, and otherwise /etc/fstab (under `root`) only for a
+ * real PID 1 whose own boot ran. A --allow-non-pid1 run must not read the
+ * host's fstab: its units would mount into the host's tree. */
+void hs_fstab_generate_default(struct hs_supervisor *sup, const char *path,
+                               const char *root, bool boot_ran);
 
 /* True when `where` is `parent` or below it, on a path boundary. */
 bool hs_fstab_under(const char *where, const char *parent);

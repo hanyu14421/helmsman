@@ -127,62 +127,97 @@ static void vec_sort(struct hs_strvec *v)
  * normal. Names already in `out` are skipped, which is how /etc shadows
  * /usr/lib without a second pass.
  */
-static void collect(struct hs_strvec *out, const char *dir, const char *suffix,
-                    bool dirs_only)
+static int collect(struct hs_strvec *out, const char *dir, const char *suffix,
+                   bool dirs_only)
 {
-    DIR *d = opendir(dir);
+    DIR *d;
     struct dirent *e;
+    int rc = 0;
 
-    if (!d)
-        return;
-    while ((e = readdir(d)) != NULL) {
+    d = opendir(dir);
+    if (!d) {
+        /* A directory that is not there is a machine that has nothing to load
+         * from it -- normal, and the usual case on a fresh root. Anything else
+         * is a scan that did not happen: EACCES on /etc/helmsman would otherwise
+         * be indistinguishable from an empty one, and the machine would come up
+         * with no units and no complaint. */
+        return errno == ENOENT || errno == ENOTDIR ? 0 : -errno;
+    }
+    for (;;) {
+        char full[512];
+        struct stat st;
+
+        /* Cleared every time: readdir is how the end of the stream is told from
+         * an error, and a stat() that failed below has already set errno. */
+        errno = 0;
+        e = readdir(d);
+        if (!e)
+            break;
         if (e->d_name[0] == '.')
             continue;
         if (!has_suffix(e->d_name, suffix))
             continue;
         if (vec_has(out, e->d_name))
             continue;
-        {
-            char full[512];
-            struct stat st;
-
-            if (join2(full, sizeof(full), dir, e->d_name) != 0)
+        if (join2(full, sizeof(full), dir, e->d_name) != 0)
+            continue;
+        if (stat(full, &st) != 0) {
+            /* Gone between readdir and stat is a race with `disable`; the
+             * entry is simply not there any more. Any other failure means this
+             * name could not be classified, and guessing is what this function
+             * must not do: a unit that is skipped here is a unit that will not
+             * start, for a reason nobody will be told. */
+            if (errno == ENOENT)
                 continue;
-            if (stat(full, &st) != 0)
-                continue;
-            /* A directory called "foo.service" is not a unit and not an enable
-             * link; only the suffix is a hint, the type is the answer. */
-            if (S_ISDIR(st.st_mode) != dirs_only)
-                continue;
+            if (rc == 0)
+                rc = -errno;
+            continue;
         }
-        if (hs_strvec_push_dup(out, e->d_name) != 0)
+        /* A directory called "foo.service" is not a unit and not an enable
+         * link; only the suffix is a hint, the type is the answer. */
+        if (S_ISDIR(st.st_mode) != dirs_only)
+            continue;
+        if (hs_strvec_push_dup(out, e->d_name) != 0) {
+            rc = -ENOMEM;
             break;
+        }
     }
+    if (rc == 0 && errno != 0)
+        rc = -errno; /* readdir says why it stopped */
     (void)closedir(d);
+    return rc;
 }
 
 int hs_unit_scan(const struct hs_unit_dirs *dirs, struct hs_strvec *out)
 {
+    static const char *const suffixes[] = {
+        HS_UNIT_SUFFIX, HS_UNIT_SUFFIX_SOCKET, HS_UNIT_SUFFIX_TIMER,
+        HS_UNIT_SUFFIX_MOUNT, HS_UNIT_SUFFIX_SWAP,
+    };
+    int rc = 0;
+    size_t i;
+
     if (!dirs || !out)
         return -EINVAL;
-    collect(out, dirs->etc, HS_UNIT_SUFFIX, false);
-    collect(out, dirs->lib, HS_UNIT_SUFFIX, false);
-    /* A socket unit is a unit: the directory scan has to see it, or enabling
-     * one would create a link nobody ever reads. */
-    collect(out, dirs->etc, HS_UNIT_SUFFIX_SOCKET, false);
-    collect(out, dirs->lib, HS_UNIT_SUFFIX_SOCKET, false);
-    /* The same for timers: a `.timer` starts a service nobody enables. */
-    collect(out, dirs->etc, HS_UNIT_SUFFIX_TIMER, false);
-    collect(out, dirs->lib, HS_UNIT_SUFFIX_TIMER, false);
-    /* A mount unit is a unit too, and the one kind whose name is derived from
-     * something outside the file: a scan that does not see it cannot report
-     * that the name and the mount point disagree. */
-    collect(out, dirs->etc, HS_UNIT_SUFFIX_MOUNT, false);
-    collect(out, dirs->lib, HS_UNIT_SUFFIX_MOUNT, false);
-    collect(out, dirs->etc, HS_UNIT_SUFFIX_SWAP, false);
-    collect(out, dirs->lib, HS_UNIT_SUFFIX_SWAP, false);
+    /* Every kind, both directories: a socket unit is a unit (a scan that does
+     * not see it cannot honour an enable link), a timer starts a service nobody
+     * enables, and a mount unit is the one kind whose name comes from outside
+     * the file. One loop over the suffixes, so a new kind is one line and not
+     * six -- the table this replaced had /etc and /usr/lib typed out by hand
+     * for each of them. */
+    for (i = 0; i < HS_ARRAY_LEN(suffixes) && rc == 0; i++) {
+        int r = collect(out, dirs->etc, suffixes[i], false);
+
+        if (r < 0) {
+            rc = r;
+            break;
+        }
+        r = collect(out, dirs->lib, suffixes[i], false);
+        if (r < 0)
+            rc = r;
+    }
     vec_sort(out);
-    return 0;
+    return rc;
 }
 
 int hs_unit_wants_links(const struct hs_unit_dirs *dirs, const char *name,
@@ -192,6 +227,7 @@ int hs_unit_wants_links(const struct hs_unit_dirs *dirs, const char *name,
     char dir[HS_UNIT_NAME_MAX + sizeof(HS_WANTS_SUFFIX)];
     char path[512];
     int n;
+    int rc;
 
     if (!dirs || !out)
         return -EINVAL;
@@ -206,12 +242,16 @@ int hs_unit_wants_links(const struct hs_unit_dirs *dirs, const char *name,
     if (n < 0 || (size_t)n >= sizeof(dir))
         return -ENAMETOOLONG;
     /* /etc first, so an identical vendor link does not appear twice. */
-    if (join2(path, sizeof(path), dirs->etc, dir) == 0)
-        collect(out, path, HS_UNIT_SUFFIX, false);
-    if (join2(path, sizeof(path), dirs->lib, dir) == 0)
-        collect(out, path, HS_UNIT_SUFFIX, false);
+    rc = join2(path, sizeof(path), dirs->etc, dir) == 0
+             ? collect(out, path, HS_UNIT_SUFFIX, false) : 0;
+    if (rc >= 0 && join2(path, sizeof(path), dirs->lib, dir) == 0) {
+        int r = collect(out, path, HS_UNIT_SUFFIX, false);
+
+        if (r < 0)
+            rc = r;
+    }
     vec_sort(out);
-    return 0;
+    return rc < 0 ? rc : 0;
 }
 
 static int ensure_dir(const char *path)

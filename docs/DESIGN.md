@@ -561,7 +561,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 1. 管理器的环境（原样继承）
 2. ExportPasswdVars 打开时：注入 USER / LOGNAME / HOME / SHELL / UID / GID
 3. HELMSMAN_SERVICE=<单元名>
-4. `EnvironmentFile=` 指定的文件，逐行覆盖（同名变量以后者为准）；只支持一个文件
+4. `EnvironmentFile=` 指定的文件，逐行覆盖（同名变量以后者为准）；可以写多行，按出现顺序读，后读的赢。一个文件一行 `KEY=value`，`#` 开头与空行忽略，`-` 前缀表示"允许不存在"；不带 `-` 的文件读不到就是启动失败，不是带着半份配置起
 5. 单元文件里的 `Environment=` 键（若有），最后覆盖
 ```
 
@@ -570,6 +570,8 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 **一条赋值只有一个判定**（`src/util/env.c`）：`Environment=` 和 `helmsmanctl setenv` 共用 `hs_env_assignment_ok()`——名必须是 POSIX 名（字母、数字、`_`，不以数字开头，< 64 字节），值 < 256 字节，单元里最多 64 条。从前单元文件这条门松得多（`Environment==x` 能过），等于让同一个变量在两个入口有两种合法性，现已统一。
 
 第 2 步必须早于第 4 步：``EnvironmentFile=` 里写 `SHELL=/bin/zsh` 就是要生效，不能被 passwd 派生的值盖掉。顺序反了会表现成"配了不生效"，且极难查。
+
+**实现位置**：`src/service/env-file.c` 的 `hs_env_file_apply()`，在 `hs_dirs_prepare()` 之后、`ExecStartPre=` 之前调用——所以文件里可以写 `$RUNTIME_DIRECTORY`，而 `ExecStartPre=` 看到的就是最终环境。读文件发生在**管理器里、fork 之前**：坏行是有文件名的日志（`/etc/conf:7: not a KEY=value line`），不是子进程还回来的一个 errno。值不加引号处理、不展开变量、不做 shell 语法：配置文件不该是一门语言。
 
 - `PATH` 不做任何处理。要改就在 `EnvironmentFile=` 或 `Environment=` 里改，显式写。
 - 变量替换（`$VAR` / `${VAR:-x}`）用的是**该服务自己的环境**（含 `EnvironmentFile=` 层叠）。
@@ -783,7 +785,9 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **连接 fd 的所有权**走三步：子进程在 `child_redirect()` 之后把 fd `dup2` 到 0 和 1，关掉 >2 的副本；父进程在 spawn 返回后立刻 `close()` 并置 `-1`。父进程若留一份，实例退出后连接仍被管理器攥着，客户端永远等不到 EOF。实例不继承 listener（`nlisten = 0`）——它已经有一个对象了，再给一个只会让它去 accept 没人请它接的连接。
 
-**`MaxConnections=` 是背压，不是拒绝。** 达到上限时 `on_acceptable()` 把 listener 从事件循环里摘掉（`disarm`），连接留在内核 backlog 里；实例退出时 `hs_socket_rearm()` 重新 `arm`，backlog 里的下一个被 accept。默认 64，`0` 表示不限。这样"太忙"表现为延迟，而不是 `ECONNREFUSED`。
+**`MaxConnections=` 是背压，不是拒绝。** 达到上限时 `on_acceptable()` 把 listener 从事件循环里摘掉（`disarm`），连接留在内核 backlog 里；实例退出时 `hs_socket_rearm()` 重新 `arm`，backlog 里的下一个被 accept。默认 24，`0` 表示不限。这样"太忙"表现为延迟，而不是 `ECONNREFUSED`。
+
+**默认 24 不是随便挑的**：`HS_SUPERVISOR_MAX_SERVICES` 是 32，而 `sup->services[]` 是**一个**数组，磁盘上读来的单元、pull-in 拉进来的单元、Accept= 连接生出来的实例都住在这里（§7.5）。连接把它填满的后果不是"再开一个连接排队"，而是 `load` 与 pull-in 同时得到 `too many units`——包括某次 start 正需要的那个依赖，而它没有任何地方可以等。所以 `HS_SUPERVISOR_UNIT_RESERVE` = 8：连接最多占 24 个槽位，剩下 8 个只给加载和 pull-in。槽位满了之后 `hs_supervisor_instantiate()` 打一条 ERR 说明"24 个实例占着表，32 个槽位里 8 个留给单元"，`on_acceptable()` 打一条 INFO 说明 listener 为什么被摘下来；`tests/integration/slots.sh` 用 40 个并发连接把这条路走一遍，并断言此时 `load` 仍然成功。`MaxConnections=` 写得比 24 大只是警告，因为真正的上限是数组，不是那个数字。
 
 **实例不重启、不带依赖门控**（当前实现）：连接断了就是断了，重启一个没有客户端的实例只是在空转；依赖（`Requires=`/`After=`）是"这一个单元要启动"的语义，而实例的启动理由是"有一个连接已经到了"，两者冲突时后者更硬。这两条都可以再讨论，但代码里必须只有一种行为。
 
@@ -1236,7 +1240,7 @@ Type = swap
 - **stop 时判据不成立就是 `unmounted`**，不是错误。`umount2` 的 `EINVAL`/`ENOENT` 同理算成功（与 §11.4 同一条理由：已经没了就是我们要的结果）。
 - **卸载：普通一次，懒一次，强制是个单独的开关**。`umount2(where, 0)`；`EBUSY` 且 `LazyUnmount=yes` → `MNT_DETACH`，否则 `failed(ebusy)`。`ForceUnmount=yes` 加 `MNT_FORCE`（只有 NFS 认这个位，别的文件系统会回 `EINVAL`，照实记）。systemd 对应 `LazyUnmount=` / `ForceUnmount=` → `umount -l` / `-f`，键名与语义一致，只是我们走系统调用。EBUSY 时不猜"谁占着"：`/proc/*/mountinfo` 不是可靠的反向索引，写 `EBUSY` 比写一个猜出来的 pid 好。**关机路径（§11.4）不看 `LazyUnmount=`**，一律允许 DETACH 兜底——否则一个写 `no` 的单元能让整台机器卡在 EBUSY 上，而那时已经没人能改配置。
 - **`Where=` 就是身份**：两个单元写同一个 `Where=` 在加载期拒绝，不放到运行期抢占。叠两层是 §11.4 里"唯一能错得看不出来"的那件事，源头拦住比事后核对便宜。
-- **fstab 挂出来的东西不注册成 mount 单元**：S5.5 读 fstab 挂一遍，之后机器上那些挂载没有单元、没有状态，也不该有——两套记账必然打架。fstab 里 `noauto` 的既不进 S5.5，也不自动变成单元；要用就写单元。这条写死，否则"这个挂载谁负责"会有两个答案。
+- **fstab 挂出来的东西注册成 mount 单元**（§10.5.1）：S5.5 读 fstab 挂一遍，生成器随即把同一份文件的每一行写成单元，起点是"已经挂着"，所以单元的第一句话是收养（`mounted(already)`），不是再挂一次。这不是两套记账：单元不记自己挂过什么，它每次都问内核（§10.5 的判定两层），生成器只是把文件的每一行翻译成依赖能引用的名字。fstab 里 `noauto` 的既不进 S5.5，也不变成单元。
 - **swap 是同一个 kind，不是第五种**：`Type=swap` 走 `swapon(2)`/`swapoff(2)`，判据不是路径而是 `/proc/swaps` 里有没有这个 `What=`（`is_swap`）。同一个理由：问机器，不问我们的记账。
 - **`DeviceWait=` 有界且只重试 `ENOENT`**：100ms 一次，上限即此值，到点 `reason=enoent`。`EACCES`、`ENOTBLK` 重试没有意义，等下去只是把"设备没来"说成"设备很慢"。faro 的 `device_wait_sec*10` 是同一个形状，这里把"只对 ENOENT"写明。
 - **不走 `mount(8)`，直接 `mount(2)`**：systemd 是 `exec MOUNT_PATH`（`/usr/bin/mount`）拼命令行，`-s` 对应 `SloppyOptions=`、`-w` 对应 `ReadWriteOnly=`。我们 exec 外部 helper 的代价是错误只能从文本里猜 errno，而 PID 1 起进程的每一处都要有所有者（§10.0.3）。所以这一层是**明确偏离**，代价照收：`SloppyOptions=` 由我们自己实现（认出不了的选项不拒载、降级保留），`-O no_netdev` 这类 helper 过滤器要自己写（S5.5 已经有一份）。
@@ -1258,6 +1262,41 @@ Type = swap
 **出处**（只借形状）：S5 那三段 `ro → fsck → rw` 的次序、`rshared`、`-O no_netdev` 的过滤来自 Artix 的 `dinit-rc` 单元图，它自己的 `fsck` 脚本头标着来自 Chimera Linux（q66）；`statx(MOUNT_ROOT)` 判据的三个标志、`chase_and_open_parent` + 只建最后一级 + 按 bind 源建目录或文件、`LazyUnmount=`/`ForceUnmount=` 的语义来自 systemd 262（`src/basic/mountpoint-util.c` 的 `is_mount_point_at()`、`src/core/mount.c` 的 `mount_enter_mounting()`）；选项表的形状来自 libmount 的 `MNT_LINUX_MAP`（`src/shared/mount-util.c` 的 `mount_option_mangle()`）；fstab 导入、`x-systemd.*` 忽略、`DeviceWait=` 与 shutdown 时的 EBUSY 兜底来自 faro；`prepare` 的三个动作（remount / 成 `ro,rshared`，然后 proc/sys/dev/pts/shm）与 `mnt try|is|umount` 的动词划分来自 Chimera 的 `early/helpers/mnt.cc`。**两处明确偏离 systemd**：不 exec `mount(8)`/`umount(8)` 而是直接系统调用（理由见上），以及 `remount` 只留 reload 一个来源。代码是新写的。
 
 ---
+
+### 10.5.1 fstab → `.mount` 生成器：dinit 的形状，不是 autofs
+
+`src/boot/fstab-units.c`。这是 systemd 的 `fstab-generator` 那一半，也是 dinit/OpenRC 的那一半——**由 init 读 fstab，为每一行造一个单元**，差别只在 dinit 把它们写进内存、systemd 把它们写进 `/run`；我们走前者，用 `hs_supervisor_load_text()` 进正规加载路径（字段表、诊断、kind 判定、`helmsman-check` 全都照旧，没有第二条解析器）。
+
+**明确不是 autofs。** 不做 `.automount`、不做 `TimeoutIdleSec=`、不在打开路径时按需挂载：那要监听内核消息、维护超时卸载、处理"有人正要 `open()` 而你要卸"的竞态，复杂度远超收益（§2 已拒绝，§10.5 的键表里这些名字按未知键报错）。
+
+时序上它站在 S5.5 之后：
+
+```
+S5.5  mount(2) 每一行 fstab            ← 已经在做
+  ↓
+生成器 每行 → 一个 .mount 单元文本     ← 本节的
+  ↓
+run_units()  AutoStart= 的单元过闸门    ← 已有的唯一启动路径
+  ↓
+mount(2) 之前先问 hs_mount_unit_prepare()
+        └ 已经挂着 → mounted(already)，一次系统调用都不发
+```
+
+第三行是关键：**生成器不挂任何东西**。它只把"文件里有这一行"翻译成"这个单元存在"，挂载这件事仍然是 mount 单元的 start 做的事，而 start 的第一句就是"这里已经挂了吗"（§10.5 的 adopt）。于是同一次开机里 S5.5 挂完、单元收养，`mount(2)` 一次也不重复——`tests/integration/fstab-units.sh` 第 1 格断言的就是日志里那句 `not remounting`。
+
+**一行什么条件才会变成单元**：与 S5.5 的过滤完全同一套判据（`hs_fstab_skip_reason()`），因为两处要回答的是同一个问题。`/` 归 S5、`swap` 归 swapon、`noauto` 是文件自己说的"不是现在"、`_netdev`/nfs 等网络文件系统此时还没有网络、`/proc` `/sys` `/dev` `/run` 归 S1–S4。跳过都留一行 INFO，说明是哪一条理由跳的——静默跳过会让"我的 fstab 为什么没生效"变成一次考古。
+
+**单元名 = `Where=` 的转义 + `.mount`**（`hs_unit_name_escape()`，与文件名、cgroup 叶子名同一份实现）。名字来自路径这件事是加载期强制的（§10.5），生成器只是遵守它：所以生成出来的单元名与手写文件名能被同一套规则认，`RequiresMountsFor=/dev/shm` 也就能找到 `dev-shm.mount`（第 2 格）。
+
+**单元文本只写四行**：`[Unit] Description=`、`[Mount] What= Where= Type= Options=`。没有 `[Install]`——单元存在是因为那一行存在，不是因为被 enable 过；`AutoStart=` 默认 yes 就是"开机挂上"，不另造开关。也没有 `TimeoutStartSec=`（§10.5 已说明挂载没有可等的东西）。
+
+**一行坏掉不拖累别的行**：`hs_supervisor_load_text()` 拒绝一行时，诊断按行号打出来，生成器记下最差返回值、继续下一行。整台机器因为 fstab 里一条写错的 `Options=` 就少挂 `/var` 是不可接受的——这条与 S5.5 对单个 `mount(2)` 失败的处理同一条规则。
+
+**哪里会读这个文件**：真 PID 1 且自己的 boot 跑过时读 `/etc/fstab`（给了 `--root` 就加前缀）；否则只有显式 `--fstab=PATH` 才读。`--allow-non-pid1` 单独一个开关**不许**碰 `/etc/fstab`：那会把宿主机的挂载点变成单元，再挂进宿主机的树——测试管理器唯一不能做的事就是这个。
+
+**关机**：§11.4 的 mountinfo 路径仍然按逆序卸载，单元自己的 stop 也会卸它那一层；谁先到谁卸，后到的看到"已经没了"就记 `unmounted`（§10.5：`EINVAL`/`ENOENT` 算成功）。两处都不猜，都问内核，所以顺序不影响结论。
+
+**测试**：`tests/integration/fstab-units.sh` 四格，`tools/mutate-fstab-units.py` 两条变异全部被抓（`unit-name-not-derived-from-where` 让名字不再来自 `Where=`，加载期就拒；`generator-ignores-the-skip-reasons` 让 `noauto` 和 `/proc` 也变成单元）。夹具里每一行都指向一个**已经存在**的挂载点，所以这套测试在容器里以 root 跑也不会真挂任何东西——一个测试若需要特权才能证明"没有挂第二次"，它证明的东西就不该被这样证明。
 
 ## 11. 早期启动
 

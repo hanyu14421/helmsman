@@ -93,6 +93,15 @@ static int link_list(struct hs_supervisor *sup, struct hs_service *svc,
             if (required) {
                 svc->dep_missing = true;
                 rc = -ENOSPC;
+            } else {
+                /* Wants= is the one list whose meaning is "try": a unit that
+                 * was started anyway has honoured the word. It is still an
+                 * error to log -- dropping a name in silence is how a limit
+                 * becomes a behaviour nobody can see. */
+                hs_log(HS_LOG_ERR,
+                       "service %s: Wants= is full, %s was not recorded; the "
+                       "unit will start without trying it",
+                       svc->name, name);
             }
             continue;
         }
@@ -137,11 +146,27 @@ static void link_conflicts(struct hs_supervisor *sup)
                        svc->name, name, other ? "is itself" : "is not loaded yet");
                 continue;
             }
-            if (svc->ncon < HS_DEPS_MAX && !has_service(svc->con, svc->ncon, other))
-                svc->con[svc->ncon++] = other;
-            if (other->ncon < HS_DEPS_MAX &&
-                !has_service(other->con, other->ncon, svc))
-                other->con[other->ncon++] = svc;
+            if (has_service(svc->con, svc->ncon, other) &&
+                has_service(other->con, other->ncon, svc))
+                continue;
+            /* Both sides or neither. Checking the ceiling per side let a pair
+             * be recorded in one direction and dropped in the other, and then
+             * which unit refused to start depended on which one was asked
+             * first: `start A` saw no conflict and `start B` did. A conflict is
+             * symmetric by definition, so an edge that fits on one side only is
+             * not an edge -- neither promise can be kept. */
+            if (svc->ncon >= HS_DEPS_MAX || other->ncon >= HS_DEPS_MAX) {
+                hs_log(HS_LOG_ERR,
+                       "service %s: cannot record the conflict with %s: %s is "
+                       "full; neither unit will start",
+                       svc->name, other->name,
+                       svc->ncon >= HS_DEPS_MAX ? svc->name : other->name);
+                svc->deps_incomplete = true;
+                other->deps_incomplete = true;
+                continue;
+            }
+            svc->con[svc->ncon++] = other;
+            other->con[other->ncon++] = svc;
         }
     }
 }
@@ -170,8 +195,18 @@ static void link_triggers(struct hs_supervisor *sup, struct hs_service *svc,
                    key, name, dep ? "is itself" : "is not defined yet");
             continue;
         }
-        if (*ndst < HS_DEPS_MAX && !has_service(dst, *ndst, dep))
-            dst[(*ndst)++] = dep;
+        if (has_service(dst, *ndst, dep))
+            continue;
+        if (*ndst >= HS_DEPS_MAX) {
+            /* Was: dropped with no trace at all. A unit that says "on failure
+             * run these" and then does not is worse than one that refuses. */
+            hs_log(HS_LOG_ERR,
+                   "service %s: %s cannot hold %s: more than %d triggers; the "
+                   "unit will not start", svc->name, key, name, HS_DEPS_MAX);
+            svc->deps_incomplete = true;
+            continue;
+        }
+        dst[(*ndst)++] = dep;
     }
 }
 
@@ -255,6 +290,55 @@ static int link_mounts_for(struct hs_supervisor *sup, struct hs_service *svc)
     return rc;
 }
 
+/* One ordering edge: `waiter` may not start before `first` has. Deduped,
+ * because a unit may say it twice (After=a and, from a, Before=this). */
+static void add_order(struct hs_service *waiter, struct hs_service *first)
+{
+    size_t i;
+
+    if (!waiter || !first || waiter == first)
+        return;
+    for (i = 0; i < waiter->nord; i++)
+        if (waiter->ord[i] == first)
+            return;
+    /* No room is not a truncation to report: the edge is a "not yet", and a
+     * full table already means this unit refused to start (link_list and
+     * add_reverse both fail closed on their own ceilings). */
+    if (waiter->nord >= HS_DEPS_MAX)
+        return;
+    waiter->ord[waiter->nord++] = first;
+}
+
+/* After= and Before= are the same statement seen from two sides: "A comes
+ * after B" is "B comes before A". Storing it as one directed list on the waiter
+ * means the gate has one shape to read and the cycle walk one kind of edge. */
+static void link_order(struct hs_supervisor *sup, struct hs_service *svc)
+{
+    size_t i;
+
+    for (i = 0; i < svc->cfg.after.len; i++) {
+        struct hs_service *dep = hs_service_find_by_name(sup, svc->cfg.after.items[i]);
+
+        if (!dep) {
+            hs_log(HS_LOG_DEBUG, "service %s: After= names %s, which is not "
+                                 "loaded yet", svc->name, svc->cfg.after.items[i]);
+            continue;
+        }
+        add_order(svc, dep);
+    }
+    /* My Before= is somebody else's After=: the waiter is that unit. */
+    for (i = 0; i < svc->cfg.before.len; i++) {
+        struct hs_service *dep = hs_service_find_by_name(sup, svc->cfg.before.items[i]);
+
+        if (!dep) {
+            hs_log(HS_LOG_DEBUG, "service %s: Before= names %s, which is not "
+                                 "loaded yet", svc->name, svc->cfg.before.items[i]);
+            continue;
+        }
+        add_order(dep, svc);
+    }
+}
+
 /* Record "when that unit stops, this one stops too". PartOf= names are not
  * gates, so a missing target is a warning, not a start blocker. */
 static int add_reverse(struct hs_supervisor *sup, struct hs_service *svc,
@@ -275,9 +359,14 @@ static int add_reverse(struct hs_supervisor *sup, struct hs_service *svc,
         if (has_service(dep->rdep, dep->nrdep, svc))
             continue;
         if (dep->nrdep >= HS_DEPS_MAX) {
+            /* The target cannot remember that this unit goes down with it, so
+             * this unit must not come up: it would be the one left running
+             * under a BindsTo= its target has no record of. */
             hs_log(HS_LOG_ERR,
-                   "service %s: more than %d dependents, ignoring %s",
-                   dep->name, HS_DEPS_MAX, svc->name);
+                   "service %s: %s cannot record one more dependent (%d full); "
+                   "%s will not start", dep->name, dep->name, HS_DEPS_MAX,
+                   svc->name);
+            svc->deps_incomplete = true;
             rc = -ENOSPC;
             continue;
         }
@@ -302,9 +391,20 @@ static bool cycle_visit(struct hs_supervisor *sup, size_t v,
     size_t k;
 
     color[v] = CYCLE_GRAY;
-    for (k = 0; k < svc->nreq + svc->nmil; k++) {
-        struct hs_service *dep = k < svc->nreq ? svc->req[k]
-                                               : svc->mil[k - svc->nreq];
+    /* Ordering edges are part of the walk: a ring of After= is a start that
+     * waits for itself, which is exactly as unstartable as a ring of Requires=
+     * -- and it would be found by a hang rather than by a message. */
+    for (k = 0; k < svc->nreq + svc->nmil + svc->nord; k++) {
+        struct hs_service *dep;
+        size_t j = k;
+
+        if (j < svc->nreq) {
+            dep = svc->req[j];
+        } else if ((j -= svc->nreq) < svc->nmil) {
+            dep = svc->mil[j];
+        } else {
+            dep = svc->ord[j - svc->nmil];
+        }
         size_t d;
 
         for (d = 0; d < sup->count && sup->services[d] != dep; d++)
@@ -369,11 +469,12 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
         struct hs_service *svc = sup->services[i];
         int r;
 
-        svc->nreq = svc->nmil = svc->nwant = svc->nrdep = 0;
+        svc->nreq = svc->nmil = svc->nwant = svc->nord = svc->nrdep = 0;
         svc->ncon = 0;
         /* Edges are being recomputed from scratch: an old "missing" verdict
          * and the failure it caused are conclusions, not facts. */
         svc->dep_missing = false;
+        svc->deps_incomplete = false;
         hs_svc_clear_derived_failure(&svc->rt);
         r = link_list(sup, svc, &svc->cfg.requires, svc->req, &svc->nreq, true);
         if (rc == 0 && r < 0)
@@ -402,6 +503,8 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
     /* Conflicts= after every name is resolvable one way: it writes into both
      * units' lists, so it cannot run inside the per-unit loop above. */
     link_conflicts(sup);
+    for (i = 0; i < sup->count; i++)
+        link_order(sup, sup->services[i]);
     hs_supervisor_resolve_chains(sup);
     /* Reverse stop edges come from BindsTo= and PartOf= only. Requires= is a
      * start gate: the dependent keeps running if the dependency is stopped,
@@ -420,206 +523,6 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
     return rc;
 }
 
-static void mark_failed(struct hs_supervisor *sup, struct hs_service *svc)
-{
-    if (svc->rt.state == HS_SVC_STOPPED &&
-        hs_state_apply(&svc->rt, HS_EV_DEP_FAILED, NULL) == 0)
-    {
-        hs_log(HS_LOG_WARN, "service %s: not started, a requirement failed",
-               svc->name);
-        hs_service_announce(svc, true);
-        /* It never ran, but its own stop edges still point at running
-         * services: a part of something that failed to come up is a part of
-         * nothing. */
-        hs_supervisor_fail_dependents(sup, svc);
-    }
-}
-
-/*
- * A dependency is satisfied when it is started -- or, for a oneshot, when it
- * has finished cleanly. An oneshot that completed is done, not pending: it
- * must not be run a second time just because somebody depends on it, and it
- * must not block the dependent forever.
- */
-static bool dep_satisfied(const struct hs_service *dep)
-{
-    if (dep->rt.state == HS_SVC_STARTED)
-        return true;
-    if (dep->cfg.type != HS_SVC_TYPE_ONESHOT)
-        return false;
-    return dep->rt.state == HS_SVC_STOPPED && !hs_state_is_failed(&dep->rt) &&
-           dep->rt.reason == HS_STOP_NORMAL;
-}
-
-/* 0 when `dep` is up, -HS_EDEPFAILED when it is gone for good, and *waiting is
- * set when it is on its way. */
-static int wait_for(struct hs_supervisor *sup, struct hs_service *dep,
-                    bool *waiting)
-{
-    if (dep_satisfied(dep))
-        return 0;
-    if (hs_state_is_failed(&dep->rt))
-        return -HS_EDEPFAILED;
-    if (dep->rt.state == HS_SVC_STOPPED) {
-        /* A requirement is started the way anybody starts a service, gate and
-         * all: its own Requires= must hold before it runs, or this service
-         * would come up on top of something that never had its own ground.
-         * -EAGAIN means the requirement is itself parked on a dependency: it
-         * is on its way, and hs_deps_notify() will wake both. */
-        int rc = hs_supervisor_start_with_deps(sup, dep);
-
-        if (rc == -HS_EDEPFAILED || rc == -ESHUTDOWN)
-            return -HS_EDEPFAILED;
-        /* -EBUSY: it is stopping and will be started again by the queued
-         * request; -EAGAIN: its own gate parked it. Either way we keep
-         * waiting. */
-        /* The start can also end in the same call: exec fails on the spot, and
-         * the requirement is already at rest with a failure. Waiting for a
-         * notification that has nobody to send it -- this gate is the caller
-         * that would have asked -- would park the dependent forever on a
-         * requirement that will never move again. */
-        if (hs_state_is_failed(&dep->rt))
-            return -HS_EDEPFAILED;
-    }
-    if (!dep_satisfied(dep))
-        *waiting = true;
-    return 0;
-}
-
-static int gate_body(struct hs_supervisor *sup, struct hs_service *svc)
-{
-    bool waiting = false;
-    size_t i;
-
-    svc->waiting_deps = false;
-    if (svc->dep_missing)
-        return -HS_EDEPFAILED;
-    for (i = 0; i < svc->nreq; i++) {
-        int rc = wait_for(sup, svc->req[i], &waiting);
-
-        if (rc < 0)
-            return rc;
-    }
-    for (i = 0; i < svc->nmil; i++) {
-        int rc = wait_for(sup, svc->mil[i], &waiting);
-
-        if (rc < 0)
-            return rc;
-    }
-    /* Wants= is attempted, never awaited: fire and forget. But "attempted"
-     * means attempted the way anybody attempts it -- through the gate -- or a
-     * wanted unit whose own Requires= cannot be met comes up anyway, in a
-     * state that says running about a service that has no ground under it.
-     * The return value is still ignored: not waiting is the whole of what
-     * Wants= means. */
-    for (i = 0; i < svc->nwant; i++) {
-        struct hs_service *w = svc->want[i];
-
-        if (w->rt.state == HS_SVC_STOPPED && !hs_state_is_failed(&w->rt))
-            (void)hs_supervisor_start_with_deps(sup, w);
-    }
-    if (waiting) {
-        svc->waiting_deps = true;
-        return -EAGAIN;
-    }
-    return 0;
-}
-
-int hs_deps_gate(struct hs_supervisor *sup, struct hs_service *svc)
-{
-    int rc;
-
-    if (!sup || !svc)
-        return -EINVAL;
-    /* Deciding this unit's gate again while it is being decided is not a
-     * second question, it is the same one: answer it where it is already
-     * being answered. Refusing instead of re-entering is what keeps a ring of
-     * Wants= from being an unbounded recursion. */
-    if (svc->gating)
-        return -EAGAIN;
-    svc->gating = true;
-    rc = gate_body(sup, svc);
-    svc->gating = false;
-    return rc;
-}
-
-void hs_deps_notify(struct hs_supervisor *sup)
-{
-    size_t round;
-
-    if (!sup || sup->notifying || sup->shutting_down)
-        return;
-    sup->notifying = true;
-    /* Each round can unblock the next layer; the graph is acyclic, so the
-     * number of layers is bounded by the number of services. */
-    for (round = 0; round <= sup->count; round++) {
-        bool changed = false;
-        size_t i;
-
-        for (i = 0; i < sup->count; i++) {
-            struct hs_service *svc = sup->services[i];
-            int rc;
-
-            if (!svc->waiting_deps)
-                continue;
-            rc = hs_deps_gate(sup, svc);
-            if (rc == 0) {
-                (void)hs_supervisor_start(sup, svc);
-                changed = true;
-            } else if (rc == -HS_EDEPFAILED) {
-                mark_failed(sup, svc);
-                changed = true;
-            } else {
-                changed = true; /* still waiting, but a layer moved */
-            }
-        }
-        if (!changed)
-            break;
-    }
-    sup->notifying = false;
-}
-
-int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
-                                  struct hs_service *svc)
-{
-    int rc;
-
-    if (!sup || !svc)
-        return -EINVAL;
-    if (svc->rt.state == HS_SVC_STARTED)
-        return 0;
-    if (svc->rt.state == HS_SVC_STOPPING) {
-        /* Will be re-evaluated when the stop completes. */
-        svc->start_pending = true;
-        return -EBUSY;
-    }
-    /* Conflicts= is read before the gates: "these two are never both up" is a
-     * fact about the machine, not a condition this unit has to satisfy. If the
-     * other side is up it is stopped here; either way this start waits, because
-     * a unit in `stopping` still has a process and the promise covers that
-     * window too. hs_conflicts_wake() retries through this function. */
-    if (hs_conflicts_hold(sup, svc)) {
-        svc->waiting_conflicts = true;
-        return -EAGAIN;
-    }
-    rc = hs_deps_gate(sup, svc);
-    if (rc < 0) {
-        if (rc == -HS_EDEPFAILED)
-            mark_failed(sup, svc);
-        return rc;
-    }
-    return hs_supervisor_start(sup, svc);
-}
-
-/*
- * The stop edges are rdep, and rdep is built from BindsTo= and PartOf= only
- * (hs_supervisor_link_deps). Requires= is a start gate -- the dependent keeps
- * running when the requirement is stopped, and it keeps running when the
- * requirement fails: systemd says the same, and BindsTo= exists for the other
- * wish. So there is exactly one rule here and one edge set: whatever is on the
- * other end of a stop edge goes down when this service does, and it makes no
- * difference whether it was asked to stop or died.
- */
 static void stop_dependents(struct hs_supervisor *sup, struct hs_service *svc,
                             unsigned depth, bool failed)
 {

@@ -246,6 +246,114 @@ static void test_template_stdin_warning(void)
     fixture_close(&f);
 }
 
+
+/* A template is a file, and files are edited, masked and removed while the
+ * manager runs. Unloading one used to look only in the service table, find
+ * nothing and answer "no such unit": the template stayed, every connection
+ * kept instantiating a file that no longer existed, and `ctl unload` was a
+ * command with no effect on the one kind of unit it was most needed for. */
+static void test_template_lifecycle(void)
+{
+    struct fixture f;
+    char err[128];
+    const char *tmpl = "[Service]\nType=simple\nExecStart=/bin/true\n";
+
+    if (!fixture_open(&f))
+        return;
+    HS_EQ_I64(load(&f, "foo@.service", tmpl, err, sizeof(err)), 0);
+    HS_CHECK(hs_supervisor_find_template(f.sup, "foo@.service") != NULL);
+
+    /* Re-loading a template replaces the file it was read from: that is what
+     * a rewrite on disk does, and it must not be a second template. */
+    HS_EQ_I64(load(&f, "foo@.service", tmpl, err, sizeof(err)), 0);
+    HS_CHECK(hs_supervisor_find_template(f.sup, "foo@.service") != NULL);
+
+    HS_EQ_I64(hs_supervisor_unload(f.sup, "foo@.service", err, sizeof(err)), 0);
+    HS_CHECK(hs_supervisor_find_template(f.sup, "foo@.service") == NULL);
+    HS_EQ_I64(hs_supervisor_unload(f.sup, "foo@.service", err, sizeof(err)),
+              -ENOENT);
+
+    /* A template is not a service: the table never held it, and `list` has
+     * nothing to say about a file that starts no process of its own. */
+    HS_EQ_U64(hs_supervisor_service_count(f.sup), 0);
+    fixture_close(&f);
+}
+
+/* A template's Requires= is the instance's Requires=.
+ *
+ * Before the link pass in instantiate, an accepted connection ran regardless of
+ * what the template named: the instance was started with hs_supervisor_start()
+ * and the config's dependency lists were never turned into edges. The gate now
+ * holds it exactly like any other unit, so a connection waits for the database
+ * the template asked for. */
+static void test_instance_inherits_deps(void)
+{
+    struct fixture f;
+    char err[128];
+    const char *tmpl = "[Unit]\nRequires=db.service\n[Service]\nType=simple\n"
+                       "ExecStart=/bin/true\n";
+
+    if (!fixture_open(&f))
+        return;
+    HS_EQ_I64(load(&f, "db.service", TEXT_INTERNAL, err, sizeof(err)), 0);
+    HS_EQ_I64(load(&f, "t@.service", tmpl, err, sizeof(err)), 0);
+
+    /* The instance exists, is parked, and its requirement is a real edge. */
+    struct hs_service *inst = hs_supervisor_instantiate(f.sup, "t@.service", -1);
+
+    HS_CHECK(inst != NULL);
+    if (!inst) {
+        fixture_close(&f);
+        return;
+    }
+    HS_CHECK(inst->cfg.auto_start == false);
+    HS_CHECK(inst->is_instance);
+    HS_EQ_U64(inst->nreq, 1);
+    HS_CHECK(inst->rt.state == HS_SVC_STOPPED);
+
+    /* The connection is answered, not dropped: the instance is in the table
+     * and its requirement can be started by hand. */
+    HS_CHECK(hs_supervisor_find(f.sup, inst->name) == inst);
+    fixture_close(&f);
+}
+
+/* A unit that names itself is refused where the file name is still known. */
+static void test_self_reference_refused(void)
+{
+    struct fixture f;
+    char err[128];
+    const char *self_conflict = "[Unit]\nConflicts=self.service\n"
+                                "[Service]\nType=internal\n";
+    const char *self_after = "[Unit]\nAfter=self2.service\n"
+                             "[Service]\nType=internal\n";
+
+    if (!fixture_open(&f))
+        return;
+    HS_EQ_I64(load(&f, "self.service", self_conflict, err, sizeof(err)),
+              -EINVAL);
+    HS_CHECK(strstr(err, "Conflicts= names the unit itself: self.service"));
+    HS_EQ_I64(load(&f, "self2.service", self_after, err, sizeof(err)),
+              -EINVAL);
+    /* Nothing was left behind by either refusal. */
+    HS_EQ_U64(hs_supervisor_service_count(f.sup), 0);
+    fixture_close(&f);
+}
+
+/* RestartLimit= below -1 was stored as written and read as "never". */
+static void test_restart_limit_floor(void)
+{
+    struct fixture f;
+    char err[128];
+    const char *bad = "[Service]\nType=internal\nRestartLimit=-5\n";
+    const char *minus_one = "[Service]\nType=internal\nRestartLimit=-1\n";
+
+    if (!fixture_open(&f))
+        return;
+    HS_EQ_I64(load(&f, "bad.service", bad, err, sizeof(err)), -EINVAL);
+    HS_EQ_I64(load(&f, "never.service", minus_one, err, sizeof(err)), 0);
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -256,6 +364,10 @@ int main(int argc, char **argv)
         { "quiescent-counts-aux-children",
           test_quiescent_counts_aux_children },
         { "template-stdin-warning", test_template_stdin_warning },
+        { "template-lifecycle", test_template_lifecycle },
+        { "instance-inherits-deps", test_instance_inherits_deps },
+        { "self-reference-refused", test_self_reference_refused },
+        { "restart-limit-floor", test_restart_limit_floor },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

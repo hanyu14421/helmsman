@@ -89,12 +89,56 @@ static void test_typo_gets_the_right_hint(void)
     hs_service_config_free(&cfg);
 }
 
+
+/* A name is a name in every key that takes one. Conflicts=, OnFailure= and
+ * OnSuccess= were lists of strings to the loader, and Chain-to= a scalar, so a
+ * path in any of them was accepted and then failed at lookup time, where the
+ * line number is gone. */
+static void test_names_are_checked(void)
+{
+    struct hs_service_config cfg;
+    struct hs_diag_list diags;
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nConflicts=../../etc/passwd\n[Service]\n"
+                   "Type=internal\n"),
+              -EINVAL);
+    HS_CHECK(diags.errors >= 1);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nOnFailure=..%2Fx.service\n[Service]\n"
+                   "Type=internal\n"),
+              -EINVAL);
+    hs_service_config_free(&cfg);
+
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nChain-to=/bin/sh\n[Service]\nType=internal\n"),
+              -EINVAL);
+    HS_CHECK(diags.errors >= 1);
+    hs_service_config_free(&cfg);
+
+    /* And the legal spelling of the same keys is still accepted. */
+    hs_service_config_init(&cfg);
+    HS_EQ_I64(load(&cfg, &diags,
+                   "[Unit]\nConflicts=b.service\nOnFailure=c.service\n"
+                   "OnSuccess=d.service\nChain-to=e.service\n"
+                   "[Service]\nType=internal\n"),
+              0);
+    HS_EQ_U64(diags.errors, 0);
+    hs_service_config_free(&cfg);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "extension-section-ignored", test_extension_section_is_ignored },
         { "unknown-section-is-an-error", test_unknown_section_is_an_error },
         { "typo-hint", test_typo_gets_the_right_hint },
+        { "names-are-checked", test_names_are_checked },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);
