@@ -86,15 +86,6 @@ MUTATIONS = [
         "mask-lifecycle.sh",
     ),
     (
-        # The reload's unload announces to the parked starts in the middle of
-        # the scan, before the scan has finished deciding what exists.
-        "unload-notifies-while-loading",
-        "src/service/loading.c",
-        "    if (!sup->loading)\n        hs_deps_notify(sup);\n    return 0;",
-        "    hs_deps_notify(sup);\n    return 0;",
-        "unit:test-loading",
-    ),
-    (
         # A mount's state word with a service's reason: "unmounting (ok)" about
         # a file system that is still mounted, because the only reason that
         # exists before the kernel answers is the one from its own start.

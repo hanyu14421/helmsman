@@ -353,7 +353,9 @@ static size_t drop_vanished(struct hs_supervisor *sup,
         hs_log(HS_LOG_WARN, "service %s: kept: %s", gone.items[i], why);
     }
     if (later.len) {
-        (void)hs_supervisor_link_deps(sup);
+        /* No relink of our own: every unload that succeeded above rebuilt the
+         * graph on its way out, and a batch where nothing was removed has
+         * nothing stale to rebuild. */
         for (i = 0; i < later.len; i++) {
             char why[128];
 
