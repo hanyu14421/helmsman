@@ -30,6 +30,46 @@
 
 ---
 
+## 1.5 六层模型对照（L1–L6）
+
+一张外来的分层图（L1 生命周期 / L2 激活结果 / L3 服务管理 / L4 事务与 Job / L5 Job 结果 / L6 执行与恢复）被拿来要求"重构成这种模型"。先把落点写清楚，因为这张图里只有一层是真的空的，其余五层早已散在代码里 —— 照着图再加一遍，就是把已有的东西做第二遍。
+
+| 层 | 这份代码里的落点 | 状态 |
+|---|---|---|
+| L1 生命周期四态机 | `src/service/state.c`（唯一写者，45 格矩阵在 `tests/unit/test-state.c`） | 已有 |
+| L2 激活结果 | `hs_svc_runtime.reason` + `hs_stop_cause` + `hs_svc_status`（判决随那次退出走） | 已有 |
+| L3 依赖调度 | `src/service/deps.c`（建边）+ `gate.c`（唯一读者） | 已有 |
+| L3 事件模型 | `hs_loop` + signalfd / netlink / notify / socket / timer 六类源 | 已有 |
+| L3 进程监督 | `spawn-main.c` / `reap.c` / `supervise.c`（只报事实，不判状态） | 已有 |
+| L3 就绪判定 | `Ready=` + `deadlines.c`（统一启动预算，三态） | 已有 |
+| L3 资源生命周期 | `dirs.c`（Runtime 随代回收、State/Cache/Logs 不回收，`dirs_remove_pending` 管时机） | 已有 |
+| L3 故障传播 | `Gate=` 的 `dep_missing`/`deps_incomplete` → `HS_EV_DEP_FAILED`；`Bound=` 的停止边 | 已有 |
+| L4 事务规划 | 一次扫描 = 一个提交点（`sup->loading`：期间只 `link_deps()`，`hs_deps_notify()` 只在末尾一次） | 已有（不是对象） |
+| L4 Job 创建与调度 | 无对象。请求 = `start_pending` / `waiting_conflicts` / `waiting_deps` 里的一个词（`hs_service_wait()`），调度 = 状态机 + 门控自己 | 语义已有，对象不做 |
+| L4 Job 仲裁 | 状态机的事件表：`STARTING` 收到 `STOP` 就是取消，`STOPPING` 收到 `START` 就是排队（`-EBUSY` + `start_pending`） | 已有 |
+| L4 Job 合并与替换 | 幂等：`HS_EV_START` 在 `STARTED`/`STARTING` 上返回 `-EALREADY`，不产生第二个请求 | 已有 |
+| L4 取消与回滚 | 只到"取消 + 停掉这次请求自己拉起来的东西"（清掉 `start_pending` 即为取消） | 边界见下 |
+| L5 Job 结果 | 与被管单元共用一套词：`hs_ctl_start_ok()` 把 `-EAGAIN`/`-EBUSY`/失败翻成一句话，`status` 印 `reason` | 已有（不另立词表） |
+| L6 超时与 Deadline | `deadlines.c`：启动预算三态、`TimeoutStopSec`、`WatchdogSec`、`Reach=` | 已有 |
+| L6 重试/重启/恢复 | `Restart=` / `RestartSec=` / `RestartLimit=`+`Interval` / `RestartPreventExitStatus=` / `OnFailure=` / `Chain-to=` | 已有 |
+| L6 并发限制 | 服务槽位池（`HS_SUPERVISOR_MAX_SERVICES` + `HS_SUPERVISOR_UNIT_RESERVE`），`Accept=yes` 走实例上限 | 已有 |
+| 横向：状态与事件记录 | `hs_log` 文本日志 + `subscribe` 事件流（`HS_EVT_*`），无二进制 journal | 已有（不持久化） |
+| 横向：执行协调 | 单线程事件循环，无锁无队列（总原则 4） | 已有 |
+| 横向：持久化 | **不做**：管理器不重启，状态不需要跨进程复活 | 不做 |
+
+### 这张图上我们不采纳的两件事
+
+1. **job 对象 / job 队列表**。图里要求"依赖图、事务图、Job 队列三张图不能合并"。我们只有依赖图（`deps.c`）一张；事务图与 Job 队列的**信息**已经全部存在于依赖图 + 四态机 + 一个 `hs_service_wait()` 词里 —— 把同一份信息再抄成两张图，是三个真相源，不是三个模型。§2 的"job 对象不做"因此不变，改的只是措辞：**采纳 job 的语义（有结果、可取消、可合并、要仲裁），不采纳 job 的身份（id、队列、`list-jobs`）**。
+2. **回滚（Rollback）**。启动到一半失败，能做的只有"把这次请求拉起来的东西停掉"，做不到把现场恢复成没动过 —— 已经跑过的 `RunBefore=`、已经建过的 runtime 目录、已经绑过的端口都留了痕。所以这一格写成取消 + 收尾，不写回滚，也不假装有事务原子性。
+
+### 三条不变量（谁违反谁就是 bug）
+
+1. 只有 `state.c` 写四态；进程监督只报事实（`reap.c` 拿到 wait status，判定在状态机）。
+2. 只有提交点改图：`sup->loading` 期间只重建边、不 `notify`；批量改动结束才通知一次。
+3. 一个请求只有一个理由：`hs_service_wait()` 是"为什么还没起来"的唯一出口，三个标志不许各说各话（`test-control.c` 的 `wait-words` 格钉住优先级 stop > conflict > deps；`stop-restart.sh` 钉住"排队在停机后面"必须答这个话，不许答 ok）。
+
+---
+
 ## 2. 明确不做的事
 
 写在最前面，因为这类东西最容易被后来的人"顺手加上"。

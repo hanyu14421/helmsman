@@ -147,12 +147,26 @@ bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
                      size_t whycap)
 {
     if (rc == -EAGAIN) {
-        /* The two waits have different fixes: a dependency is a unit that has
-         * to come up, a conflict is a unit that has to go down. Saying the
-         * first for the second sends the reader to the wrong file. */
-        (void)snprintf(why, whycap, svc->waiting_conflicts
-                           ? "waiting for conflicts"
-                           : "waiting for dependencies");
+        /* The three waits have different fixes: a dependency is a unit that
+         * has to come up, a conflict is a unit that has to go down, and a stop
+         * in front of this start is a stop that has to finish. Saying the
+         * first for any of them sends the reader to the wrong file. */
+        enum hs_wait wait = hs_service_wait(svc);
+
+        if (wait == HS_WAIT_NONE)
+            wait = HS_WAIT_DEPS; /* the gate is the only other park */
+        (void)snprintf(why, whycap, "%s", hs_service_wait_word(wait));
+        return false;
+    }
+    /* Queued behind a stop: the request is kept (start_pending) and will run
+     * when the stop settles, but this client has not started anything yet, and
+     * saying "ok" for it was a promise made on someone else's behalf -- the
+     * queued start can still fail on its own gate, and then the answer "ok"
+     * was already given. The word says what is happening; the exit status says
+     * the request is not done. Holding the reply until the queued start lands
+     * is the job layer's second half, not this function's. */
+    if (rc == -EBUSY && svc->start_pending) {
+        (void)snprintf(why, whycap, "%s", hs_service_wait_word(HS_WAIT_STOP));
         return false;
     }
     /* "A requirement did not come up" and "this unit did not come up" are

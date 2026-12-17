@@ -296,6 +296,32 @@ struct hs_service {
     bool triggered;
 };
 
+/*
+ * Why a start that was asked for has not produced anything yet.
+ *
+ * There is no job object to ask (gate.c: the state machine is the queue), so
+ * the request leaves three marks -- start_pending, waiting_conflicts,
+ * waiting_deps -- and until now the only reader that had to name the reason
+ * guessed between two of them by testing one flag and calling everything else
+ * "a dependency". This is that guess spelled out once: one request has one
+ * reason, and the reason is derived from the flags rather than stored beside
+ * them, so the two cannot drift apart.
+ *
+ * Precedence is the order in which a start passes the checks, which is also
+ * the order of the fixes: a stop has to finish, then the conflicting unit has
+ * to be down, then the dependency has to come up.
+ */
+enum hs_wait {
+    HS_WAIT_NONE = 0,
+    HS_WAIT_STOP,     /* the previous generation (or its RunStop=) is still going */
+    HS_WAIT_CONFLICT, /* a Conflicts= partner is still up, or still leaving */
+    HS_WAIT_DEPS      /* a Gate= / Ask= / Order= is not satisfied yet */
+};
+
+enum hs_wait hs_service_wait(const struct hs_service *svc);
+/* The one word `status` and a refused start both print for that reason. */
+const char *hs_service_wait_word(enum hs_wait wait);
+
 /* The service a socket unit starts: `Service=` if it was written, otherwise
  * the service of the same name. Public because `list-sockets` prints it. */
 void hs_socket_target_name(const struct hs_service *svc, char *buf, size_t cap);

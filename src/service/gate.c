@@ -203,6 +203,37 @@ void hs_deps_notify(struct hs_supervisor *sup)
     sup->notifying = false;
 }
 
+enum hs_wait hs_service_wait(const struct hs_service *svc)
+{
+    if (!svc)
+        return HS_WAIT_NONE;
+    if (svc->start_pending)
+        return HS_WAIT_STOP;
+    if (svc->waiting_conflicts)
+        return HS_WAIT_CONFLICT;
+    if (svc->waiting_deps)
+        return HS_WAIT_DEPS;
+    return HS_WAIT_NONE;
+}
+
+const char *hs_service_wait_word(enum hs_wait wait)
+{
+    switch (wait) {
+    case HS_WAIT_STOP:
+        /* Not "busy": the start will happen on its own, and the fix is to wait
+         * for the generation in front of it -- or to wonder why a stop is
+         * taking that long. */
+        return "waiting for a stop to finish";
+    case HS_WAIT_CONFLICT:
+        return "waiting for conflicts";
+    case HS_WAIT_DEPS:
+        return "waiting for dependencies";
+    case HS_WAIT_NONE:
+        break;
+    }
+    return "not waiting";
+}
+
 int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
                                   struct hs_service *svc)
 {

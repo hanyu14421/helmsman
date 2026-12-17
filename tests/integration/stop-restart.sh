@@ -55,6 +55,15 @@ Run=/bin/sh -c 'trap "exit 0" TERM; while :; do :; done'
 TimeoutStopSec=5s
 UNIT
 
+# A stop that takes its time, so a start can arrive while the unit is still
+# going down and the queue behind the stop can be watched from outside.
+cat >"$units/patient.service" <<UNIT
+[Service]
+Ready=spawn
+Run=/bin/sh -c 'trap "sleep 1.5; exit 0" TERM; while :; do :; done'
+TimeoutStopSec=10s
+UNIT
+
 ctl_sock=$wrk/control
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$ctl_sock" \
     >"$wrk/mgr.log" 2>&1 &
@@ -106,5 +115,27 @@ grep -q "stopped (exited-nonzero)" "$wrk/mgr.log" ||
     fail "the nonzero exit after SIGTERM was not recorded as a failure"
 grep -q "grumpy.service: restarting" "$wrk/mgr.log" &&
     fail "a requested stop was restarted"
+
+# A start that arrives while the unit is still going down is a request that
+# has not happened yet: the flag start_pending keeps it, the stop finishes, and
+# then the start runs. What it must not be is a reply of "ok" -- that answer was
+# given on behalf of a start that had not been attempted, and if the queued
+# start failed on its own gate the client had already been told it worked.
+"$ctl" --socket="$ctl_sock" start patient.service >/dev/null 2>&1 ||
+    fail "starting patient failed"
+wait_state "patient.service=started"
+"$ctl" --socket="$ctl_sock" stop patient.service >/dev/null 2>&1 ||
+    fail "stopping patient failed"
+wait_state "patient.service=stopping"
+if out=$("$ctl" --socket="$ctl_sock" start patient.service 2>&1); then
+    fail "a start behind a stop was answered ok: $out"
+fi
+case $out in
+*"waiting for a stop to finish"*) ;;
+*) fail "the queue behind a stop has no word of its own: $out" ;;
+esac
+# And it is a queue, not a refusal: the start runs when the stop it is behind
+# has finished, without anyone asking twice.
+wait_state "patient.service=started"
 
 echo "stop-restart: ok"

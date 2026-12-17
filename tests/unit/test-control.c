@@ -74,6 +74,40 @@ static void test_unit_line(void)
                     "desc=\"The 'web' front end\"");
 }
 
+/* One request, one reason. The three marks a start leaves -- queued behind a
+ * stop, held by Conflicts=, parked on its gate -- used to be read one flag at a
+ * time at the reply site, and everything that was not a conflict was called "a
+ * dependency". Which is how a start refused behind a stop came back as "ok".
+ * The precedence is the order the checks run in, so a state that somehow
+ * carries two marks still answers with the first one that has to be fixed. */
+static void test_wait_words(void)
+{
+    struct hs_service svc;
+
+    memset(&svc, 0, sizeof(svc));
+    HS_EQ_I64(hs_service_wait(&svc), HS_WAIT_NONE);
+    HS_EQ_STR(hs_service_wait_word(HS_WAIT_NONE), "not waiting");
+
+    svc.waiting_deps = true;
+    HS_EQ_I64(hs_service_wait(&svc), HS_WAIT_DEPS);
+    HS_EQ_STR(hs_service_wait_word(HS_WAIT_DEPS), "waiting for dependencies");
+
+    svc.waiting_conflicts = true;
+    HS_EQ_I64(hs_service_wait(&svc), HS_WAIT_CONFLICT);
+    HS_EQ_STR(hs_service_wait_word(HS_WAIT_CONFLICT), "waiting for conflicts");
+
+    /* A start queued behind a stop outranks both: the stop has to finish
+     * before either of the other two can even be asked. */
+    svc.start_pending = true;
+    HS_EQ_I64(hs_service_wait(&svc), HS_WAIT_STOP);
+    HS_EQ_STR(hs_service_wait_word(HS_WAIT_STOP),
+              "waiting for a stop to finish");
+
+    /* And a NULL service is "nothing to say", not a crash: the reply path
+     * builds the word from a service it may have failed to find. */
+    HS_EQ_I64(hs_service_wait(NULL), HS_WAIT_NONE);
+}
+
 static void test_hello(void)
 {
     struct hs_ctl_request req;
@@ -518,6 +552,7 @@ int main(int argc, char **argv)
     static const struct hs_test_case cases[] = {
         { "hello", test_hello },
         { "unit-line", test_unit_line },
+        { "wait-words", test_wait_words },
         { "commands", test_commands },
         { "status-optional-arg", test_status_optional_arg },
         { "two-fields", test_two_fields },
