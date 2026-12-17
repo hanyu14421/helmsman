@@ -86,6 +86,21 @@ MUTATIONS = [
         "mask-lifecycle.sh",
     ),
     (
+        # The rounds stop at two, which is exactly the bug a fixed number of
+        # passes has: a three-node chain loses its tail and its middle and
+        # keeps its head.
+        "vanish-batch-stops-after-two-rounds",
+        "src/service/units.c",
+        "    struct hs_strvec batch = gone; /* the collection's ownership moves here */\n"
+        "\n"
+        "    while (batch.len) {",
+        "    size_t rounds = 0;\n"
+        "    struct hs_strvec batch = gone; /* the collection's ownership moves here */\n"
+        "\n"
+        "    while (batch.len && rounds++ < 2) {",
+        "mask-lifecycle.sh",
+    ),
+    (
         # A mount's state word with a service's reason: "unmounting (ok)" about
         # a file system that is still mounted, because the only reason that
         # exists before the kernel answers is the one from its own start.

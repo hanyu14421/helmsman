@@ -332,42 +332,51 @@ static size_t drop_vanished(struct hs_supervisor *sup,
         if (hs_strvec_push_dup(&gone, svc->name) != 0)
             break;
     }
-    struct hs_strvec later = { NULL, 0 };
+    /* "Still required" is a verdict about the graph as it was a moment ago,
+     * and the table is walked in load order while the requirement edges may
+     * point either way. a requires b requires c, all three files deleted, is
+     * enough to defeat any fixed number of passes: the first removes c and is
+     * refused on a and b, the second removes b and is refused on a, and a is
+     * still there with nothing on disk to explain it. So the answer is not a
+     * third pass -- it is "keep asking while asking gets somewhere": every
+     * round re-asks everything refused only because of a reference, and a
+     * round that removes nothing is the end of it. Each round that removes
+     * something shrinks the table, so this terminates on its own, and the
+     * depth of the chain never has to be guessed. */
+    struct hs_strvec batch = gone; /* the collection's ownership moves here */
 
-    for (i = 0; i < gone.len; i++) {
-        char why[128];
+    while (batch.len) {
+        struct hs_strvec again = { NULL, 0 };
+        size_t progress = 0;
 
-        if (hs_supervisor_unload(sup, gone.items[i], why, sizeof(why)) == 0) {
-            removed++;
-            continue;
-        }
-        /* "Still required" is a verdict about the graph as it was a moment
-         * ago. Two files deleted together can hold each other up: the one that
-         * is required goes first in the list and is refused by an edge whose
-         * owner is about to be freed. Asking again after the rest of the batch
-         * is gone is the only way to drop both, and the edges are rebuilt
-         * between the two passes because forget() leaves them dangling. */
-        if (strcmp(why, "still required by another unit") == 0 &&
-            hs_strvec_push_dup(&later, gone.items[i]) == 0)
-            continue;
-        hs_log(HS_LOG_WARN, "service %s: kept: %s", gone.items[i], why);
-    }
-    if (later.len) {
-        /* No relink of our own: every unload that succeeded above rebuilt the
-         * graph on its way out, and a batch where nothing was removed has
-         * nothing stale to rebuild. */
-        for (i = 0; i < later.len; i++) {
+        for (i = 0; i < batch.len; i++) {
             char why[128];
 
-            if (hs_supervisor_unload(sup, later.items[i], why, sizeof(why)) == 0)
+            if (hs_supervisor_unload(sup, batch.items[i], why,
+                                     sizeof(why)) == 0) {
                 removed++;
-            else
-                hs_log(HS_LOG_WARN, "service %s: kept: %s", later.items[i],
-                       why);
+                progress++;
+                continue;
+            }
+            if (strcmp(why, "still required by another unit") == 0 &&
+                hs_strvec_push_dup(&again, batch.items[i]) == 0)
+                continue;
+            hs_log(HS_LOG_WARN, "service %s: kept: %s", batch.items[i], why);
         }
-        hs_strvec_clear(&later);
+        hs_strvec_clear(&batch);
+        if (progress == 0) {
+            /* A whole round with nothing removed: what is left really is
+             * required by something that is still here, and saying so once per
+             * unit is more useful than saying it once per round. */
+            for (i = 0; i < again.len; i++)
+                hs_log(HS_LOG_WARN,
+                       "service %s: kept: still required by another unit",
+                       again.items[i]);
+            hs_strvec_clear(&again);
+            break;
+        }
+        batch = again;
     }
-    hs_strvec_clear(&gone);
     return removed;
 }
 

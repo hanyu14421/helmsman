@@ -209,4 +209,45 @@ grep -q "service pair_a.service: kept\|service pair_b.service: kept" \
     "$wrk/mgr.log" &&
     fail "a gone unit was kept: $(grep "pair_" "$wrk/mgr.log")"
 
+# 7. Three nodes, one chain, all three files deleted. Two passes are not
+# enough and neither is any other number: a requires b requires c, the table is
+# walked in load order, so the head is refused twice while its chain is being
+# taken apart. Only "ask again while asking gets somewhere" drops all three,
+# and the depth of the chain never has to be guessed.
+cat >"$units/chain_c.service" <<UNIT
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+AutoStart=no
+ExecStart=/bin/true
+UNIT
+cat >"$units/chain_b.service" <<UNIT
+[Unit]
+Requires=chain_c.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+AutoStart=no
+ExecStart=/bin/true
+UNIT
+cat >"$units/chain_a.service" <<UNIT
+[Unit]
+Requires=chain_b.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+AutoStart=no
+ExecStart=/bin/true
+UNIT
+ctl_do reload || fail "loading the chain failed: $(cat "$wrk/out")"
+rm -f "$units/chain_a.service" "$units/chain_b.service" "$units/chain_c.service"
+ctl_do reload || fail "the reload that drops the chain failed: $(cat "$wrk/out")"
+ctl_do list || fail "the manager is not answering"
+grep -q "chain_[abc].service=" "$wrk/out" &&
+    fail "the head of a vanished chain survived: $(cat "$wrk/out")"
+grep -q "service chain_[abc].service: kept" "$wrk/mgr.log" &&
+    fail "a gone chain unit was kept: $(grep "chain_" "$wrk/mgr.log")"
+
 echo "mask-lifecycle: ok"
