@@ -218,24 +218,11 @@ bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
         (void)snprintf(why, whycap, "%s", hs_service_wait_word(HS_WAIT_STOP));
         return false;
     }
-    /* "A requirement did not come up" and "this unit did not come up" are
-     * different facts, and only the first is the dependencies' fault. Saying
-     * the first in the second's words sends the reader to the wrong file: a
-     * mount that mount(2) refused came back as "dependency failed". */
-    if (svc->rt.reason == HS_STOP_DEPFAILED) {
-        (void)snprintf(why, whycap, "dependency failed");
+    /* Everything from here is what came of the start, and it is not the
+     * control plane's word to choose: the same start said out loud by an
+     * activation line gets the same sentence from the same function. */
+    if (!hs_service_outcome(svc, why, whycap))
         return false;
-    }
-    if (hs_state_is_failed(&svc->rt)) {
-        /* The unit's own word, the one `status` prints: mount(2)'s errno for a
-         * .mount, the stop reason for a process. One word for one fact. */
-        const char *word = svc->cfg.kind == HS_UNIT_MOUNT
-                               ? hs_mount_reason_name(svc->mount_reason)
-                               : hs_stop_reason_name(svc->rt.reason);
-
-        (void)snprintf(why, whycap, "%s", word);
-        return false;
-    }
     if (rc < 0 && rc != -EBUSY) {
         (void)hs_strerror(-rc, why, whycap);
         return false;
@@ -297,20 +284,12 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
         if (svc->park.used || svc->rt.state == HS_SVC_STARTING ||
             svc->rt.state == HS_SVC_STOPPING)
             continue;
-        /* Asked to start, and the unit went down instead. `queued` is not the
-         * test: an attempt that was already in flight when the stop arrived
-         * ends the same way, and answering it `ok` because the unit is not
-         * *failed* is the same lie in a different place -- the mount was
-         * refused, nothing is mounted, and the client was told it started. The
-         * unit's own failure is a different answer and is checked first, by
-         * `hs_ctl_start_ok()`. */
-        if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
-            !hs_state_is_failed(&svc->rt)) {
-            hs_ctl_job_end(ctl, j, false, "the start was cancelled by a stop");
-            continue;
-        }
+        /* Asked to start, and the unit went down instead: `hs_ctl_start_ok()`
+         * answers with the unit's own word, which is not `ok` -- the attempt
+         * the stop ended is not a start, and a mount that was refused was not
+         * mounted. */
         ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
-        hs_ctl_job_end(ctl, j, ok, ok ? "ok" : why);
+        hs_ctl_job_end(ctl, j, ok, why);
     }
 }
 

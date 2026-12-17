@@ -203,6 +203,10 @@ void hs_supervisor_disarm_restart(struct hs_service *svc);
 void hs_supervisor_report_state(struct hs_service *svc);
 /* Defined in supervise.c: tell a waiting client that a unit settled. */
 void hs_supervisor_unit_settled(struct hs_service *svc);
+/* Defined in outcome.c: say how a start no client holds ended, once. Called
+ * after every reported state, so the line lands where the state lands; `rc` is
+ * the start call's answer when the caller has it, zero otherwise. */
+void hs_service_activation_report(struct hs_service *svc, int rc);
 
 /* Defined in supervise.c: quit the loop if the configured condition holds.
  * Used by deps.c and commands.c too, so it is not static. */

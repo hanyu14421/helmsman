@@ -63,7 +63,7 @@ static int wait_for(struct hs_supervisor *sup, struct hs_service *dep,
          * would come up on top of something that never had its own ground.
          * -EAGAIN means the requirement is itself parked on a dependency: it
          * is on its way, and hs_deps_notify() will wake both. */
-        int rc = hs_supervisor_start_with_deps(sup, dep);
+        int rc = hs_supervisor_activate(sup, dep, HS_ACT_GATE);
 
         if (rc == -HS_EDEPFAILED || rc == -ESHUTDOWN)
             return -HS_EDEPFAILED;
@@ -140,7 +140,7 @@ static int gate_body(struct hs_supervisor *sup, struct hs_service *svc)
         struct hs_service *w = svc->want[i];
 
         if (w->rt.state == HS_SVC_STOPPED && !hs_state_is_failed(&w->rt))
-            (void)hs_supervisor_start_with_deps(sup, w);
+            (void)hs_supervisor_activate(sup, w, HS_ACT_ASK);
     }
     if (waiting) {
         svc->waiting_deps = true;

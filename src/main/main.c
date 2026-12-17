@@ -399,7 +399,7 @@ static int run_units(struct runtime *rt, bool once, bool serve_control)
         if (!svc || !svc->cfg.auto_start)
             continue;
         started_any = true;
-        if (hs_supervisor_start_with_deps(rt->sup, svc) < 0 &&
+        if (hs_supervisor_activate(rt->sup, svc, HS_ACT_BOOT) < 0 &&
             hs_state_is_failed(&svc->rt))
             worst = worst ? worst : 1;
     }

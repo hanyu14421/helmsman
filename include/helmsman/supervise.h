@@ -97,6 +97,28 @@ struct hs_listen {
 
 struct hs_helper;
 
+/*
+ * Why a unit is coming up when no client asked for it.
+ *
+ * A `start` typed by a person has a job to answer to; a unit the machine
+ * brought up has nobody. The reason is knowledge only the caller has -- the
+ * boot loop knows it is booting, the gate knows it is satisfying a requirement
+ * -- so it is recorded where the decision is made and spent where the start
+ * settles: one `activation` line per start the machine began. A client's start
+ * records nothing, because its outcome is already the job's answer; two lines
+ * for one start would be two truths.
+ */
+enum hs_activation {
+    HS_ACT_NONE = 0,
+    HS_ACT_BOOT,    /* AtBoot=, from the boot loop */
+    HS_ACT_GATE,    /* a Gate= requirement of a unit that is starting */
+    HS_ACT_ASK,     /* Ask=, fire and forget */
+    HS_ACT_TRIGGER, /* OnFailure= / OnSuccess= / Chain-to= */
+    HS_ACT_SOCKET,  /* a connection on a .socket */
+    HS_ACT_TIMER,   /* a .timer that came due */
+    HS_ACT_RESTART  /* the restart policy bringing a unit back */
+};
+
 struct hs_service {
     char name[HS_SERVICE_NAME_MAX];
     struct hs_service_config cfg;
@@ -245,6 +267,12 @@ struct hs_service {
     /* When the last generation was reaped: OnUnitInactiveSec= counts from
      * here, and zero means "not since boot". */
     uint64_t stopped_ms;
+    /* Why this generation is coming up when no client asked, and when the
+     * decision was made -- the two halves of the `activation` line's cause and
+     * age. HS_ACT_NONE for a start a client asked for, and again once the start
+     * has settled and been said out loud. */
+    enum hs_activation act;
+    uint64_t act_ms;
     /* [Timer]: the single loop timer, the monotonic deadline it was armed
      * for, and the two one-shot triggers already spent. */
     struct hs_loop_timer *timer;
@@ -350,6 +378,25 @@ enum hs_wait {
 enum hs_wait hs_service_wait(const struct hs_service *svc);
 /* The one word `status` and a refused start both print for that reason. */
 const char *hs_service_wait_word(enum hs_wait wait);
+
+const char *hs_activation_word(enum hs_activation act);
+
+/* Record why this start is happening, if nothing is recorded yet. The first
+ * reason wins: a unit pulled up by two dependents started once. */
+void hs_service_activate_mark(struct hs_service *svc, enum hs_activation act);
+
+/* Record, then start with dependencies -- the one call every manager-initiated
+ * start goes through, so the mark and the attempt cannot come apart. */
+int hs_supervisor_activate(struct hs_supervisor *sup,
+                           struct hs_service *svc, enum hs_activation act);
+
+/*
+ * What came of a start, in one word: `ok`, or the unit's own failure reason --
+ * the same word `status` prints and a refused `start` answers with. One fact,
+ * one word, whichever door the reader came in by (a job's result line, an
+ * activation line, a `cancel` reply).
+ */
+bool hs_service_outcome(const struct hs_service *svc, char *why, size_t cap);
 
 /* The service a socket unit starts: `Service=` if it was written, otherwise
  * the service of the same name. Public because `list-sockets` prints it. */

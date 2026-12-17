@@ -229,6 +229,59 @@ MUTATIONS = [
             strcmp(j->unit, svc->name) != 0)""",
         "semantics.sh",
     ),
+    (
+        # The line never written: every activation is silent, and the machine's
+        # own starts are back to being inferred from the state words around
+        # them -- the gap this file exists to close.
+        "activation-line-left-out",
+        "src/service/outcome.c",
+        """    if (!svc || svc->act == HS_ACT_NONE)
+        return;""",
+        """    return;""",
+        "activation.sh",
+    ),
+    (
+        # Every cause reads the same: a requirement pulled up for someone
+        # else's start is reported as if the boot loop had asked for it, which
+        # is a true-looking line pointing at the wrong reason.
+        "activation-cause-lost",
+        "src/service/outcome.c",
+        """    case HS_ACT_GATE:
+        return "gate";""",
+        """    case HS_ACT_GATE:
+        return "boot";""",
+        "activation.sh",
+    ),
+    (
+        # The gate starts a requirement the way a client would: an activation
+        # with nobody's name on it, and no line, because no mark was set.
+        "gate-start-forgets-the-cause",
+        "src/service/gate.c",
+        """        int rc = hs_supervisor_activate(sup, dep, HS_ACT_GATE);""",
+        """        int rc = hs_supervisor_start_with_deps(sup, dep);""",
+        "activation.sh",
+    ),
+    (
+        # A request still on its way is reported as an outcome: the unit is
+        # stopped because it is waiting, and the line calls that a failure.
+        "activation-reports-a-wait",
+        "src/service/outcome.c",
+        """        if (svc->park.used || svc->waiting_deps || svc->waiting_conflicts)
+            return;""",
+        """        if (false)
+            return;""",
+        "activation.sh",
+    ),
+    (
+        # A one-shot that ran and exited is counted as a failed start, because
+        # the unit is not up any more: `started` never printed for it, and the
+        # state alone cannot tell "gone" from "never began".
+        "oneshot-read-as-a-failure",
+        "src/service/outcome.c",
+        """            ok = hs_service_outcome(svc, why, sizeof(why));""",
+        """            ok = hs_service_outcome(svc, why, sizeof(why)) && false;""",
+        "activation.sh",
+    ),
 ]
 
 

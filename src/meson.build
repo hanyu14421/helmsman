@@ -66,6 +66,7 @@ core_sources = files(
   'service/timer.c',
   'service/after-stop.c',
   'service/park.c',
+  'service/outcome.c',
   'service/cgroup.c',
   'service/supervise.c',
   'service/units.c',

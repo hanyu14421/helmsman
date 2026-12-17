@@ -361,6 +361,9 @@ void hs_supervisor_report_state(struct hs_service *svc)
     }
 
     hs_service_announce(svc, failed);
+    /* Said after the state word, so a reader of the log sees the transition
+     * and then its verdict -- and only for a start nobody is holding. */
+    hs_service_activation_report(svc, 0);
 }
 
 /* The reader itself is src/service/reap.c: reading an exit into one of the

@@ -39,7 +39,7 @@ static void on_restart_timer(struct hs_loop *loop, void *user)
     hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)%s", svc->name,
            svc->rt.restarts,
            svc->rt.last.forced ? ", forced by RestartForceExitStatus=" : "");
-    (void)hs_supervisor_start_with_deps(svc->sup, svc);
+    (void)hs_supervisor_activate(svc->sup, svc, HS_ACT_RESTART);
 }
 
 
@@ -92,7 +92,7 @@ static void fire_triggers(struct hs_service *svc)
             continue;
         hs_log(HS_LOG_NOTICE, "service %s: %s %s", svc->name, key, t->name);
         t->triggered = true;
-        (void)hs_supervisor_start_with_deps(sup, t);
+        (void)hs_supervisor_activate(sup, t, HS_ACT_TRIGGER);
     }
     /* dinit's chain-to: one key, either verdict, exactly where the two above
      * fire -- after the restart policy has said this unit is not coming back,
@@ -105,7 +105,7 @@ static void fire_triggers(struct hs_service *svc)
 
         hs_log(HS_LOG_NOTICE, "service %s: Chain-to= %s", svc->name, t->name);
         t->triggered = true;
-        (void)hs_supervisor_start_with_deps(sup, t);
+        (void)hs_supervisor_activate(sup, t, HS_ACT_TRIGGER);
     }
 }
 
@@ -195,6 +195,12 @@ void hs_service_after_stop(struct hs_service *svc)
      * that cannot be told to stop. */
     if (svc->stop_requested)
         action = HS_RESTART_NONE;
+    /* Coming back is this function's decision, so it is recorded here rather
+     * than at each of the three starts below: the parked path, the delayed
+     * one and the immediate one all end in the same line, and none of them
+     * has to carry a reason of its own. */
+    if (action == HS_RESTART_NOW)
+        hs_service_activate_mark(svc, HS_ACT_RESTART);
     if (action == HS_RESTART_NOW && svc->stop_pid > 0) {
         /* The process died while its RunStop= was still running. Restarting
          * now would put two generations of the service in one stop command's
@@ -212,7 +218,11 @@ void hs_service_after_stop(struct hs_service *svc)
      * is waiting for it. The flag is cleared here because nothing else will:
      * it is set by start-while-stopping and read exactly once. */
     if (hs_service_unpark(svc)) {
-        (void)hs_supervisor_start_with_deps(sup, svc);
+        /* The request parked here may be a client's or the policy's own; the
+         * mark, if any, was set where the decision was made. */
+        int rc = hs_supervisor_start_with_deps(sup, svc);
+
+        hs_service_activation_report(svc, rc);
         return;
     }
     if (action == HS_RESTART_NOW) {
@@ -225,7 +235,7 @@ void hs_service_after_stop(struct hs_service *svc)
                               &svc->restart_timer) == 0)
             return;
         svc->restart_timer = NULL;
-        (void)hs_supervisor_start_with_deps(sup, svc);
+        (void)hs_supervisor_activate(sup, svc, HS_ACT_RESTART);
         return;
     }
     /* The unit is not coming back, so its runtime directories are owed a

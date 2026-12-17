@@ -48,6 +48,7 @@ test_sources = files(
   'integration/mount-unit.sh',
   'integration/mount-async.sh',
   'integration/job-capacity.sh',
+  'integration/activation.sh',
   'integration/notify-replacement.sh',
   'integration/notify-user.sh',
   'integration/notify-twice.sh',
@@ -513,6 +514,12 @@ test('mount-async',
 # that must not touch the unit, one freed slot that must work again.
 test('job-capacity',
   find_program('integration/job-capacity.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('activation',
+  find_program('integration/activation.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
   suite: 'integration')
