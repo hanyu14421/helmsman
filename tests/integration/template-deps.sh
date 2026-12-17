@@ -122,10 +122,19 @@ while [ ! -f "$mark" ] || [ "$(wc -l <"$mark")" -lt 2 ]; do
         fail "the instance never ran: $(cat "$mark" 2>/dev/null)"
     sleep 0.05
 done
-sed -n '1p' "$mark" | grep -qx database ||
-    fail "the requirement did not run first: $(cat "$mark")"
-sed -n '2p' "$mark" | grep -qx worker ||
-    fail "the instance did not run after it: $(cat "$mark")"
+# Which of the two children wrote first is not the manager's to promise: both
+# are `Type=simple`, so "started" means exec'd, and the write happens after the
+# exec -- the scheduler can put the second child's write first and it means
+# nothing. The order the gate does promise is the order it announces, and the
+# log has one writer, so that is where the ordering cell reads it.
+awk '
+    /service database\.service: started/ { db = NR }
+    /service worker@[0-9]+\.service: started/ { wk = NR }
+    END { exit !(db && wk && db < wk) }
+' "$wrk/mgr.log" ||
+    fail "the requirement was not started first: $(cat "$wrk/mgr.log")"
+[ "$(sort "$mark" | tr '\n' ' ')" = "database worker " ] ||
+    fail "the two units did not both run: $(cat "$mark")"
 
 # 3. One start each, and an instance that exists by name.
 grep -q "service worker@[0-9]*\.service: started" "$wrk/mgr.log" ||

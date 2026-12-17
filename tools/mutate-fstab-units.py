@@ -19,8 +19,10 @@ Usage:
 
 import argparse
 import os
-import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mutation_judge as mj  # noqa: E402  (tools/ is not a package)
 
 # (name, path, original text, mutated text). Each original must occur exactly
 # once: a refactor that moves the code makes this script fail loudly instead of
@@ -45,18 +47,6 @@ MUTATIONS = [
         "        if (hs_fstab_skip_reason(e) == HS_FSTAB_SKIP_NETWORK) {",
     ),
 ]
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
-def first_failure(stdout, stderr):
-    for line in (stdout or "").splitlines():
-        if line.startswith("FAIL"):
-            return line.strip()
-    for line in (stderr or "").splitlines():
-        if line.startswith("FAIL"):
-            return line.strip()
-    return ""
 
 
 def main():
@@ -67,12 +57,18 @@ def main():
     args = ap.parse_args()
 
     if args.list:
-        for name, _, _, _ in MUTATIONS:
-            print(name)
+        for mutation in MUTATIONS:
+            print(mutation[0])
         return 0
 
     if not os.path.isfile(os.path.join(args.build, "build.ninja")):
         print(f"{args.build}: no build.ninja; run meson setup first", file=sys.stderr)
+        return 2
+        return 2
+
+    dirty = mj.dirty_tree()
+    if dirty:
+        print(dirty, file=sys.stderr)
         return 2
 
     chosen = [m for m in MUTATIONS if args.only is None or m[0] == args.only]
@@ -81,23 +77,19 @@ def main():
         return 2
 
     originals = {}
-    for _, path, _, _ in chosen:
+    for mutation in chosen:
+        path = mutation[1]
         if path not in originals:
             with open(path, encoding="utf-8") as f:
                 originals[path] = f.read()
 
+    mj.guard_sources(originals)
+
     manager = os.path.join(args.build, "src/helmsman")
     ctl = os.path.join(args.build, "src/helmsmanctl")
-    survived = []
-    broke = []
-
-    def kill_by_integration():
-        built = run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
-        if built.returncode != 0:
-            return None, "does not compile"
-        res = run(["sh", "tests/integration/fstab-units.sh", manager, ctl])
-        return res.returncode != 0, first_failure(res.stdout, res.stderr)
-
+    judges = [("integration", ["sh", "tests/integration/fstab-units.sh",
+                              manager, ctl])]
+    caught, survived, broke, unknown = [], [], [], []
     try:
         for name, path, old, new in chosen:
             source = originals[path]
@@ -110,16 +102,22 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(source.replace(old, new, 1))
 
-            red, why = kill_by_integration()
-            if red is None:
-                broke.append((name, why))
-                print(f"{name:44s} broke    {why}", flush=True)
-            elif red:
-                print(f"{name:44s} caught   integration: {why}", flush=True)
+            built = mj.run(["ninja", "-C", args.build, "src/helmsman",
+                            "src/helmsmanctl"])
+            if built.returncode != 0:
+                broke.append((name, f"does not compile: {mj.why_red(built)}"))
+                print(f"{name:44s} broke    does not compile", flush=True)
             else:
-                survived.append(name)
-                print(f"{name:44s} SURVIVED the suite stayed green", flush=True)
-
+                verdict, why = mj.judge_all(judges)
+                if verdict == mj.RED:
+                    caught.append(name)
+                    print(f"{name:44s} caught   {why}", flush=True)
+                elif verdict == mj.SKIP:
+                    unknown.append((name, why))
+                    print(f"{name:44s} n/a      {why}", flush=True)
+                else:
+                    survived.append(name)
+                    print(f"{name:44s} SURVIVED the suite stayed green", flush=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(source)
     finally:
@@ -127,36 +125,12 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
 
-    # Restoring the sources is not enough: the last mutation's binary is still
-    # what the next command would run, and an unrelated red in the suite one
-    # step later is a confusing way to learn that. Rebuild what this script
-    # judged, so the tree it leaves behind is the tree it read.
-    run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
-
-    print()
-    total = len(chosen)
-    print(f"{total} mutations, {total - len(survived) - len(broke)} caught, "
-          f"{len(survived)} survived, {len(broke)} broke")
-
-    # The tree is clean again; prove it by running the suite once.
-    green = run(["ninja", "-C", args.build, "src/helmsman",
-                 "src/helmsmanctl"]).returncode == 0
-    if green:
-        green = run(["sh", "tests/integration/fstab-units.sh",
-                     manager, ctl]).returncode == 0
-
-    if not green:
-        print("the unmutated suite is red: restore the tree before reading this",
-              file=sys.stderr)
+    clean = mj.restored(args.build, ['src/helmsman', 'src/helmsmanctl'], judges)
+    if clean:
+        print(clean, file=sys.stderr)
         return 2
-
-    for name, why in broke:
-        print(f"  broke:    {name}: {why}", file=sys.stderr)
-    for name in survived:
-        print(f"  survived: {name}", file=sys.stderr)
-    return 1 if (survived or broke) else 0
+    return mj.finish([m[0] for m in chosen], caught, survived, broke, unknown)
 
 
 if __name__ == "__main__":
     sys.exit(main())
-

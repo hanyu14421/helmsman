@@ -262,6 +262,12 @@ jobs:
     name: The suite must notice a wrong state machine or a wrong fork
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # A judge that could not run has not judged anything, and that is not the
+      # same as "the suite stayed green". In CI every mutation must be caught
+      # or the job fails: `not judged` fails too, which is why the user
+      # namespace below has to be made usable.
+      MUTATION_STRICT: "1"
 
     steps:
       - uses: actions/checkout@v7
@@ -278,6 +284,27 @@ jobs:
           set -euo pipefail
           meson setup build --buildtype=debug \
             -Dtests=true -Dwerror=true -Dc23=true
+
+      - name: Make a user namespace usable for the mount judges
+        shell: bash
+        # mount-unit.sh and mount-async.sh drive the manager against real
+        # mounts inside `unshare -Urm`. Ubuntu 24.04 restricts unprivileged
+        # user namespaces through AppArmor, so without this the mount judges
+        # exit 77 -- and a skipped judge once hid the round-7 mount mutation,
+        # which was reported as SURVIVED. Two things had to change: the scripts
+        # must skip loudly, and this job must not let them skip.
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -Urm true
+
+      - name: Judge the judge
+        shell: bash
+        # 0 is green, 77 is "this machine cannot ask", anything else is red --
+        # and the difference between the first two is the whole reason seven
+        # mutation suites stopped lying in both directions. The harness is
+        # tested before it is trusted.
+        run: python3 tools/mutation_judge.py --selftest
 
       - name: Require every mutation to be caught
         shell: bash
@@ -328,6 +355,28 @@ jobs:
         # believe: it writes unit text, so a wrong name or a skipped filter
         # still "works" until a dependency cannot find the mount it needs.
         run: python3 tools/mutate-fstab-units.py
+
+      - name: Require every trigger mutation to be caught
+        shell: bash
+        # Four mutations of OnFailure=, OnSuccess=, and the rate limit that
+        # keeps a crash loop from becoming a fork bomb. Judged by trigger.sh,
+        # which is the only place a restart or a failure handler is observed
+        # from outside.
+        run: python3 tools/mutate-trigger.py
+
+      - name: Require every conflict mutation to be caught
+        shell: bash
+        # Conflicts= is a window, not an instant: a start that loses the race
+        # waits for the stop, and a stop that never announces its window leaves
+        # the waiter waiting forever. conflict.sh watches both.
+        run: python3 tools/mutate-conflict.py
+
+      - name: Require every chain mutation to be caught
+        shell: bash
+        # Requires= and Wants= are flattened through chains at load time; a
+        # dropped link starts a unit whose requirement is not running, and
+        # chain.sh is the judge that notices.
+        run: python3 tools/mutate-chain.py
 
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)

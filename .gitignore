@@ -9,3 +9,4 @@ compile_commands.json
 STAMP
 corpus-smoke/
 artifacts/
+__pycache__/

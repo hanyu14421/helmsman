@@ -19,8 +19,10 @@ Usage:
 
 import argparse
 import os
-import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mutation_judge as mj  # noqa: E402  (tools/ is not a package)
 
 # (name, path, original text, mutated text, integration script to judge it).
 # Each original must occur exactly once: a refactor that moves the code makes
@@ -137,20 +139,6 @@ MUTATIONS = [
 ]
 
 
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
-def first_failure(stdout, stderr):
-    for line in (stdout or "").splitlines():
-        if line.startswith("FAIL"):
-            return line.strip()
-    for line in (stderr or "").splitlines():
-        if line.startswith("FAIL"):
-            return line.strip()
-    return ""
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build", default="build", help="meson build directory")
@@ -159,12 +147,18 @@ def main():
     args = ap.parse_args()
 
     if args.list:
-        for name, _, _, _, _ in MUTATIONS:
-            print(name)
+        for mutation in MUTATIONS:
+            print(mutation[0])
         return 0
 
     if not os.path.isfile(os.path.join(args.build, "build.ninja")):
         print(f"{args.build}: no build.ninja; run meson setup first", file=sys.stderr)
+        return 2
+        return 2
+
+    dirty = mj.dirty_tree()
+    if dirty:
+        print(dirty, file=sys.stderr)
         return 2
 
     chosen = [m for m in MUTATIONS if args.only is None or m[0] == args.only]
@@ -173,39 +167,60 @@ def main():
         return 2
 
     originals = {}
-    for _, path, _, _, _ in chosen:
+    for mutation in chosen:
+        path = mutation[1]
         if path not in originals:
             with open(path, encoding="utf-8") as f:
                 originals[path] = f.read()
 
+    mj.guard_sources(originals)
+
     manager = os.path.join(args.build, "src/helmsman")
     ctl = os.path.join(args.build, "src/helmsmanctl")
-    survived = []
-    broke = []
 
-    def judge(script):
-        built = run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
+    UNIT_BUNDLE = (
+        "tests/unit/test-loading",
+        "tests/unit/test-sections",
+        "tests/unit/test-accept",
+    )
+
+
+    def build_for(spec):
+        """Build what this mutation's judges need; the words when that fails."""
+        targets = ["src/helmsman", "src/helmsmanctl"]
+        if spec == "unit":
+            return "" if mj.run(["ninja", "-C", args.build, *targets,
+                                *UNIT_BUNDLE]).returncode == 0 else "does not compile"
+        for one in spec.split("+"):
+            parts = one.split(":")
+            if parts[0] == "unit":
+                targets.append("tests/unit/" + parts[1])
+        built = mj.run(["ninja", "-C", args.build, *targets])
         if built.returncode != 0:
-            return None, "does not compile"
-        if script == "unit":
-            # The unit tests that own these two rules, built by name so the
-            # whole suite does not have to run twelve times.
-            for test in ("tests/unit/test-loading", "tests/unit/test-sections",
-                         "tests/unit/test-accept"):
-                built = run(["ninja", "-C", args.build, test])
-                if built.returncode != 0:
-                    return None, "does not compile"
-                res = run([os.path.join(args.build, test)])
-                if res.returncode != 0:
-                    why = first_failure(res.stdout, res.stderr)
-                    return True, f"{os.path.basename(test)}: {why}"
-            return False, ""
-        res = run(["sh", "tests/integration/" + script, manager, ctl])
-        if res.returncode != 0:
-            why = first_failure(res.stdout, res.stderr)
-            return True, f"{script}: {why}"
-        return False, ""
+            return "does not compile: " + mj.why_red(built)
+        return ""
 
+
+    def judges_for(spec):
+        """One mutation may need several judges, joined with '+'.
+
+        They are ANDed over the ones that can run: a red anywhere catches, and only
+        every judge skipping makes the mutation unjudged. They are all run, so a
+        skip in front cannot hide a red behind it.
+        """
+        out = []
+        if spec == "unit":
+            return [(os.path.basename(test),
+                     [os.path.join(args.build, test)]) for test in UNIT_BUNDLE]
+        for one in spec.split("+"):
+            parts = one.split(":")
+            if parts[0] == "unit":
+                binary = os.path.join(args.build, "tests/unit", parts[1])
+                out.append((one, [binary, *parts[2:]]))
+            else:
+                out.append((one, ["sh", "tests/integration/" + one, manager, ctl]))
+        return out
+    caught, survived, broke, unknown = [], [], [], []
     try:
         for name, path, old, new, script in chosen:
             source = originals[path]
@@ -218,16 +233,21 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(source.replace(old, new, 1))
 
-            red, why = judge(script)
-            if red is None:
-                broke.append((name, why))
-                print(f"{name:44s} broke    {why}", flush=True)
-            elif red:
-                print(f"{name:44s} caught   {why}", flush=True)
+            err = build_for(script)
+            if err:
+                broke.append((name, err))
+                print(f"{name:44s} broke    {err}", flush=True)
             else:
-                survived.append(name)
-                print(f"{name:44s} SURVIVED the suite stayed green", flush=True)
-
+                verdict, why = mj.judge_all(judges_for(script))
+                if verdict == mj.RED:
+                    caught.append(name)
+                    print(f"{name:44s} caught   {why}", flush=True)
+                elif verdict == mj.SKIP:
+                    unknown.append((name, why))
+                    print(f"{name:44s} n/a      {why}", flush=True)
+                else:
+                    survived.append(name)
+                    print(f"{name:44s} SURVIVED the suite stayed green", flush=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(source)
     finally:
@@ -235,22 +255,29 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
 
-    # Restoring the sources is not enough: the last mutation's binary is still
-    # what the next command would run, and an unrelated red in the suite one
-    # step later is a confusing way to learn that. Rebuild what this script
-    # judged, so the tree it leaves behind is the tree it read.
-    run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
-
-    print()
-    total = len(chosen)
-    print(f"{total} mutations, {total - len(survived) - len(broke)} caught, "
-          f"{len(survived)} survived, {len(broke)} broke")
-
-    for name, why in broke:
-        print(f"  broke:    {name}: {why}", file=sys.stderr)
-    for name in survived:
-        print(f"  survived: {name}", file=sys.stderr)
-    return 1 if (survived or broke) else 0
+    # Prove the tree is clean: rebuild everything these judges use, then run
+    # each of them once, unmutated. "n/a" here is not a failure -- a judge that
+    # cannot run has not called anything red either.
+    targets = ["src/helmsman", "src/helmsmanctl"]
+    verify, seen = [], set()
+    for mutation in chosen:
+        spec = mutation[4]
+        if spec == "unit":
+            targets.extend(UNIT_BUNDLE)
+        else:
+            for one in spec.split("+"):
+                parts = one.split(":")
+                if parts[0] == "unit":
+                    targets.append("tests/unit/" + parts[1])
+        if spec in seen:
+            continue
+        seen.add(spec)
+        verify.extend(judges_for(spec))
+    clean = mj.restored(args.build, targets, verify)
+    if clean:
+        print(clean, file=sys.stderr)
+        return 2
+    return mj.finish([m[0] for m in chosen], caught, survived, broke, unknown)
 
 
 if __name__ == "__main__":

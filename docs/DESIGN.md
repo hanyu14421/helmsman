@@ -1750,6 +1750,9 @@ CI 里出现的选项就是全部选项，不多不少：
   深度没有搬过来：`.github/workflows/fuzz.yml` 仍是每目标 60–3600 秒、独立的语料缓存，按需触发。
 - **静态链接的证明只放在 alpine**：chimera 装机不带静态 libc 档案（`libc.a`/`libunwind.a` 缺失），硬上 `-static` 是在跟它的打包策略较劲。chimera 证明的是"clang-only + musl 动态"，alpine 证明的是"musl 静态"，两件事分开验。
 - **chimera 单列一格**：它没有 gcc，整套构建只有 clang。这一格若绿，说明"Clang-only + musl"这条路独立成立，不是被 gcc 那条路掩护过去的。
+- **变异判据只有三种颜色，跳过的测试不是绿色**：`tools/mutation_judge.py` 是全部九套变异唯一的判据。退出码 `0` = 测试仍绿（变异活下来）、`77` = 这台机器问不了（判据没判）、其余 = 红（变异被抓）。把 77 读成"非零即抓"会在没有 mount namespace 的机器上报出满分，把 77 读成"绿"会放过真窟窿——两个方向都真的发生过：`mount-stop-borrows-the-start-reason` 就是被一个悄悄跳过的判据报成 SURVIVED。所以 `n/a` 既不是 caught 也不是 survived，CI 设 `MUTATION_STRICT=1` 后它直接是判据自己的失败。这套判据本身也有自检（`--selftest`，在变异作业第一步跑）：0、77、其余；skip 在 red 前面不能遮住 red（旧脚本遇到第一个 skip 就 return 的 bug）；`n/a` 在严格模式下必须非零。
+- **变异脚本拒绝在脏树上开跑**：脚本会写源码、编译、再写回。树在开始前就脏，它分不清哪一处是自己的改动；被中断的上一次运行留下的正是这种状态——下一次运行报"source text is gone"，而每个判据跑的其实是带着上一轮变异的二进制。一次下午踩了两次。另外 SIGTERM/SIGINT/SIGHUP 都装了回收钩子（`finally` 只管异常，`timeout` 送的是信号）。
+
 - **`unshare -Urm` 前置开关**：Ubuntu 24.04 默认禁非特权 user namespace，集成测试在 CI 里会全红。工作流显式放开 `apparmor_restrict_unprivileged_userns` 并先跑一次 `unshare -Urm true` 自检，避免把环境问题误判成代码问题。
 
 ### 16.4 框架与接缝：生产代码必须留的口子

@@ -32,8 +32,10 @@ Usage:
 
 import argparse
 import os
-import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mutation_judge as mj  # noqa: E402  (tools/ is not a package)
 
 # (name, path, original text, mutated text). Each original must occur exactly
 # once: a refactor that moves the code makes this script fail loudly instead of
@@ -183,20 +185,6 @@ MUTATIONS = [
 ]
 
 
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
-def first_failure(stdout, stderr):
-    for line in (stdout or "").splitlines():
-        if line.startswith("FAIL"):
-            return line.strip()
-    for line in (stderr or "").splitlines():
-        if line.startswith("FAIL"):
-            return line.strip()
-    return ""
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build", default="build", help="meson build directory")
@@ -212,6 +200,12 @@ def main():
     if not os.path.isfile(os.path.join(args.build, "build.ninja")):
         print(f"{args.build}: no build.ninja; run meson setup first", file=sys.stderr)
         return 2
+        return 2
+
+    dirty = mj.dirty_tree()
+    if dirty:
+        print(dirty, file=sys.stderr)
+        return 2
 
     chosen = [m for m in MUTATIONS if args.only is None or m[0] == args.only]
     if not chosen:
@@ -224,29 +218,23 @@ def main():
             with open(path, encoding="utf-8") as f:
                 originals[path] = f.read()
 
-    unit_target = os.path.join(args.build, "tests/unit/test-forking")
+    mj.guard_sources(originals)
+
     manager = os.path.join(args.build, "src/helmsman")
     ctl = os.path.join(args.build, "src/helmsmanctl")
-    survived = []
-    broke = []
-
-    def kill_by_unit():
-        built = run(["ninja", "-C", args.build, "tests/unit/test-forking"])
-        if built.returncode != 0:
-            return None, "does not compile"
-        res = run([unit_target])
-        return res.returncode != 0, first_failure(res.stdout, res.stderr)
-
-    def kill_by_integration():
-        built = run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
-        if built.returncode != 0:
-            return None, "does not compile"
-        for script in ("tests/integration/forking.sh",
-                       "tests/integration/forking-policy.sh"):
-            res = run(["sh", script, manager, ctl])
-            if res.returncode != 0:
-                return True, first_failure(res.stdout, res.stderr)
-        return False, ""
+    unit_target = os.path.join(args.build, "tests/unit/test-forking")
+    targets = ["tests/unit/test-forking", "src/helmsman", "src/helmsmanctl"]
+    # Both judges, both run: the unit test answers for the parsers and the
+    # identity comparison, and the integration scripts answer for what only a
+    # manager start can show. All of them run, so a green unit test cannot
+    # stand in for a mutation the integration side would have caught.
+    judges = [
+        ("unit", [unit_target]),
+        ("forking", ["sh", "tests/integration/forking.sh", manager, ctl]),
+        ("forking-policy",
+         ["sh", "tests/integration/forking-policy.sh", manager, ctl]),
+    ]
+    caught, survived, broke, unknown = [], [], [], []
 
     try:
         for name, path, old, new in chosen:
@@ -260,28 +248,21 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(source.replace(old, new, 1))
 
-            red, why = kill_by_unit()
-            if red is None:
-                broke.append((name, why))
-                print(f"{name:44s} broke    {why}", flush=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(source)
-                continue
-            if red:
-                print(f"{name:44s} caught   unit: {why}", flush=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(source)
-                continue
-
-            red, why = kill_by_integration()
-            if red is None:
-                broke.append((name, why))
-                print(f"{name:44s} broke    {why}", flush=True)
-            elif red:
-                print(f"{name:44s} caught   integration: {why}", flush=True)
+            built = mj.run(["ninja", "-C", args.build, *targets])
+            if built.returncode != 0:
+                broke.append((name, f"does not compile: {mj.why_red(built)}"))
+                print(f"{name:44s} broke    does not compile", flush=True)
             else:
-                survived.append(name)
-                print(f"{name:44s} SURVIVED both judges stayed green", flush=True)
+                verdict, why = mj.judge_all(judges)
+                if verdict == mj.RED:
+                    caught.append(name)
+                    print(f"{name:44s} caught   {why}", flush=True)
+                elif verdict == mj.SKIP:
+                    unknown.append((name, why))
+                    print(f"{name:44s} n/a      {why}", flush=True)
+                else:
+                    survived.append(name)
+                    print(f"{name:44s} SURVIVED both judges stayed green", flush=True)
 
             with open(path, "w", encoding="utf-8") as f:
                 f.write(source)
@@ -290,33 +271,11 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
 
-    print()
-    total = len(chosen)
-    print(f"{total} mutations, {total - len(survived) - len(broke)} caught, "
-          f"{len(survived)} survived, {len(broke)} broke")
-
-    # The tree is clean again; prove it by running both judges once.
-    green = True
-    if run(["ninja", "-C", args.build, "tests/unit/test-forking",
-            "src/helmsman", "src/helmsmanctl"]).returncode != 0:
-        green = False
-    elif run([unit_target]).returncode != 0:
-        green = False
-    elif run(["sh", "tests/integration/forking.sh", manager, ctl]).returncode != 0:
-        green = False
-    elif run(["sh", "tests/integration/forking-policy.sh",
-              manager, ctl]).returncode != 0:
-        green = False
-    if not green:
-        print("the unmutated suite is red: restore the tree before reading this",
-              file=sys.stderr)
+    clean = mj.restored(args.build, targets, judges)
+    if clean:
+        print(clean, file=sys.stderr)
         return 2
-
-    for name, why in broke:
-        print(f"  broke:    {name}: {why}", file=sys.stderr)
-    for name in survived:
-        print(f"  survived: {name}", file=sys.stderr)
-    return 1 if (survived or broke) else 0
+    return mj.finish([m[0] for m in chosen], caught, survived, broke, unknown)
 
 
 if __name__ == "__main__":

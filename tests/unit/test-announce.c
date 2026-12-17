@@ -200,11 +200,48 @@ static void test_mount_words(void)
     fixture_close(&f);
 }
 
+/* The stop window is a service's word, not a mount's. A subscriber that reads
+ * "unmounting" from a mount has been told the unit is on its way down in a word
+ * that also carries "the reason from a moment ago" -- and a mount's reason is
+ * the start's (`ok`), so the line says "unmounting (ok)" before anything has
+ * been unmounted. This is the same assertion mount-unit.sh makes over the wire,
+ * kept here because that script needs a mount namespace, and a machine without
+ * one must not be able to pass the mutation by skipping. */
+static void test_mount_stop_window(void)
+{
+    struct fixture f;
+    struct recorder r;
+    struct hs_service *mnt;
+
+    (void)memset(&r, 0, sizeof(r));
+    HS_REQUIRE(fixture_open(&f));
+    hs_supervisor_set_event_sink(f.sup, record_event, &r);
+    mnt = hs_service_create(f.sup, "mnt-window");
+    HS_REQUIRE(mnt != NULL);
+    mnt->cfg.kind = HS_UNIT_MOUNT;
+    mnt->cfg.mount_where = hs_strdup("/nonexistent-helmsman-window");
+    HS_REQUIRE(mnt->cfg.mount_where != NULL);
+
+    mnt->rt.state = HS_SVC_STARTED;
+    mnt->mount_reason = HS_MOUNT_OK;
+    HS_EQ_I64(hs_supervisor_stop(f.sup, mnt), 0);
+
+    /* Nothing is mounted at that path, so the unmount is a no-op and the one
+     * event is the landing: `unmounted`. A second event before it is the guard
+     * gone. */
+    HS_EQ_I64(r.calls, 1);
+    HS_EQ_STR(r.state, "unmounted");
+    HS_CHECK(strcmp(r.history[0], "unmounting") != 0);
+
+    fixture_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "events", test_events },
         { "mount-words", test_mount_words },
+        { "mount-stop-window", test_mount_stop_window },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

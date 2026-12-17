@@ -16,8 +16,13 @@ set -eu
 # call mount(2). Re-exec rather than wrap: arguments stay quoted by the shell.
 if [ "${1:-}" != "--inside" ]; then
     if ! unshare -Urm true 2>/dev/null; then
+        # 77, not 0: automake's "skipped", which meson reports as SKIP. Exiting
+        # 0 said "a mount unit works" on a machine where no mount unit had been
+        # asked anything -- and the mutation job, which judges by this script,
+        # read that as a mutation caught. A test that did not run must not be
+        # the same colour as one that passed.
         echo "mount-unit: skipped (no unprivileged user+mount namespace)" >&2
-        exit 0
+        exit 77
     fi
     exec unshare -Urm sh "$0" --inside "$@"
 fi
@@ -167,6 +172,11 @@ wait_for_line "$wrk/events" "EVENT $name.mount unmounted" \
 # "unmounting (ok)" about a file system that is not unmounted yet.
 grep -F "EVENT $name.mount unmounting" "$wrk/events" &&
     fail "a mount stop published the previous start's reason"
+# The log says the same thing the socket says, so both are checked: a
+# subscriber is one reader, and the CI runner's mount namespace is not this
+# one -- if only one of the two carries the line, the guard is gone either way.
+grep -q "service $name.mount: unmounting" "$wrk/mgr.log" &&
+    fail "the log announced a mount stopping in a mount's words: $(grep "service $name.mount: unmounting" "$wrk/mgr.log")"
 
 # `grep -q " $where "` on mountinfo would also pass while the entry is still
 # there under a lazy detach, so the probe file is the assertion that the

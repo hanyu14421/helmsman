@@ -26,8 +26,10 @@ Usage:
 import argparse
 import os
 import shutil
-import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mutation_judge as mj  # noqa: E402  (tools/ is not a package)
 
 SOURCE = "src/service/state.c"
 TARGET = "tests/unit/test-state"
@@ -111,10 +113,6 @@ MUTATIONS = [
 ]
 
 
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build", default="build", help="meson build directory")
@@ -129,6 +127,11 @@ def main():
 
     if not os.path.isfile(os.path.join(args.build, "build.ninja")):
         print(f"{args.build}: no build.ninja; run meson setup first", file=sys.stderr)
+        return 2
+
+    dirty = mj.dirty_tree()
+    if dirty:
+        print(dirty, file=sys.stderr)
         return 2
 
     chosen = [m for m in MUTATIONS if args.only is None or m[0] == args.only]
@@ -151,9 +154,10 @@ def main():
     with open(SOURCE, encoding="utf-8") as f:
         original = f.read()
     shutil.copyfile(SOURCE, backup)
+    mj.guard_sources({SOURCE: original})
 
-    survived = []
-    broke = []
+    judges = [("unit", [os.path.join(args.build, TARGET)])]
+    caught, survived, broke, unknown = [], [], [], []
     try:
         for name, old, new in chosen:
             hits = original.count(old)
@@ -165,44 +169,32 @@ def main():
             with open(SOURCE, "w", encoding="utf-8") as f:
                 f.write(original.replace(old, new, 1))
 
-            built = run(["ninja", "-C", args.build, TARGET])
+            built = mj.run(["ninja", "-C", args.build, TARGET])
             if built.returncode != 0:
-                tail = (built.stderr or built.stdout).strip().splitlines()[-3:]
-                broke.append((name, " | ".join(tail)))
+                broke.append((name, f"does not compile: {mj.why_red(built)}"))
                 print(f"{name:42s} broke    does not compile", flush=True)
                 continue
 
-            test = run([os.path.join(args.build, TARGET)])
-            if test.returncode == 0:
+            verdict, why = mj.judge_all(judges)
+            if verdict == mj.RED:
+                caught.append(name)
+                print(f"{name:42s} caught   {why}", flush=True)
+            elif verdict == mj.SKIP:
+                unknown.append((name, why))
+                print(f"{name:42s} n/a      {why}", flush=True)
+            else:
                 survived.append(name)
                 print(f"{name:42s} SURVIVED suite stayed green", flush=True)
-            else:
-                first = ""
-                for line in (test.stdout or "").splitlines():
-                    if line.startswith("FAIL"):
-                        first = line
-                        break
-                print(f"{name:42s} caught   {first}", flush=True)
     finally:
         with open(SOURCE, "w", encoding="utf-8") as f:
             f.write(original)
         os.remove(backup)
-        run(["ninja", "-C", args.build, TARGET])
-        green = run([os.path.join(args.build, TARGET)]).returncode == 0
 
-    print()
-    total = len(chosen)
-    print(f"{total} mutations, {total - len(survived) - len(broke)} caught, "
-          f"{len(survived)} survived, {len(broke)} broke")
-    if not green:
-        print("the unmutated suite is red: restore the tree before reading this",
-              file=sys.stderr)
+    clean = mj.restored(args.build, [TARGET], judges)
+    if clean:
+        print(clean, file=sys.stderr)
         return 2
-    for name, why in broke:
-        print(f"  broke:    {name}: {why}", file=sys.stderr)
-    for name in survived:
-        print(f"  survived: {name}", file=sys.stderr)
-    return 1 if (survived or broke) else 0
+    return mj.finish([m[0] for m in chosen], caught, survived, broke, unknown)
 
 
 if __name__ == "__main__":
