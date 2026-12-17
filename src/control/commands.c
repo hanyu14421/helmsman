@@ -234,6 +234,25 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                               hs_ctl_list_done_word(jobs, rows));
         break;
     }
+    case HS_CTL_CANCEL: {
+        char *end = NULL;
+        unsigned long job;
+
+        errno = 0;
+        job = strtoul(req.arg, &end, 10);
+        if (errno != 0 || end == req.arg || (end && *end != '\0') || job == 0) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "cancel takes a job number");
+            break;
+        }
+        if (hs_ctl_cancel_job(ctl, job, payload, sizeof(payload)) < 0) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+            break;
+        }
+        (void)snprintf(payload, sizeof(payload), "job %lu cancelled", job);
+        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
+        break;
+    }
     case HS_CTL_STATUS: {
         struct hs_service *svc;
 

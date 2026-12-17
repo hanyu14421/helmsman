@@ -46,6 +46,7 @@ struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
         ctl->waits[i].want = want;
         ctl->waits[i].verb = want;
         ctl->waits[i].queued = queued;
+        ctl->waits[i].cancelled = false;
         (void)snprintf(ctl->waits[i].unit, sizeof(ctl->waits[i].unit), "%s",
                        unit);
         return &ctl->waits[i];
@@ -256,6 +257,10 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
         if (!w->used || w->want != HS_CTL_WAIT_START ||
             strcmp(w->unit, svc->name) != 0)
             continue;
+        if (w->cancelled) {
+            wait_answer(ctl, w, false, "the request was cancelled");
+            continue;
+        }
         if (svc->start_pending || svc->rt.state == HS_SVC_STARTING ||
             svc->rt.state == HS_SVC_STOPPING)
             continue;
@@ -298,6 +303,14 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
 
         if (!w->used || strcmp(w->unit, svc->name) != 0)
             continue;
+        if (w->cancelled) {
+            /* The stop half settled, and the start half is the half that was
+             * cancelled: without this the settle sink would run it anyway, and
+             * a cancelled `restart` would be exactly the restart it asked not
+             * to be. */
+            wait_answer(ctl, w, false, "the request was cancelled");
+            continue;
+        }
         if (w->want == HS_CTL_WAIT_RESTART) {
             int rc;
 
@@ -318,4 +331,70 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
         }
         wait_answer(ctl, w, true, "ok");
     }
+}
+
+/*
+ * `cancel <id>`.
+ *
+ * What is being cancelled is a request, not a unit, and the two kinds of
+ * request cancel differently because they are in different places:
+ *
+ * - A start that has not been attempted yet is not a request's private state.
+ *   The whole point of queueing behind a stop is that one stop buys one start,
+ *   so `start_pending` belongs to the unit: two clients that both asked for it
+ *   are waiting on the same park, and there is no way to take the park away for
+ *   one of them and leave it for the other. Cancelling that request cancels the
+ *   park, and every waiter on it hears so. Answering one and leaving the other
+ *   to wait for a start nobody will run would hang it.
+ *
+ * - A start that has already been attempted, or a restart already in it, has
+ *   nothing to undo, only a stop to ask for; the request is marked instead, so
+ *   that the word it finally gets says it was cancelled rather than describing
+ *   what the unit happened to do.
+ *
+ * A stop is refused: undoing a stop is starting again, which is a new request
+ * with its own number, not a cancel.
+ */
+int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
+                      size_t cap)
+{
+    struct hs_ctl_wait *w = NULL;
+    struct hs_service *svc;
+    size_t i;
+    size_t k;
+
+    for (i = 0; i < HS_CTL_MAX_CONNS; i++)
+        if (ctl->waits[i].used && ctl->waits[i].job == job)
+            w = &ctl->waits[i];
+    if (!w) {
+        (void)snprintf(why, cap, "no such job");
+        return -ENOENT;
+    }
+    if (w->verb == HS_CTL_WAIT_STOP) {
+        (void)snprintf(why, cap, "a stop is not cancelled, it is answered");
+        return -EPERM;
+    }
+    svc = hs_supervisor_find(ctl->sup, w->unit);
+    if (!svc) {
+        (void)snprintf(why, cap, "no such unit");
+        return -ENOENT;
+    }
+    if (w->want == HS_CTL_WAIT_START && w->queued && svc->start_pending) {
+        char unit[HS_SERVICE_NAME_MAX];
+
+        (void)snprintf(unit, sizeof(unit), "%s", w->unit);
+        (void)hs_supervisor_stop(svc->sup, svc);
+        for (k = 0; k < HS_CTL_MAX_CONNS; k++) {
+            struct hs_ctl_wait *o = &ctl->waits[k];
+
+            if (!o->used || o->want != HS_CTL_WAIT_START || !o->queued ||
+                strcmp(o->unit, unit) != 0)
+                continue;
+            wait_answer(ctl, o, false, "the request was cancelled");
+        }
+        return 0;
+    }
+    w->cancelled = true;
+    (void)hs_supervisor_stop(svc->sup, svc);
+    return 0;
 }

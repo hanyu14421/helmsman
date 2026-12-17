@@ -41,6 +41,7 @@ static const struct {
 } verbs[] = {
     { "list", HS_CTL_LIST, false, false, false, false },
     { "list-jobs", HS_CTL_LIST_JOBS, false, false, false, false },
+    { "cancel", HS_CTL_CANCEL, true, false, false, false },
     { "list-sockets", HS_CTL_LIST_SOCKETS, false, false, false, false },
     { "status", HS_CTL_STATUS, true, false, false, true },
     { "start", HS_CTL_START, true, false, false, false },

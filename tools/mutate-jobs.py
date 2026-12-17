@@ -12,6 +12,9 @@ answer. Three things make that row worth printing, and each one has a judge:
     sends the reader to the wrong file
   - an empty table says `no jobs`, not `none`: an idle manager is not an empty
     disk, and the two answers are read at different times
+  - `cancel` takes the park away, not just the answer: a stopped park that is
+    only *answered* is the same start running one second later, and a park
+    answered for one of its waiters abandons the rest of them
 
   survived   the suite stayed green, so the rule is not pinned.
   broke      the mutation did not compile, or its source text is gone; fix the
@@ -62,6 +65,31 @@ MUTATIONS = [
         '        return rows == 0 ? "no jobs" : "jobs listed";',
         '        return rows == 0 ? "none" : "jobs listed";',
         "unit:test-control:list-jobs",
+    ),
+    (
+        # Cancelling a parked start answers the client and leaves the park
+        # standing: the stop finishes and the start nobody wants any more runs
+        # anyway. The client is told it was cancelled, so only the unit's state
+        # afterwards says otherwise.
+        "cancel-leaves-the-park",
+        "src/control/waits.c",
+        """        (void)snprintf(unit, sizeof(unit), "%s", w->unit);
+        (void)hs_supervisor_stop(svc->sup, svc);""",
+        """        (void)snprintf(unit, sizeof(unit), "%s", w->unit);
+        (void)0;""",
+        "stop-restart.sh",
+    ),
+    (
+        # Cancel answers the waiter it was told about and leaves the others on
+        # the same park: they are waiting for a start that will never come, and
+        # nothing in the manager will ever speak to them again.
+        "cancel-answers-one-waiter",
+        "src/control/waits.c",
+        """            if (!o->used || o->want != HS_CTL_WAIT_START || !o->queued ||
+                strcmp(o->unit, unit) != 0)""",
+        """            if (!o->used || o->want != HS_CTL_WAIT_START || !o->queued ||
+                o->job != job)""",
+        "stop-restart.sh",
     ),
 ]
 

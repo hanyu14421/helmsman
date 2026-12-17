@@ -47,6 +47,11 @@ struct hs_ctl_wait {
      * its unmount hands over to its mount: the row must go on saying
      * `verb=restart` while the same request is now waiting for a start. */
     enum hs_ctl_wait_want verb;
+    /* A client asked for this request to be cancelled. The answer is still
+     * written where it would have been written -- a request does not stop
+     * existing by being refused -- but what it says is now fixed: the request
+     * was cancelled, whatever the unit went on to do. */
+    bool cancelled;
     /* This start was queued behind a stop when it was held: nothing had been
      * attempted yet, so the word that ends the hold is not the answer to an
      * attempt -- and a stop that arrives after it cancels the request rather
@@ -133,6 +138,11 @@ const char *hs_ctl_state_word(const struct hs_service *svc);
  * own -- so this is a view, and cancelling by number is not here yet. */
 size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id,
                         char *reply, size_t cap);
+/* `cancel <id>`: refuse the answer this request is owed. 0 when the request is
+ * now marked, -ENOENT when there is no such job, -EPERM when the request is a
+ * stop (nothing to undo), and `why` carries the reason either way. */
+int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
+                      size_t cap);
 /* The `load` verdict plus what the operator still has to know: warnings the
  * unit produced and a dependency ring the link pass found. Defined in list.c
  * because it is text, and because commands.c is at the line limit. */

@@ -30,6 +30,22 @@ fail() {
     exit 1
 }
 
+# Wait for a background client to be answered, but not for ever: a waiter
+# nobody answers is the defect itself, and a plain `wait` would sit on it.
+await() {
+    i=0
+    while kill -0 "$1" 2>/dev/null; do
+        i=$((i + 1))
+        if [ "$i" -gt 100 ]; then
+            kill -9 "$1" 2>/dev/null || true
+            wait "$1" 2>/dev/null || true
+            fail "$2 was never answered"
+        fi
+        sleep 0.1
+    done
+    wait "$1"
+}
+
 units=$wrk/units
 mkdir -p "$units"
 
@@ -168,6 +184,53 @@ wait_state "patient.service=stopped"
 # no rows there is no DATA line, so the word arrives on stdout beside it.
 "$ctl" --socket="$ctl_sock" list-jobs >"$wrk/jobs" 2>&1 ||
     fail "list-jobs failed"
+grep -qx "no jobs" "$wrk/jobs" ||
+    fail "a job outlived its answer: $(cat "$wrk/jobs")"
+
+
+# c. the same request again, this time cancelled by an operator. Two clients
+#    queue behind one stop, because that is what a park is: one stop buys one
+#    start, so both are waiting on the same thing, and taking it away has to
+#    take it away for both -- answering one and leaving the other to wait for a
+#    start nobody will run would hang it.
+"$ctl" --socket="$ctl_sock" start patient.service >/dev/null 2>&1 ||
+    fail "starting patient failed"
+wait_state "patient.service=started"
+"$ctl" --socket="$ctl_sock" stop patient.service >/dev/null 2>&1 ||
+    fail "stopping patient failed"
+wait_state "patient.service=stopping"
+"$ctl" --socket="$ctl_sock" start patient.service >"$wrk/q1" 2>&1 & q1=$!
+"$ctl" --socket="$ctl_sock" start patient.service >"$wrk/q2" 2>&1 & q2=$!
+sleep 0.1
+"$ctl" --socket="$ctl_sock" list-jobs >"$wrk/jobs" 2>&1 || fail "list-jobs failed"
+job=$(sed -n 's/^JOB id=\([0-9]*\) verb=start unit=patient.service phase=queued.*/\1/p' \
+    "$wrk/jobs" | head -1)
+[ -n "$job" ] || fail "no queued job to cancel: $(cat "$wrk/jobs")"
+[ "$(grep -c 'unit=patient.service phase=queued' "$wrk/jobs")" -eq 2 ] ||
+    fail "two clients on one park are not two jobs: $(cat "$wrk/jobs")"
+"$ctl" --socket="$ctl_sock" cancel "$job" >"$wrk/cancel" 2>&1 ||
+    fail "cancel failed: $(cat "$wrk/cancel")"
+grep -q "job $job cancelled" "$wrk/cancel" ||
+    fail "cancel did not say what it cancelled: $(cat "$wrk/cancel")"
+if await "$q1" "a job that was cancelled"; then
+    fail "a cancelled start was answered ok: $(cat "$wrk/q1")"
+fi
+grep -q "the request was cancelled" "$wrk/q1" ||
+    fail "a cancelled start reported something else: $(cat "$wrk/q1")"
+if await "$q2" "the second waiter on the same park"; then
+    fail "a start nobody will run was answered ok: $(cat "$wrk/q2")"
+fi
+grep -q "the request was cancelled" "$wrk/q2" ||
+    fail "the second waiter on one park reported something else: $(cat "$wrk/q2")"
+wait_state "patient.service=stopped"
+# The park is gone, not postponed: a stop still running when its park was taken
+# must not leave a start behind it.
+sleep 0.3
+"$ctl" --socket="$ctl_sock" list >"$wrk/list" 2>&1 || fail "list failed"
+if grep -q "patient.service=started" "$wrk/list"; then
+    fail "a cancelled start ran anyway: $(cat "$wrk/list")"
+fi
+"$ctl" --socket="$ctl_sock" list-jobs >"$wrk/jobs" 2>&1 || fail "list-jobs failed"
 grep -qx "no jobs" "$wrk/jobs" ||
     fail "a job outlived its answer: $(cat "$wrk/jobs")"
 

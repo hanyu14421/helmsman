@@ -594,6 +594,22 @@ static void test_list_jobs(void)
     HS_EQ_STR(hs_ctl_list_done_word(true, 2), "jobs listed");
 }
 
+/* `cancel` takes a number that is not a unit name, so the verb parser cannot
+ * judge it: it only says the argument is required, and the number is the
+ * command's business. Both halves are pinned here so the split stays visible. */
+static void test_cancel(void)
+{
+    struct hs_ctl_request req;
+
+    HS_EQ_ERR(parse("cancel", &req), EINVAL);
+    HS_EQ_ERR(parse("4 cancel 17", &req), 0);
+    HS_EQ_I64(req.id, 4);
+    HS_EQ_I64(req.verb, HS_CTL_CANCEL);
+    HS_EQ_STR(req.arg, "17");
+    HS_EQ_STR(hs_ctl_verb_name(HS_CTL_CANCEL), "cancel");
+    HS_CHECK(hs_ctl_verb_needs_arg(HS_CTL_CANCEL));
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
@@ -601,6 +617,7 @@ int main(int argc, char **argv)
         { "unit-line", test_unit_line },
         { "wait-words", test_wait_words },
         { "list-jobs", test_list_jobs },
+        { "cancel", test_cancel },
         { "commands", test_commands },
         { "status-optional-arg", test_status_optional_arg },
         { "two-fields", test_two_fields },

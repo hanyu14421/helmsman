@@ -29,6 +29,7 @@ static void usage(FILE *out)
         "commands:\n"
         "  list                 one line per unit\n"
         "  list-jobs            the requests the manager has not answered yet\n"
+        "  cancel <id>          refuse the answer job <id> is owed\n"
         "  list-sockets         address, unit, service, mode and owner\n"
         "  status <unit>        state, reason, pid, restarts\n"
         "  start <unit>         start it and what it requires\n"
