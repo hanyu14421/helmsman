@@ -52,7 +52,7 @@ cat >"$units/stub.service" <<UNIT
 [Service]
 Type=simple
 AutoStart=false
-ExecStart=/bin/sh -c 'trap "" TERM; while :; do sleep 0.2; done'
+ExecStart=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/stub.pid; while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 
@@ -187,10 +187,26 @@ start() {
     "$ctl" --socket="$sock" start "$1" >/dev/null 2>&1 || true
 }
 
+# `started` means the manager has a process; the shell inside has not yet
+# installed its SIGTERM trap, and a stop sent in that gap kills it before the
+# handler exists -- the window this file is about would collapse to nothing and
+# the test would sometimes pass for the wrong reason. The pid file is written
+# after the trap, so it is the only readiness signal that means anything here.
+stub_ready() {
+    rm -f "$wrk/stub.pid"
+    start stub.service
+    wait_state "stub.service=started"
+    i=0
+    while [ ! -s "$wrk/stub.pid" ]; do
+        i=$((i + 1))
+        [ "$i" -gt 200 ] && fail "stub.service never installed its trap"
+        sleep 0.05
+    done
+}
+
 # 1. Rescue queued behind a stop: the failure lands while stub.service is still
 # in it, and held.service must not come up until stub is gone.
-start stub.service
-wait_state "stub.service=started"
+stub_ready
 "$ctl" --socket="$sock" stop stub.service >/dev/null 2>&1
 wait_state "stub.service=stopping"
 start fail1.service
@@ -219,8 +235,7 @@ wait_state "two.service=started"
 
 # 4. Cancel a trigger's queued start, then let the same unit fail for real: its
 # own OnFailure= must still work.
-start stub.service
-wait_state "stub.service=started"
+stub_ready
 "$ctl" --socket="$sock" stop stub.service >/dev/null 2>&1
 wait_state "stub.service=stopping"
 start fail4.service

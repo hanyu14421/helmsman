@@ -57,6 +57,30 @@ MUTATIONS = [
         "        if (ordering_hold(svc->ord[i]) && false)",
         "gate-stress.sh",
     ),
+    (
+        # The window a stop opens, announced to nobody: the transition happens,
+        # `status` reads the runtime state and looks right, and a subscriber
+        # jumps from started to stopped with no way to tell a stop that took
+        # three seconds from one that never got going.
+        "stop-does-not-announce-the-window",
+        "src/service/supervise.c",
+        "    if (svc->cfg.kind != HS_UNIT_MOUNT)\n"
+        "        hs_supervisor_report_state(svc);",
+        "    if (false)\n"
+        "        hs_supervisor_report_state(svc);",
+        "subscribe.sh",
+    ),
+    (
+        # A mount's state word with a service's reason: "unmounting (ok)" about
+        # a file system that is still mounted, because the only reason that
+        # exists before the kernel answers is the one from its own start.
+        "mount-stop-borrows-the-start-reason",
+        "src/service/supervise.c",
+        "    if (svc->cfg.kind != HS_UNIT_MOUNT)\n"
+        "        hs_supervisor_report_state(svc);",
+        "    hs_supervisor_report_state(svc);",
+        "mount-unit.sh",
+    ),
 ]
 
 
@@ -161,6 +185,12 @@ def main():
         for path, text in originals.items():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
+
+    # Restoring the sources is not enough: the last mutation's binary is still
+    # what the next command would run, and an unrelated red in the suite one
+    # step later is a confusing way to learn that. Rebuild what this script
+    # judged, so the tree it leaves behind is the tree it read.
+    run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
 
     print()
     total = len(chosen)

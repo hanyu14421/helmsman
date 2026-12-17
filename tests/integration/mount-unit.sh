@@ -160,6 +160,14 @@ esac
 wait_for_line "$wrk/events" "EVENT $name.mount unmounted" \
     "the unmount happened without an event"
 
+# Nothing announced the window under a mount's own words. `unmounting` is the
+# state name a mount shares with a service, but a mount's reason field is an
+# errno from mount(2): at the moment a stop is asked for, the only reason that
+# exists is the one from the start that put it up, and publishing it would say
+# "unmounting (ok)" about a file system that is not unmounted yet.
+grep -F "EVENT $name.mount unmounting" "$wrk/events" &&
+    fail "a mount stop published the previous start's reason"
+
 # `grep -q " $where "` on mountinfo would also pass while the entry is still
 # there under a lazy detach, so the probe file is the assertion that the
 # tmpfs's contents are no longer reachable.

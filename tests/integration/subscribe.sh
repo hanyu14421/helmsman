@@ -41,6 +41,17 @@ Type=internal
 AutoStart=false
 UNIT
 
+# The stop itself takes time: SIGTERM is ignored until TimeoutStopSec runs out.
+# That window is where "stopping" lives, and a subscriber that is never told
+# about it cannot tell a stop that was asked for from one that fell over.
+cat > "$units/slow.service" <<UNIT
+[Service]
+Type=simple
+AutoStart=false
+ExecStart=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/slow.pid; while :; do sleep 0.05; done'
+TimeoutStopSec=1
+UNIT
+
 cat > "$units/boom.service" <<UNIT
 [Service]
 Type=simple
@@ -93,6 +104,33 @@ wait_for_line "$wrk/events1" "EVENT idle.service stopped reason=stop-requested"
 started=$(grep -n "EVENT idle.service started" "$wrk/events1" | cut -d: -f1)
 stopped=$(grep -n "EVENT idle.service stopped" "$wrk/events1" | cut -d: -f1)
 [ "$started" -lt "$stopped" ] || fail "the events arrived out of order"
+
+# The window between "stop asked" and "process gone" is a state of its own.
+# Both subscribers must hear it, in order, and the log must say the same thing
+# as the socket (DESIGN 10.5): the two used to agree by both being silent.
+rm -f "$wrk/slow.pid"
+"$ctl" --socket="$sock" start slow >/dev/null 2>&1 || true
+wait_for_line "$wrk/events1" "EVENT slow.service started"
+i=0
+while [ ! -s "$wrk/slow.pid" ] && [ "$i" -lt 200 ]; do
+    i=$((i + 1))
+    sleep 0.05
+done
+[ -s "$wrk/slow.pid" ] ||
+    fail "slow.service never wrote its pid file, so its trap was never installed"
+"$ctl" --socket="$sock" stop slow >/dev/null 2>&1 || true
+wait_for_line "$wrk/events1" "EVENT slow.service stopping"
+wait_for_line "$wrk/events2" "EVENT slow.service stopping" \
+    "the second subscriber missed the stop window"
+wait_for_line "$wrk/events1" \
+    "EVENT slow.service failed reason=timed-out exit=-1 signal=9" \
+    "the stop did not end as a kill after the timeout"
+slow_started=$(grep -n "EVENT slow.service started" "$wrk/events1" | cut -d: -f1)
+slow_stopping=$(grep -n "EVENT slow.service stopping" "$wrk/events1" | cut -d: -f1)
+[ "$slow_started" -lt "$slow_stopping" ] ||
+    fail "stopping arrived before started"
+grep -q "service slow.service: stopping" "$wrk/mgr.log" ||
+    fail "the log does not say stopping: $(grep "slow.service" "$wrk/mgr.log")"
 
 # A crash is a failure, with the exit status the service actually had.
 "$ctl" --socket="$sock" start boom >/dev/null 2>&1 || true

@@ -162,6 +162,33 @@ start() {
     "$ctl" --socket="$sock" start "$1" >"$wrk/out" 2>&1
 }
 
+# "started" is when the manager has a main process, not when that process has
+# installed its SIGTERM trap and settled: the two are milliseconds apart, and a
+# stop sent inside that window kills the shell before `trap "" TERM` runs, so
+# the unit goes straight to a terminal state and `stopping` is never seen. Arch
+# x86_64 / Clang Debug lost exactly that race. Each `stubborn` unit writes its
+# pid after the trap is installed, so that file is the only readiness signal
+# here -- waited for on this generation's file, never on the previous one's.
+pid_ready() {
+    i=0
+    while [ ! -s "$wrk/${1%.service}.pid" ]; do
+        i=$((i + 1))
+        [ "$i" -gt 200 ] && fail "$1 never wrote its pid file"
+        sleep 0.05
+    done
+    kill -0 "$(cat "$wrk/${1%.service}.pid")" 2>/dev/null ||
+        fail "$1's pid file names a process that is already gone"
+}
+
+begin() {
+    rm -f "$wrk/${1%.service}.pid"
+    # The reply may legitimately be "waiting for conflicts": the state that
+    # matters is the one wait_state reads next, not the exit status here.
+    start "$1" || true
+    wait_state "$1=started"
+    pid_ready "$1"
+}
+
 stop() {
     "$ctl" --socket="$sock" stop "$1" >/dev/null 2>&1 || true
 }
@@ -169,8 +196,7 @@ stop() {
 # 1. The window this key is about: the other side is already on its way down.
 # `start` must say it is waiting, must not say it started, and the unit that
 # does come up later must not find the other one alive.
-start slow.service
-wait_state "slow.service=started"
+begin slow.service
 stop slow.service
 wait_state "slow.service=stopping"
 start quick.service
@@ -189,8 +215,7 @@ wait_state "quick.service=started"
 # STARTED and stubborn, and starting quick.service is what ends it. Sending the
 # stop is not waiting for it, so the start must not be immediate -- and it must
 # still happen, once, by itself.
-start slow.service
-wait_state "slow.service=started"
+begin slow.service
 wait_state "quick.service=stopped"
 start quick.service
 [ $? -eq 0 ] && fail "a start went ahead of the stop it just asked for"
@@ -207,8 +232,7 @@ wait_state "quick.service=started"
 # end of slow.service must not bring up a unit that was just told to stand
 # down. `stop` on a unit that never started is allowed to be a no-op.
 stop quick.service
-start slow.service
-wait_state "slow.service=started"
+begin slow.service
 stop slow.service
 wait_state "slow.service=stopping"
 start quick.service
@@ -221,12 +245,10 @@ state_of "quick.service=stopped" ||
 
 # 4. Three units, two of them on their way down: the start goes when the last
 # one is gone, and the marker proves neither was alive at that moment.
-start slow2.service
-wait_state "slow2.service=started"
+begin slow2.service
 stop slow2.service
 wait_state "slow2.service=stopping"
-start slow3.service
-wait_state "slow3.service=started"
+begin slow3.service
 stop slow3.service
 wait_state "slow3.service=stopping"
 start third.service
@@ -247,8 +269,7 @@ done
 # 5. The wait belongs to the unit that is waiting. slow.service is stopping and
 # third.service is held behind it; an unrelated start must not be.
 stop third.service
-start slow.service
-wait_state "slow.service=started"
+begin slow.service
 stop slow.service
 wait_state "slow.service=stopping"
 start third.service
@@ -264,8 +285,7 @@ wait_state "third.service=started"
 # 6. Conflicts are read before the gate, but the gate still runs: both.service
 # needs dep.service and conflicts with slow.service. The conflict is waited out
 # first, and then the requirement comes up before the unit that needs it.
-start slow.service
-wait_state "slow.service=started"
+begin slow.service
 stop slow.service
 wait_state "slow.service=stopping"
 start both.service
@@ -285,8 +305,7 @@ awk '/service dep.service: started/{d=NR}
 stop both.service
 stop unrelated.service
 stop third.service
-start slow.service
-wait_state "slow.service=started"
+begin slow.service
 stop slow.service
 wait_state "slow.service=stopping"
 start third.service

@@ -127,6 +127,12 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
 
+    # Restoring the sources is not enough: the last mutation's binary is still
+    # what the next command would run, and an unrelated red in the suite one
+    # step later is a confusing way to learn that. Rebuild what this script
+    # judged, so the tree it leaves behind is the tree it read.
+    run(["ninja", "-C", args.build, "src/helmsman", "src/helmsmanctl"])
+
     print()
     total = len(chosen)
     print(f"{total} mutations, {total - len(survived) - len(broke)} caught, "

@@ -546,8 +546,20 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
      * RemainAfterExit=. Its ExecStop= is the only thing that undoes it, so it
      * still has to run -- there is just no main process to signal after. */
     was_started = svc->rt.state == HS_SVC_STARTED;
+    /* The unit past this line is stopped or starting to be: staying up or not
+     * is decided, the clearing up is not done. Both the process and the time it
+     * takes to go are real, so the transition is announced before anything is
+     * signalled -- a subscriber that only ever sees "stopped" cannot tell a
+     * stop that was asked for from one that took three seconds, and the log had
+     * the same hole.
+     *
+     * A .mount unit's words are the mount's ("unmounting (eperm)"), and the
+     * reason it can name at this point is the one from the last start; its own
+     * stop path reports once the kernel has answered. */
     if (hs_state_apply(&svc->rt, HS_EV_STOP, NULL) != 0)
         return -EPERM;
+    if (svc->cfg.kind != HS_UNIT_MOUNT)
+        hs_supervisor_report_state(svc);
 
     if (hs_socket_unit_stop(svc))
         return 0;

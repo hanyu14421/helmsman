@@ -51,6 +51,10 @@ static void fixture_close(struct fixture *f)
 struct recorder {
     int calls;
     char unit[HS_SERVICE_NAME_MAX];
+    /* Every state word in the order it was published: the assertion that
+     * matters for a stop is that "stopping" came between "started" and
+     * "stopped", not merely that "stopped" arrived. */
+    char history[8][16];
     char state[16];
     char reason[32];
     bool has_process;
@@ -62,6 +66,9 @@ static void record_event(void *user, const struct hs_event *ev)
 {
     struct recorder *r = user;
 
+    if (r->calls < (int)HS_ARRAY_LEN(r->history))
+        (void)snprintf(r->history[r->calls], sizeof(r->history[0]), "%s",
+                       ev->state);
     r->calls++;
     (void)snprintf(r->unit, sizeof(r->unit), "%s", ev->unit);
     (void)snprintf(r->state, sizeof(r->state), "%s", ev->state);
@@ -100,10 +107,16 @@ static void test_events(void)
     /* A service has a process, so its exit code and signal mean something. */
     HS_CHECK(r.has_process);
 
-    /* An internal service has no process: stopping it goes straight through
-     * STOPPING to STOPPED, and the client hears the state it ended in. */
+    /* An internal service has no process, so the stop goes through STOPPING to
+     * STOPPED in one call -- and a subscriber hears all three. The middle word
+     * used to be missing: the transition happened and nobody was told, which is
+     * the difference between "a stop was asked for and took a while" and "the
+     * unit was stopped" that a client cannot reconstruct afterwards. */
     HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
-    HS_EQ_I64(r.calls, 2);
+    HS_EQ_I64(r.calls, 3);
+    HS_EQ_STR(r.history[0], "started");
+    HS_EQ_STR(r.history[1], "stopping");
+    HS_EQ_STR(r.history[2], "stopped");
     HS_EQ_STR(r.state, "stopped");
     HS_EQ_STR(r.reason, "stop-requested");
     HS_EQ_I64(r.exit_code, -1);
