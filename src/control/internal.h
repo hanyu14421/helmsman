@@ -15,38 +15,55 @@
 #include <sys/stat.h>
 
 #define HS_CTL_MAX_CONNS 8
+/* Jobs the manager may be holding at once. Deliberately not the number of
+ * connections: a job belongs to the manager, and it keeps running after the
+ * client that asked for it has gone (there is then nobody to answer, which is
+ * a smaller fact than "the job did not exist"). */
+#define HS_CTL_MAX_JOBS 32
 
 /* One accepted connection; defined in server.c. */
 struct conn;
 
 /* What a held command is waiting for. A restart is two waits in one: the
  * unmount settles first, and only then does the mount start. */
-enum hs_ctl_wait_want {
-    HS_CTL_WAIT_STOP,
-    HS_CTL_WAIT_START,
-    HS_CTL_WAIT_RESTART
+enum hs_job_want {
+    HS_JOB_STOP,
+    HS_JOB_START,
+    HS_JOB_RESTART
 };
 
-/* One command whose answer is not ready yet. The unit's kernel call runs in a
- * helper child; the connection is held open until that child reports, and the
- * manager keeps running in the meantime. */
-struct hs_ctl_wait {
+/* A job: one operation the manager owes, and everything the manager knows
+ * about who is waiting for it.
+ *
+ * The job is the manager's, not the connection's. A client may close its socket
+ * while its mount(2) is still in the helper -- that is not a cancellation, it
+ * is a client that stopped listening (DESIGN 10.0.3) -- and the job goes on
+ * until the operation it names ends, at which point the outcome is written to
+ * the log whether or not anybody is left to read it. `listener` is therefore
+ * allowed to be NULL, and only `hs_ctl_detach_jobs()` sets it so.
+ *
+ * What a job does *not* carry is the state of the unit. `phase` in `list-jobs`
+ * is read from the unit every time it is printed, so there is no second
+ * opinion to disagree with the state machine.
+ */
+struct hs_job {
     bool used;
-    struct conn *c;
+    /* Who to answer, and the number that connection chose for its own request.
+     * Both are the listener's business: the manager's number for this job is
+     * `id` below, and a client that reconnects cannot claim it. */
+    struct conn *listener;
+    unsigned long proto_id;
+    /* The job's own number, printed by `list-jobs`, quoted in the log, what
+     * `cancel` takes. Never reused: a client may still be holding one. */
     unsigned long id;
-    /* The request's own name, printed by `list-jobs` and never reused. Not the
-     * protocol's `id`, which belongs to the connection and is chosen by the
-     * client: a job is what the manager still owes, and only the manager can
-     * number that. */
-    unsigned long job;
-    /* When the hold began, so the table can say how long. */
+    /* When the job began, so the table can say how long. */
     uint64_t held_ms;
     char unit[HS_CTL_ARG_MAX];
-    enum hs_ctl_wait_want want;
+    enum hs_job_want want;
     /* What was asked. Kept separate from `want`, which a restart changes when
      * its unmount hands over to its mount: the row must go on saying
      * `verb=restart` while the same request is now waiting for a start. */
-    enum hs_ctl_wait_want verb;
+    enum hs_job_want verb;
     /* A client asked for this request to be cancelled. The answer is still
      * written where it would have been written -- a request does not stop
      * existing by being refused -- but what it says is now fixed: the request
@@ -79,8 +96,9 @@ struct hs_control {
      * the caller did not ask: a control plane with nobody to tell. */
     struct hs_final_request *final_p;
     /* Starts and stops waiting on a unit to settle. A client that goes away
-     * frees its slot; the operation it asked for keeps running. */
-    struct hs_ctl_wait waits[HS_CTL_MAX_CONNS];
+     * stops being a listener; the job keeps its slot until the operation it
+     * names ends, and then says so in the log. */
+    struct hs_job jobs[HS_CTL_MAX_JOBS];
     /* The last job number handed out. Ascending, never reset, never zero: an
      * id is quoted in a log line and in `list-jobs`, so reusing one would make
      * two different requests look like the same one. */
@@ -92,9 +110,9 @@ struct hs_control {
  * it. Returns 0, or -ENOSPC after dropping the connection: the caller must
  * not touch `c` again on a negative return.
  */
-/* Defined in commands.c: a connection is gone, so its held commands have
- * nobody left to answer. The operations themselves are not cancelled. */
-void hs_ctl_drop_waits(struct hs_control *ctl, const struct conn *c);
+/* Defined in waits.c: a connection is gone. Its jobs lose their listener and
+ * keep running; nothing is cancelled. */
+void hs_ctl_detach_jobs(struct hs_control *ctl, const struct conn *c);
 
 /* Defined in waits.c, beside the held reply that uses it as much as the
  * immediate one does: the same decisions a start makes, in the same words. */
@@ -106,9 +124,9 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
 
 /* Defined in waits.c: hold this command until the unit settles. False when the
  * table is full, which is a refusal, not a silence. */
-struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
+struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
                                      unsigned long id, const char *unit,
-                                     enum hs_ctl_wait_want want, bool queued);
+                                     enum hs_job_want want, bool queued);
 
 /* Defined in waits.c: the supervisor's settled sink, registered while the
  * control plane is open. */

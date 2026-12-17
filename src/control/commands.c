@@ -321,7 +321,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
              * start_pending is gone either way. */
             struct hs_service *held = hs_supervisor_find(ctl->sup, req.arg);
 
-            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START,
+            if (!hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
                                   held && held->park.used))
                 n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                         "no room for another job");
@@ -355,11 +355,11 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         }
         src = hs_supervisor_stop(ctl->sup, svc);
         if (src == -EINPROGRESS) {
-            enum hs_ctl_wait_want want = req.verb == HS_CTL_RESTART
-                                             ? HS_CTL_WAIT_RESTART
-                                             : HS_CTL_WAIT_STOP;
+            enum hs_job_want want = req.verb == HS_CTL_RESTART
+                                             ? HS_JOB_RESTART
+                                             : HS_JOB_STOP;
 
-            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, want, false))
+            if (!hs_ctl_job_open(ctl, c, req.id, req.arg, want, false))
                 n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                         "no room for another job");
             break;
@@ -368,8 +368,8 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             int drc = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
 
             if (drc == -EINPROGRESS) {
-                if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg,
-                                      HS_CTL_WAIT_START,
+                if (!hs_ctl_job_open(ctl, c, req.id, req.arg,
+                                      HS_JOB_START,
                                       svc->park.used))
                     n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                             "no room for another job");

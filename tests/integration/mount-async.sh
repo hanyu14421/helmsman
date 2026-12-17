@@ -147,6 +147,20 @@ wait_for_state "$slowname.mount" "failed"
 # The request is sent, the client is killed while the child is still inside its
 # wait, and the unit must still settle on its own.
 timeout 0.2 "$ctl" --socket="$sock" start "$slowname.mount" >/dev/null 2>&1 || true
+sleep 0.1
+# The client is gone and the job is not. A job that belonged to its connection
+# would have vanished with it, and an operation nobody is watching would then
+# have no record at all -- which is the difference between a reply and a job.
+"$ctl" --socket="$sock" list-jobs >"$wrk/orphan" 2>&1 ||
+    fail "list-jobs failed after a client left"
+grep -q "verb=start unit=$slowname.mount phase=running" "$wrk/orphan" ||
+    fail "a job vanished with its client: $(cat "$wrk/orphan")"
+# And it says so: a job nobody will read the answer of is a different thing to
+# an operator than one somebody is waiting on, and the row is where that shows.
+grep -q "verb=start unit=$slowname.mount phase=running.* unattended$" "$wrk/orphan" ||
+    fail "a job with nobody listening did not say so: $(cat "$wrk/orphan")"
+grep -q "the client left, the job goes on" "$wrk/mgr.log" ||
+    fail "the manager did not say the job outlived its listener"
 n=0
 while :; do
     line=$("$ctl" --socket="$sock" status "$slowname.mount" 2>&1) || true
@@ -157,6 +171,10 @@ while :; do
     [ "$n" -gt 200 ] && fail "the mount did not settle after its client left: $line"
     sleep 0.02
 done
+# And when it ended, it said so -- to the log, because there was nobody left to
+# tell otherwise.
+grep -q "start $slowname.mount result=failed reason=\"enoent\"" "$wrk/mgr.log" ||
+    fail "the ended job left no outcome line: $(tail -5 "$wrk/mgr.log")"
 
 # --- 5: two clients on one unit, one settling -------------------------------
 # The start is in its DeviceWait= sleep; the stop arrives behind it and also has

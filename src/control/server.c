@@ -254,7 +254,7 @@ static void drop_conn(struct hs_control *ctl, struct conn *c)
         hs_loop_del_fd(c->src);
     /* A command this connection was waiting on has nobody left to answer. The
      * operation itself is not cancelled -- only a stop request cancels it. */
-    hs_ctl_drop_waits(ctl, c);
+    hs_ctl_detach_jobs(ctl, c);
     (void)close(c->fd);
     free(c);
 }

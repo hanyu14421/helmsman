@@ -23,14 +23,14 @@
 
 #include "internal.h"
 
-struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
+struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
                                     unsigned long id, const char *unit,
-                                    enum hs_ctl_wait_want want, bool queued)
+                                    enum hs_job_want want, bool queued)
 {
     size_t i;
 
-    for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
-        if (ctl->waits[i].used)
+    for (i = 0; i < HS_CTL_MAX_JOBS; i++) {
+        if (ctl->jobs[i].used)
             continue;
         /* The number is handed out here, where the request is accepted: a job
          * quoted in a log line has to exist before the line is written, and the
@@ -41,19 +41,18 @@ struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
          * spent, not wrapped: at 2^64 requests the request is refused. */
         if (ctl->next_job == ULONG_MAX)
             return NULL;
-        ctl->waits[i].job = ++ctl->next_job;
-        ctl->waits[i].used = true;
-        ctl->waits[i].c = c;
-        ctl->waits[i].id = id;
-        ctl->waits[i].job = ctl->next_job;
-        ctl->waits[i].held_ms = hs_clock_monotonic_msec();
-        ctl->waits[i].want = want;
-        ctl->waits[i].verb = want;
-        ctl->waits[i].queued = queued;
-        ctl->waits[i].cancelled = false;
-        (void)snprintf(ctl->waits[i].unit, sizeof(ctl->waits[i].unit), "%s",
+        ctl->jobs[i].id = ++ctl->next_job;
+        ctl->jobs[i].used = true;
+        ctl->jobs[i].listener = c;
+        ctl->jobs[i].proto_id = id;
+        ctl->jobs[i].held_ms = hs_clock_monotonic_msec();
+        ctl->jobs[i].want = want;
+        ctl->jobs[i].verb = want;
+        ctl->jobs[i].queued = queued;
+        ctl->jobs[i].cancelled = false;
+        (void)snprintf(ctl->jobs[i].unit, sizeof(ctl->jobs[i].unit), "%s",
                        unit);
-        return &ctl->waits[i];
+        return &ctl->jobs[i];
     }
     return NULL;
 }
@@ -61,25 +60,28 @@ struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
 
 /* The verb a row says. `want` is not it: a restart turns into a start when its
  * unmount hands over, and the request is still a restart. */
-static const char *job_verb(enum hs_ctl_wait_want want)
+static const char *job_verb(enum hs_job_want want)
 {
     switch (want) {
-    case HS_CTL_WAIT_STOP:
+    case HS_JOB_STOP:
         return "stop";
-    case HS_CTL_WAIT_START:
+    case HS_JOB_START:
         return "start";
-    case HS_CTL_WAIT_RESTART:
+    case HS_JOB_RESTART:
         return "restart";
     }
     return "?";
 }
 
 /*
- * `list-jobs`: the requests this manager still owes an answer, one DATA line
- * each. A job is a row in the table above -- it has a number, a verb, a unit,
- * a phase and an age, and it stops existing the moment the answer is written.
- * That is the whole of it: there is no job state machine, so there is nothing
- * that can disagree with the unit's state.
+ * `list-jobs`: the jobs this manager still owes, one DATA line each. A job has
+ * a number, a verb, a unit, a phase and an age, and it stops existing when the
+ * operation it names ends -- which is not necessarily when its client stops
+ * listening. `unattended` says exactly that: the job goes on, and its outcome
+ * will be in the log rather than in somebody's terminal.
+ *
+ * There is still no job state machine: `phase` is read from the unit, so there
+ * is nothing here that can disagree with it.
  *
  * `phase` is read, not stored. `queued` when the unit has not attempted this
  * start yet (parked behind a stop), `running` once it has -- the same fact
@@ -100,18 +102,18 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
     size_t i;
 
     for (;;) {
-        const struct hs_ctl_wait *w = NULL;
+        const struct hs_job *w = NULL;
         const struct hs_service *svc;
         unsigned long age;
         int n;
 
-        for (i = 0; i < HS_CTL_MAX_CONNS; i++)
-            if (ctl->waits[i].used && ctl->waits[i].job > last &&
-                (!w || ctl->waits[i].job < w->job))
-                w = &ctl->waits[i];
+        for (i = 0; i < HS_CTL_MAX_JOBS; i++)
+            if (ctl->jobs[i].used && ctl->jobs[i].id > last &&
+                (!w || ctl->jobs[i].id < w->id))
+                w = &ctl->jobs[i];
         if (!w)
             return rows;
-        last = w->job;
+        last = w->id;
         age = (unsigned long)(now - w->held_ms);
         svc = hs_supervisor_find(ctl->sup, w->unit);
         if (w->queued && svc && svc->park.used) {
@@ -127,14 +129,16 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
              * the number is the same for every client waiting on it. */
             n = snprintf(line, sizeof(line),
                          "JOB id=%lu verb=%s unit=%s phase=queued park=%lu "
-                         "why=\"%s\" age=%lums\n",
-                         w->job, job_verb(w->verb), w->unit, svc->park.id,
-                         hs_service_wait_word(wait), age);
+                         "why=\"%s\" age=%lums%s\n",
+                         w->id, job_verb(w->verb), w->unit, svc->park.id,
+                         hs_service_wait_word(wait), age,
+                         w->listener ? "" : " unattended");
         } else {
             n = snprintf(line, sizeof(line),
                          "JOB id=%lu verb=%s unit=%s phase=running "
-                         "age=%lums\n",
-                         w->job, job_verb(w->verb), w->unit, age);
+                         "age=%lums%s\n",
+                         w->id, job_verb(w->verb), w->unit, age,
+                         w->listener ? "" : " unattended");
         }
         if (n < 0 || (size_t)n >= sizeof(line))
             return rows; /* one row too long, not the rest of them */
@@ -149,22 +153,39 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
     }
 }
 
-/* Answer a held command, then forget it. The slot is freed before the send, so
- * a send that drops the client cannot find a wait pointing at a dead conn. */
-static void wait_answer(struct hs_control *ctl, struct hs_ctl_wait *w, bool ok,
-                        const char *text)
+/* Answer a job, say in the log what became of it, then forget it.
+ *
+ * The answer and the record are two different things. The record is written
+ * whether or not anybody is still listening: a client that closed its socket
+ * did not cancel anything (DESIGN 10.0.3), and a job that outlived its listener
+ * has to say how it ended -- otherwise the only trace of an operation nobody
+ * watched is the unit's own state, which is the implicit answer this layer
+ * exists to remove. The slot is freed before the send, so a send that drops the
+ * client cannot find a job pointing at a dead conn. */
+static void job_answer(struct hs_control *ctl, struct hs_job *j, bool ok,
+                       const char *text)
 {
     char reply[HS_CTL_LINE_MAX];
-    struct conn *c = w->c;
-    unsigned long id = w->id;
+    struct conn *listener = j->listener;
+    unsigned long proto = j->proto_id;
+    unsigned long age =
+        (unsigned long)(hs_clock_monotonic_msec() - j->held_ms);
     int n;
 
-    w->used = false;
-    w->c = NULL;
-    n = ok ? hs_ctl_reply_done(reply, sizeof(reply), id, text)
-           : hs_ctl_reply_failed(reply, sizeof(reply), id, text);
+    j->used = false;
+    j->listener = NULL;
+    if (ok)
+        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=ok age=%lums", j->id,
+               job_verb(j->verb), j->unit, age);
+    else
+        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=failed reason=\"%s\" "
+               "age=%lums", j->id, job_verb(j->verb), j->unit, text, age);
+    if (!listener)
+        return;
+    n = ok ? hs_ctl_reply_done(reply, sizeof(reply), proto, text)
+           : hs_ctl_reply_failed(reply, sizeof(reply), proto, text);
     if (n > 0)
-        (void)hs_ctl_conn_send(ctl, c, reply, (size_t)n);
+        (void)hs_ctl_conn_send(ctl, listener, reply, (size_t)n);
 }
 
 /* The words a start that did not take deserves, in one place: a .mount start
@@ -221,18 +242,22 @@ bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
     return true;
 }
 
-void hs_ctl_drop_waits(struct hs_control *ctl, const struct conn *c)
+void hs_ctl_detach_jobs(struct hs_control *ctl, const struct conn *c)
 {
     size_t i;
 
-    for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
-        if (ctl->waits[i].used && ctl->waits[i].c == c) {
-            /* Nobody is left to read the answer. The operation keeps running:
-             * a closed connection is not a cancellation, only a stop request
-             * is (DESIGN 10.0.3). */
-            ctl->waits[i].used = false;
-            ctl->waits[i].c = NULL;
-        }
+    for (i = 0; i < HS_CTL_MAX_JOBS; i++) {
+        struct hs_job *j = &ctl->jobs[i];
+
+        if (!j->used || j->listener != c)
+            continue;
+        /* Nobody is left to read the answer. The job keeps running: a closed
+         * connection is not a cancellation, only a stop request is (DESIGN
+         * 10.0.3). Its answer is dropped when it comes, its outcome line is
+         * not -- which is the whole difference between a job and a reply. */
+        j->listener = NULL;
+        hs_log(HS_LOG_INFO, "job %lu %s %s: the client left, the job goes on",
+               j->id, job_verb(j->verb), j->unit);
     }
 }
 
@@ -256,16 +281,16 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
     size_t i;
 
     (void)sup;
-    for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
-        struct hs_ctl_wait *w = &ctl->waits[i];
+    for (i = 0; i < HS_CTL_MAX_JOBS; i++) {
+        struct hs_job *w = &ctl->jobs[i];
         char why[HS_CTL_LINE_MAX];
         bool ok;
 
-        if (!w->used || w->want != HS_CTL_WAIT_START ||
+        if (!w->used || w->want != HS_JOB_START ||
             strcmp(w->unit, svc->name) != 0)
             continue;
         if (w->cancelled) {
-            wait_answer(ctl, w, false, "the request was cancelled");
+            job_answer(ctl, w, false, "the request was cancelled");
             continue;
         }
         if (svc->park.used || svc->rt.state == HS_SVC_STARTING ||
@@ -280,11 +305,11 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
          * `hs_ctl_start_ok()`. */
         if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
             !hs_state_is_failed(&svc->rt)) {
-            wait_answer(ctl, w, false, "the start was cancelled by a stop");
+            job_answer(ctl, w, false, "the start was cancelled by a stop");
             continue;
         }
         ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
-        wait_answer(ctl, w, ok, ok ? "ok" : why);
+        job_answer(ctl, w, ok, ok ? "ok" : why);
     }
 }
 
@@ -307,12 +332,12 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
      * sees it.
      *
      * Walking also bounds the restart path: a waiter that turns into a start
-     * (HS_CTL_WAIT_RESTART, -EINPROGRESS from the unmount's child handing over
+     * (HS_JOB_RESTART, -EINPROGRESS from the unmount's child handing over
      * to the mount's) stays in its slot, but the cursor has passed it, so this
      * round cannot pick it up again and call itself in a loop.
      */
-    for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
-        struct hs_ctl_wait *w = &ctl->waits[i];
+    for (i = 0; i < HS_CTL_MAX_JOBS; i++) {
+        struct hs_job *w = &ctl->jobs[i];
         char why[HS_CTL_LINE_MAX];
 
         if (!w->used || strcmp(w->unit, svc->name) != 0)
@@ -322,28 +347,28 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
              * cancelled: without this the settle sink would run it anyway, and
              * a cancelled `restart` would be exactly the restart it asked not
              * to be. */
-            wait_answer(ctl, w, false, "the request was cancelled");
+            job_answer(ctl, w, false, "the request was cancelled");
             continue;
         }
-        if (w->want == HS_CTL_WAIT_RESTART) {
+        if (w->want == HS_JOB_RESTART) {
             int rc;
 
             /* The unmount settled; the start is the second half of the same
              * request, and it waits the same way. */
-            w->want = HS_CTL_WAIT_START;
+            w->want = HS_JOB_START;
             rc = hs_ctl_do_start(ctl, svc->name, why, sizeof(why));
             if (rc == -EINPROGRESS)
                 continue;
-            wait_answer(ctl, w, rc == 0, rc == 0 ? "ok" : why);
+            job_answer(ctl, w, rc == 0, rc == 0 ? "ok" : why);
             continue;
         }
-        if (w->want == HS_CTL_WAIT_START) {
+        if (w->want == HS_JOB_START) {
             bool ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
 
-            wait_answer(ctl, w, ok, ok ? "ok" : why);
+            job_answer(ctl, w, ok, ok ? "ok" : why);
             continue;
         }
-        wait_answer(ctl, w, true, "ok");
+        job_answer(ctl, w, true, "ok");
     }
 }
 
@@ -372,19 +397,19 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
 int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
                       size_t cap)
 {
-    struct hs_ctl_wait *w = NULL;
+    struct hs_job *w = NULL;
     struct hs_service *svc;
     size_t i;
     size_t k;
 
-    for (i = 0; i < HS_CTL_MAX_CONNS; i++)
-        if (ctl->waits[i].used && ctl->waits[i].job == job)
-            w = &ctl->waits[i];
+    for (i = 0; i < HS_CTL_MAX_JOBS; i++)
+        if (ctl->jobs[i].used && ctl->jobs[i].id == job)
+            w = &ctl->jobs[i];
     if (!w) {
         (void)snprintf(why, cap, "no such job");
         return -ENOENT;
     }
-    if (w->verb == HS_CTL_WAIT_STOP) {
+    if (w->verb == HS_JOB_STOP) {
         (void)snprintf(why, cap, "a stop is not cancelled, it is answered");
         return -EPERM;
     }
@@ -393,18 +418,18 @@ int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
         (void)snprintf(why, cap, "no such unit");
         return -ENOENT;
     }
-    if (w->want == HS_CTL_WAIT_START && w->queued && svc->park.used) {
+    if (w->want == HS_JOB_START && w->queued && svc->park.used) {
         char unit[HS_SERVICE_NAME_MAX];
 
         (void)snprintf(unit, sizeof(unit), "%s", w->unit);
         (void)hs_supervisor_stop(svc->sup, svc);
-        for (k = 0; k < HS_CTL_MAX_CONNS; k++) {
-            struct hs_ctl_wait *o = &ctl->waits[k];
+        for (k = 0; k < HS_CTL_MAX_JOBS; k++) {
+            struct hs_job *o = &ctl->jobs[k];
 
-            if (!o->used || o->want != HS_CTL_WAIT_START || !o->queued ||
+            if (!o->used || o->want != HS_JOB_START || !o->queued ||
                 strcmp(o->unit, unit) != 0)
                 continue;
-            wait_answer(ctl, o, false, "the request was cancelled");
+            job_answer(ctl, o, false, "the request was cancelled");
         }
         return 0;
     }
