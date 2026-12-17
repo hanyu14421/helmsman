@@ -57,6 +57,37 @@ static int load(struct fixture *f, const char *name, const char *text,
                                    err, cap);
 }
 
+/* TimeoutStartSec= is a property of the STARTING state, so it has three
+ * answers and they must stay three: not written is the 90s default, a written
+ * 0s is no deadline at all, a number is that number. The loader is where that
+ * distinction either survives or is lost. */
+static void test_start_budget_tri_state(void)
+{
+    static const struct {
+        const char *line;
+        uint64_t expect;
+    } cases[] = {
+        { "", HS_START_TIMEOUT_UNSET },
+        { "TimeoutStartSec=0s\n", 0 },
+        { "TimeoutStartSec=45s\n", 45000 },
+    };
+    size_t i;
+
+    for (i = 0; i < HS_ARRAY_LEN(cases); i++) {
+        char text[160];
+        struct hs_service_config cfg;
+        struct hs_diag_list diags;
+
+        (void)snprintf(text, sizeof(text),
+                       "[Service]\nReady=pid\nRun=/bin/true\n%s",
+                       cases[i].line);
+        hs_service_config_init(&cfg);
+        HS_EQ_I64(hs_unit_load(text, strlen(text), &cfg, &diags), 0);
+        HS_EQ_U64(cfg.start_timeout_ms, cases[i].expect);
+        hs_service_config_free(&cfg);
+    }
+}
+
 static void test_load_and_unload(void)
 {
     struct fixture f;
@@ -357,6 +388,7 @@ static void test_restart_limit_floor(void)
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
+        { "start-budget-tri-state", test_start_budget_tri_state },
         { "load-and-unload", test_load_and_unload },
         { "parse-refusal", test_parse_refusal },
         { "unload-refusals", test_unload_refusals },

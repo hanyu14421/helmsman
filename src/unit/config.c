@@ -37,7 +37,7 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->stdin_type = HS_STDIN_NULL;
     cfg->restart_delay_ms = 200;
     cfg->restart_interval_ms = 60000;
-    cfg->start_timeout_ms = 90000;
+    cfg->start_timeout_ms = HS_START_TIMEOUT_UNSET;
     cfg->kill_signal = SIGTERM;
     /* dinit's behavior, not systemd's: a stop reaches the process it started
      * and nothing else, unless the unit asks for the group. */

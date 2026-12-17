@@ -107,28 +107,30 @@ void hs_service_deadline_kill_wait(struct hs_service *svc)
  * the time its own unit allowed is a service that will never finish, and it is
  * holding the boot.
  *
- * Ready=pid is the one case where a budget of zero cannot mean "no
- * deadline". A oneshot with no budget is a command the author wants to run to
- * its end, however long that is; a forking unit with no budget is a start
- * waiting for a pid file that may never be written, and a wait with no clock
- * at either end is a unit stuck in STARTING until somebody notices by hand.
- * Ninety seconds is systemd's default start budget, so a unit that said
- * nothing gets the answer it would have got there (DESIGN 10.0.10). */
-#define HS_FORKING_START_BUDGET_MS 90000u
+ * The budget belongs to the state, not to the shape: every service that is
+ * STARTING has one, whether it is waiting for an exit, for READY=1, for a pid
+ * file, or for its own RunAfter= commands to finish. So the clock is armed at
+ * one place, from one number, and `TimeoutStartSec=0` means the same thing for
+ * all of them: no deadline at all.
+ *
+ * That is why the field is tri-state. "Not written" is not the same answer as
+ * "written as 0", and the difference used to be papered over by special-casing
+ * Ready=pid here -- which made one shape keep a deadline its author had just
+ * removed. HS_START_TIMEOUT_UNSET is the third value; 90s is systemd's default
+ * budget, so a unit that said nothing gets what it would have got there
+ * (DESIGN 10.0.10). */
+#define HS_DEFAULT_START_BUDGET_MS 90000u
 
-static uint64_t start_budget_ms(const struct hs_service *svc)
+uint64_t hs_service_start_budget_ms(const struct hs_service *svc)
 {
-    if (svc->cfg.start_timeout_ms == 0) {
-        if (svc->cfg.type != HS_SVC_TYPE_FORKING)
-            return 0; /* 0 is "no deadline", not "immediately" */
-        return HS_FORKING_START_BUDGET_MS;
-    }
-    return svc->cfg.start_timeout_ms;
+    if (svc->cfg.start_timeout_ms == HS_START_TIMEOUT_UNSET)
+        return HS_DEFAULT_START_BUDGET_MS;
+    return svc->cfg.start_timeout_ms; /* 0 is "no deadline", not "immediately" */
 }
 
 void hs_service_deadline_start(struct hs_service *svc)
 {
-    uint64_t ms = start_budget_ms(svc);
+    uint64_t ms = hs_service_start_budget_ms(svc);
 
     if (ms == 0)
         return;
@@ -157,7 +159,8 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
     if (svc->rt.state != HS_SVC_STARTING)
         return;
     hs_log(HS_LOG_WARN, "service %s: still starting after %llu ms, ending it",
-           svc->name, (unsigned long long)start_budget_ms(svc));
+           svc->name,
+           (unsigned long long)hs_service_start_budget_ms(svc));
     (void)hs_state_apply(&svc->rt, HS_EV_START_TIMEOUT, NULL);
     if (svc->pid > 0) {
         /* Whatever the kill answers, the next exit of this pid is the one we
@@ -183,7 +186,7 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
          * and the record that says "timed out". */
         hs_log(HS_LOG_WARN,
                "service %s: no pid in %s after %llu ms", svc->name,
-               svc->cfg.pid_file, (unsigned long long)start_budget_ms(svc));
+               svc->cfg.pid_file, (unsigned long long)hs_service_start_budget_ms(svc));
         hs_forking_forget(svc);
         hs_service_after_stop(svc);
     } else if (svc->start_post_pid > 0) {

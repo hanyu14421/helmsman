@@ -308,8 +308,10 @@ const struct hs_field hs_service_fields[] = {
       "wins: a manager that overrules `never` cannot be read off the file. A "
       "status named by both this and RestartPreventExitStatus= is prevented."),
     F("Service", "TimeoutStartSec", HS_FIELD_DURATION, start_timeout_ms, NULL,
-      "How long a oneshot may run before it is ended as timed out. "
-      "Default 90s."),
+      "How long the unit may stay starting, whichever shape it is: a oneshot "
+      "running to its end, a notify unit that has not sent READY=1, a forking "
+      "one whose pid file has not appeared, or a RunBefore=/RunAfter= command. "
+      "Default 90s. 0 means no deadline at all, for every shape."),
     F("Service", "KillSignal", HS_FIELD_SIGNAL, kill_signal, NULL,
       "The signal a stop sends first. Default SIGTERM. The escalation after "
       "TimeoutStopSec= is always SIGKILL: a stop has to be able to end, so "
@@ -403,9 +405,10 @@ const struct hs_field hs_service_fields[] = {
       "Services that should start this one: `enable` links this unit into "
       "each one's .wants/ directory, which is read at boot as Ask=.",
       HS_FIELD_FROM_SYSTEMD,
-      "the name must be a unit that gets loaded: a *.target is refused, since "
-      "there are no targets here, and a name that is never loaded leaves the "
-      "link unread"),
+      "there are no targets here: the loader accepts a *.target name and does "
+      "nothing with it, and `enable` refuses it outright -- a unit in the "
+      "directory starts at boot on its own (AtBoot=), so the link systemd "
+      "would write is one nothing reads"),
 };
 
 const size_t hs_service_field_count =

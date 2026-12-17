@@ -456,7 +456,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
             hs_service_after_stop(svc);
             return rc;
         }
-        if (svc->cfg.start_timeout_ms > 0)
+        if (hs_service_start_budget_ms(svc) > 0)
             hs_service_deadline_start(svc);
         hs_supervisor_report_state(svc);
         hs_deps_notify(sup);

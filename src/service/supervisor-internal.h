@@ -24,6 +24,10 @@
  * reaction cannot drift apart.
  */
 void hs_service_deadline_start(struct hs_service *svc);
+/* How long a STARTING service may stay STARTING: TimeoutStartSec= if it was
+ * written, the 90s default if it was not, 0 for "no deadline at all". One
+ * number for every ready shape -- the budget belongs to the state. */
+uint64_t hs_service_start_budget_ms(const struct hs_service *svc);
 void hs_service_deadline_stop(struct hs_service *svc);
 void hs_service_deadline_kill_wait(struct hs_service *svc);
 void hs_service_deadline_clear(struct hs_service *svc);

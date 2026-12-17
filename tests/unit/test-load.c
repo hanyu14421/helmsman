@@ -28,6 +28,9 @@ static void test_defaults(void)
     HS_EQ_I64(cfg.log_type, HS_LOG_NONE);
     HS_EQ_U64(cfg.restart_delay_ms, 200);
     HS_EQ_U64(cfg.stop_timeout_ms, 10000);
+    /* TimeoutStartSec= is tri-state: nobody wrote it, so the budget is the
+     * default -- which is not the same value as a written 0. */
+    HS_EQ_U64(cfg.start_timeout_ms, HS_START_TIMEOUT_UNSET);
     HS_EQ_I64(cfg.restart_limit, -1);
     HS_CHECK(cfg.auto_start);
     HS_CHECK(!cfg.run_as_console);

@@ -14,6 +14,8 @@
 
 /* mode_t: DirectoryMode= is a mode, not a string. */
 #include <sys/types.h>
+/* UINT64_MAX: HS_START_TIMEOUT_UNSET is one of the three answers. */
+#include <stdint.h>
 
 /* ---- INI -------------------------------------------------------------- */
 
@@ -276,6 +278,9 @@ struct hs_service_config {
     /* A run at least this long is not part of a restart burst: the counter
      * goes back to zero before the policy reads it. */
     uint64_t restart_interval_ms;
+    /* TimeoutStartSec=, tri-state: UNSET means the default budget, 0 means no
+     * deadline. The two are different answers and one shape cannot be allowed
+     * to quietly turn the second into the first. */
     uint64_t start_timeout_ms;
     uint64_t stop_timeout_ms;
     /* KillSignal=: what a stop sends before the escalation. Default SIGTERM.
@@ -421,6 +426,9 @@ int hs_service_config_clone(struct hs_service_config *dst,
 
 /* A limit that was not named: the key is absent, the manager's value stays. */
 #define HS_LIMIT_UNSET    (-1)
+/* TimeoutStartSec= has three answers, and 0 is one of them. The value nobody
+ * wrote is this one. */
+#define HS_START_TIMEOUT_UNSET UINT64_MAX
 /* `infinity`: stored as a marker, turned into RLIM_INFINITY at setrlimit(). */
 #define HS_LIMIT_INFINITY (-2)
 

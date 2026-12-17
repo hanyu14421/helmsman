@@ -25,6 +25,13 @@ static bool has_suffix(const char *s, const char *suffix)
     return n >= m && strcmp(s + n - m, suffix) == 0;
 }
 
+/* systemd's install world is built on targets; this one is not. A name ending
+ * in `.target` is still a legal pointer -- it is just a pointer to nothing. */
+static bool name_is_target(const char *name)
+{
+    return has_suffix(name, ".target");
+}
+
 /* out = "a/b"; -ENAMETOOLONG rather than a silently truncated path. */
 static int join2(char *out, size_t cap, const char *a, const char *b)
 {
@@ -344,6 +351,19 @@ int hs_unit_enable(const struct hs_unit_dirs *dirs, const char *name,
 
         if (w[0] == '\0' || strchr(w, '/') != NULL) {
             (void)snprintf(msg, cap, "WantedBy= names a bad unit: \"%s\"", w);
+            return -EINVAL;
+        }
+        /* No targets here. A real systemd unit almost always says
+         * `WantedBy=multi-user.target`, and the link it asks for would be
+         * created and then read by nobody: targets are not units this manager
+         * has, and boot is decided by AtBoot= alone. Refusing here keeps the
+         * tree honest -- an enable that prints "1 new link" and changes nothing
+         * is worse than an enable that says why it will not. */
+        if (name_is_target(w)) {
+            (void)snprintf(msg, cap,
+                           "%s: there are no targets: a unit in the directory "
+                           "starts at boot on its own (AtBoot=), so there is "
+                           "nothing to link this one into", w);
             return -EINVAL;
         }
         n = snprintf(dir, sizeof(dir), "%s/%s%s", dirs->etc, w,

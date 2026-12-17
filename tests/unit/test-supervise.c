@@ -411,6 +411,30 @@ static void test_notify_ready(void)
 
 /* A notify service that never says READY hits the same start budget a oneshot
  * does: the deadline is not a second mechanism. */
+/* The start budget is a property of STARTING, not of the ready shape: ready=pid
+ * used to get a private 90s even after TimeoutStartSec=0 said "no deadline".
+ * One number, three answers, no shape allowed to reinterpret them. */
+static void test_start_budget_ignores_shape(void)
+{
+    struct fixture f;
+    struct hs_service *svc;
+
+    HS_REQUIRE(fixture_open(&f));
+    svc = hs_service_create(f.sup, "budget");
+    HS_REQUIRE(svc != NULL);
+    svc->cfg.type = HS_SVC_TYPE_FORKING;
+
+    svc->cfg.start_timeout_ms = HS_START_TIMEOUT_UNSET;
+    HS_EQ_U64(hs_service_start_budget_ms(svc), 90000);
+    svc->cfg.start_timeout_ms = 0;
+    HS_EQ_U64(hs_service_start_budget_ms(svc), 0);
+    svc->cfg.start_timeout_ms = 5000;
+    HS_EQ_U64(hs_service_start_budget_ms(svc), 5000);
+
+    hs_supervisor_shutdown_force(f.sup);
+    fixture_close(&f);
+}
+
 static void test_notify_never_ready(void)
 {
     const char *helper = getenv("HS_NOTIFY_READY");
@@ -600,7 +624,8 @@ int main(int argc, char **argv)
         { "restart-cycle", test_restart_cycle },
         { "stop-escalates", test_stop_escalates },
         { "notify-ready", test_notify_ready },
-        { "notify-never-ready", test_notify_never_ready },
+        { "start-budget-ignores-shape", test_start_budget_ignores_shape },
+    { "notify-never-ready", test_notify_never_ready },
         { "restart-window", test_restart_window },
         { "stop-records-crash", test_stop_records_crash },
         { "start-timeout", test_start_timeout },

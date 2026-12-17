@@ -181,6 +181,14 @@ static void test_enable_refusals(void)
     HS_EQ_I64(hs_unit_enable(&dirs, "plain", &bad, msg, sizeof(msg)), -EINVAL);
     HS_CHECK(strstr(msg, "bad unit") != NULL);
     hs_strvec_clear(&bad);
+    /* The systemd install world points at targets; this one has none. Saying so
+     * is the point: an enable that wrote the link and printed "1 new link"
+     * would leave a link nothing reads, and boot is AtBoot='s decision anyway. */
+    HS_EQ_I64(hs_strvec_push_dup(&bad, "multi-user.target"), 0);
+    HS_EQ_I64(hs_unit_enable(&dirs, "plain", &bad, msg, sizeof(msg)), -EINVAL);
+    HS_CHECK(strstr(msg, "no targets") != NULL);
+    HS_CHECK(strstr(msg, "AtBoot=") != NULL);
+    hs_strvec_clear(&bad);
 }
 
 static void test_mask_unmask(void)

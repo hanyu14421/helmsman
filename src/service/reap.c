@@ -175,13 +175,13 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
              * process is gone. The start is not over -- the commands are
              * what it waits for now -- so put back what is left of the same
              * budget rather than a fresh one. */
-            if (svc->cfg.start_timeout_ms > 0) {
+            uint64_t budget = hs_service_start_budget_ms(svc);
+
+            if (budget > 0) {
                 uint64_t spent = hs_clock_monotonic_msec() - svc->started_ms;
 
                 hs_service_deadline_start_left(
-                    svc, spent >= svc->cfg.start_timeout_ms
-                             ? 1
-                             : svc->cfg.start_timeout_ms - spent);
+                    svc, spent >= budget ? 1 : budget - spent);
             }
             svc->start_post_status = st;
             sp = hs_start_post_begin(svc);

@@ -128,8 +128,8 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
      * state a start deadline can catch. */
     /* Already armed while RunBefore= ran: the budget covers the whole
      * start, and restarting it here would silently extend it. */
-    if (svc->rt.state == HS_SVC_STARTING && svc->cfg.start_timeout_ms > 0 &&
-        !svc->deadline)
+    if (svc->rt.state == HS_SVC_STARTING &&
+        hs_service_start_budget_ms(svc) > 0 && !svc->deadline)
         hs_service_deadline_start(svc);
     hs_supervisor_report_state(svc);
     hs_deps_notify(sup);

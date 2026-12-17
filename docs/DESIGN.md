@@ -232,7 +232,7 @@ struct hs_unit_dirs { const char *etc; const char *lib; };
 
 | 动词 | 做什么 | 拒绝什么 |
 |---|---|---|
-| `enable` | 对每个 `WantedBy=W` 建 `<etc>/W.wants/<unit>` | 单元不存在、被 mask、没有 `WantedBy=`、`W` 里有 `/` |
+| `enable` | 对每个 `WantedBy=W` 建 `<etc>/W.wants/<unit>` | 单元不存在、被 mask、没有 `WantedBy=`、`W` 里有 `/`、`W` 以 `.target` 结尾（没有 target，且 `AtBoot=` 已经决定开机） |
 | `disable` | 删掉 `<etc>/*.wants/<unit>` | 名字里有 `/`；"本来就没启用"是成功，不是错误 |
 | `mask` | `<etc>/<unit>` → `/dev/null` | 该位置是**真文件**时报 `real file` 并保持原样 |
 | `unmask` | 删掉指向 `/dev/null` 的链接 | 没被 mask 时返回成功 |
@@ -314,7 +314,7 @@ static inline bool is_failure(stopped_reason_t r) {
 | [Service] StandardOutput | own | 值域是自有的（none/console/pipe/file:/append:），systemd 的 journal、tty、socket 直接拒绝，不悄悄映射成 none |
 | [Service] StandardInput | own | inherit 是自有的；tty 归 RunAsConsole=，data 与 socket 是这里不做的通道交接 |
 | [Service] AtBoot | own | systemd 没有这个键：那边开机启动由 target 与 enable 链接驱动。这里目录里的单元开机就起，不需要 enable |
-| [Install] WantedBy | systemd | 名字必须是会被载入的单元：`*.target` 直接拒绝（没有 target），永远载入不了的名字让链接读不到 |
+| [Install] WantedBy | systemd | 这里没有 target：载入器接受 `*.target` 这个名字但什么也不做，`enable` 直接拒绝并说明"目录里的单元自己开机就起（`AtBoot=`），没有东西可链" |
 
 ### 6.5 三种写不下去的拼法，以及"说了要有人听见"
 
@@ -822,7 +822,9 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 ### 10.0.2 启动预算：`TimeoutStartSec=`
 
-`TimeoutStartSec=`（默认 90 秒，`0` 表示不设上限）只对 `oneshot` 有实际作用：`simple` 在 fork 之后立刻 `started`，`internal` 根本不起进程，两者都没有"还在启动"的窗口。`oneshot` 停在 `starting` 直到自己退出，所以它也是唯一会被启动预算抓住的形态。
+`TimeoutStartSec=` 是**这个状态的预算，不是某种形态的预算**：凡是停在 `starting` 的单元都有一条，无论它在等什么——`oneshot` 等自己退出、`notify` 等 `READY=1`、`pid` 等 pid 文件出现、任何形态等自己的 `RunBefore=`/`RunAfter=` 命令跑完。`spawn` 一旦 `execve` 成功就 `started`，`none` 不起进程，两者本来就没有"还在启动"的窗口，所以也谈不上预算。
+
+这个字段是**三态**，因为"没写"和"写了 0"是两个答案：没写 = 默认 90 秒（systemd 的默认启动预算），写了 `0` = 不设上限，写数字 = 那个数字。早先的实现把"没写"折进 `0`，再给 `Ready=pid` 单独补一个 90 秒，结果一个刚写了 `TimeoutStartSec=0` 的 forking 单元仍然被 90 秒砍掉——作者说的话被代码否掉了。现在只有一个数、一处 `hs_service_start_budget_ms()`，形态没有资格改写它。
 
 到点的动作是**先记账再动手**：`STARTING → STOPPED/timed-out`，然后 `SIGKILL`。顺序不能反——状态机必须对即将到来的那个退出预先有答案，否则 reap 只能按信号推原因，超时这件事就被抹掉了。选择 `SIGKILL` 而不是先 `SIGTERM` 再等：刚刚用完的就是这个服务自己的预算，再给一段宽限等于凭空发明第二个超时。reap 到这条退出时用 `start_timeout_reap` 跳过状态事件（状态已经有了答案），只把退出状态补进记录（日志因此能显示 `signal 9`），再走一次 `after_stop()` 让 `Restart=` 照常裁决。
 
@@ -996,7 +998,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 不是"发个信号试试、`ESRCH` 再说"：`kill()` 与"号被复用"之间存在窗口，而窗口里那一枪打死的是别人的进程。这是零容忍的一类错误，所以判据放在发信号之前。
 
-**等待用的是启动预算，不是第二只钟**。`TimeoutStartSec=0` 对别的类型是"不设预算"（一条想跑完的命令），对 forking 不能是这个意思：一个等 pid 文件的启动，若两头都没有钟，就永远停在 `starting`。所以 `0` 在这里被抬成 90 秒（systemd 的默认启动预算），到点仍由同一条启动 deadline 说话 `no pid in <file> after 90000 ms`、`timed-out`。这样"超时"只有一个定义、一处代码；forking 自己的重试只负责"再读一次文件"，不负责判断什么时候放弃。
+**等待用的是启动预算，不是第二只钟**。等 pid 文件的那段没有自己的定时器：`0` 写在这里就是"不设上限"，和别的形态同一个读法——写这个文件的人要么知道自己的 daemon 多快，要么明确要一直等，两种都是他的权利。到点仍由同一条启动 deadline 说话 `no pid in <file> after N ms`、`timed-out`；forking 自己的重试只负责"再读一次文件"，不负责判断什么时候放弃。
 
 **太晚就等于没有**。启动已经失败之后才写出来的 pid 文件不会被采纳：那个 daemon 对这一代启动来说是陌生人，单元状态保持 `failed`，之后的 stop 也不会因为文件里有号就发信号。容器里没有 cgroup 可收尾，所以它活着是"没人认领"，不是"被漏杀"——该收的只有已采纳的那一代。
 
