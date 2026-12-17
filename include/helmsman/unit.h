@@ -300,6 +300,12 @@ struct hs_service_config {
     long restart_limit;
     bool auto_start;
     bool run_as_console;
+    /* ExportPasswdVars=: hand the program the identity it was given -- USER,
+     * LOGNAME, HOME, SHELL, UID, GID -- in the layer between the manager's
+     * environment and the unit's own Environment=. On by default: a service
+     * that reads $HOME to find its configuration must find the user's, and a
+     * program that checks $UID must see the id it actually runs as. */
+    bool export_passwd_vars;
     /* RemainAfterExit=: a oneshot that exits 0 stays "started" with no
      * process, until it is stopped on purpose. Its ExecStop= is then the
      * only thing that ever undoes what it did. */

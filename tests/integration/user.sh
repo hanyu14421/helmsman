@@ -44,7 +44,7 @@ Type=simple
 User=nobody
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/who.log
-ExecStart=/bin/sh -c 'id -un; id -gn; echo "HOME=\$HOME"; echo "USER=\$USER"; sleep 300'
+ExecStart=/bin/sh -c 'id -un; id -gn; echo "HOME=\$HOME"; echo "USER=\$USER"; env | grep -E "^(UID|GID|SHELL)="; sleep 300'
 UNIT
 
 cat >"$units/private.service" <<UNIT
@@ -77,6 +77,18 @@ User=1000001
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/bare.log
 ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; grep "^Groups:" /proc/self/status; sleep 300'
+UNIT
+
+# ExportPasswdVars=no: the whole passwd layer is skipped, not half of it. The
+# program sees the manager's HOME, which is how "not injected" is visible.
+cat >"$units/plain.service" <<UNIT
+[Service]
+Type=simple
+User=nobody
+ExportPasswdVars=no
+TimeoutStopSec=5s
+StandardOutput=append:$wrk/plain.log
+ExecStart=/bin/sh -c 'echo "HOME=\$HOME"; echo "SHELL=\$SHELL"; env | grep -c "^UID=" || true; sleep 300'
 UNIT
 
 cat >"$units/ghost.service" <<UNIT
@@ -142,6 +154,17 @@ grep -qx "$(id -gn nobody)" "$wrk/who.log" ||
     fail "the program did not take the user's primary group"
 grep -q "^HOME=" "$wrk/who.log" ||
     fail "HOME= was not set for the user"
+nobody_uid=$(id -u nobody)
+nobody_gid=$(id -g nobody)
+grep -qx "UID=$nobody_uid" "$wrk/who.log" ||
+    fail "UID= was not the id the program runs as: $(cat "$wrk/who.log")"
+grep -qx "GID=$nobody_gid" "$wrk/who.log" ||
+    fail "GID= was not the group the program runs as: $(cat "$wrk/who.log")"
+nobody_shell=$(getent passwd nobody | cut -d: -f7)
+if [ -n "$nobody_shell" ]; then
+    grep -qx "SHELL=$nobody_shell" "$wrk/who.log" ||
+        fail "SHELL= was not the account's shell: $(cat "$wrk/who.log")"
+fi
 
 wait_state "private.service=started"
 i=0
@@ -162,6 +185,21 @@ while [ ! -s "$wrk/override.log" ]; do
 done
 grep -qx "HOME=/declared" "$wrk/override.log" ||
     fail "Environment= did not win over the injected HOME: $(cat "$wrk/override.log")"
+
+wait_state "plain.service=started"
+i=0
+while [ ! -s "$wrk/plain.log" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "plain.service wrote nothing"
+    sleep 0.05
+done
+grep -qx "HOME=/root" "$wrk/plain.log" ||
+    fail "ExportPasswdVars=no still injected HOME=: $(cat "$wrk/plain.log")"
+if [ -n "$nobody_shell" ] && grep -qx "SHELL=$nobody_shell" "$wrk/plain.log"; then
+    fail "ExportPasswdVars=no still exported the account's SHELL=: $(cat "$wrk/plain.log")"
+fi
+[ "$(sed -n 3p "$wrk/plain.log")" = "0" ] ||
+    fail "ExportPasswdVars=no still exported UID=: $(cat "$wrk/plain.log")"
 
 wait_state "bare.service=started"
 i=0
@@ -186,5 +224,6 @@ grep -qE '^Groups:[[:space:]]*$' "$wrk/bare.log" ||
 "$ctl" --socket="$ctl_sock" stop who.service >/dev/null 2>&1 || true
 "$ctl" --socket="$ctl_sock" stop private.service >/dev/null 2>&1 || true
 "$ctl" --socket="$ctl_sock" stop override.service >/dev/null 2>&1 || true
+"$ctl" --socket="$ctl_sock" stop plain.service >/dev/null 2>&1 || true
 
 echo "user: ok"

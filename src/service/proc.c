@@ -213,30 +213,37 @@ static void child_env_extra(const char *extra, int err_fd)
     }
 }
 
-/* HOME=, USER= and LOGNAME= as the user the program will be: a service that
- * reads $HOME to find its configuration must find the user's, not the
- * manager's. Called after the manager's environment (which exports root's
- * HOME to every child) and before Environment=, whose values win: what the
- * unit writes is the last word. */
-static void child_cred_env(const struct hs_cred *cred, int err_fd)
+/* HOME=, USER=, LOGNAME=, SHELL=, UID= and GID= as the user the program will
+ * be: a service that reads $HOME to find its configuration must find the
+ * user's, not the manager's, and a program that tests $UID must see the id it
+ * actually runs as. Called after the manager's environment (which exports
+ * root's HOME to every child) and before Environment=, whose values win: what
+ * the unit writes is the last word. ExportPasswdVars=no skips the whole layer
+ * rather than half of it. */
+static void child_cred_env(const struct hs_cred *cred, bool export_vars,
+                           int err_fd)
 {
-    char numeric[16];
+    char uid_s[16];
+    char gid_s[16];
     const char *who;
 
-    if (!cred || !cred->drop_user)
+    if (!cred || !cred->drop_user || !export_vars)
         return;
+    (void)snprintf(uid_s, sizeof(uid_s), "%lu", (unsigned long)cred->uid);
+    (void)snprintf(gid_s, sizeof(gid_s), "%lu", (unsigned long)cred->gid);
     /* An empty name is a numeric id with no passwd entry. The environment
      * still has to say something, and the digits are the only true answer --
      * but they are used here and nowhere else, because USER= is a label while
      * initgroups() is a lookup. */
-    if (cred->name[0]) {
-        who = cred->name;
-    } else {
-        (void)snprintf(numeric, sizeof(numeric), "%lu", (unsigned long)cred->uid);
-        who = numeric;
-    }
+    who = cred->name[0] ? cred->name : uid_s;
     if (setenv("HOME", cred->home, 1) != 0 || setenv("USER", who, 1) != 0 ||
-        setenv("LOGNAME", who, 1) != 0)
+        setenv("LOGNAME", who, 1) != 0 || setenv("UID", uid_s, 1) != 0 ||
+        setenv("GID", gid_s, 1) != 0)
+        hs_child_fail(err_fd, errno);
+    /* The account's shell, and only when the entry has one: exporting an empty
+     * SHELL= would be a claim the passwd entry never made, and inventing a
+     * default would pick a shell for a service account that has none. */
+    if (cred->shell[0] && setenv("SHELL", cred->shell, 1) != 0)
         hs_child_fail(err_fd, errno);
 }
 
@@ -246,7 +253,7 @@ static void child_env(const struct hs_cred *cred,
                       int err_fd)
 {
     child_env_layer(manager_env, err_fd);
-    child_cred_env(cred, err_fd);
+    child_cred_env(cred, cfg->export_passwd_vars, err_fd);
     child_env_layer(&cfg->environment, err_fd);
     child_env_extra(extra, err_fd);
 }

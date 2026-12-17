@@ -56,6 +56,10 @@ void hs_service_config_init(struct hs_service_config *cfg)
     cfg->restart_limit = -1;
     cfg->auto_start = true;
     cfg->run_as_console = false;
+    /* The identity the program is given is also the identity it reads back.
+     * A program that tests $UID to decide whether it is privileged must not
+     * see the manager's. */
+    cfg->export_passwd_vars = true;
     /* A trigger is "set" only when the file says so; zero is a legal offset. */
     cfg->on_boot_ms = UINT64_MAX;
     cfg->on_active_ms = UINT64_MAX;
