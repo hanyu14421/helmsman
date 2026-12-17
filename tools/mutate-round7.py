@@ -49,7 +49,7 @@ MUTATIONS = [
         "                mark_failed(sup, svc);",
         "            } else if (false) {\n"
         "                mark_failed(sup, svc);",
-        "gate-stress.sh",
+        "gate-stress.sh+deps-stress.sh",
     ),
     (
         # After= read and ignored: the ordering hold never parks anybody.
@@ -57,7 +57,7 @@ MUTATIONS = [
         "src/service/gate.c",
         "        if (ordering_hold(svc->ord[i]))",
         "        if (ordering_hold(svc->ord[i]) && false)",
-        "gate-stress.sh",
+        "gate-stress.sh+deps-stress.sh",
     ),
     (
         # The window a stop opens, announced to nobody: the transition happens,
@@ -71,6 +71,28 @@ MUTATIONS = [
         "    if (false)\n"
         "        hs_supervisor_report_state(svc);",
         "subscribe.sh",
+    ),
+    (
+        # Two files deleted together: the required one is asked first, refused
+        # by an edge whose owner is still in the table, and never asked again.
+        # One unit whose file is gone survives the rescan.
+        "vanish-batch-stops-at-the-first-refusal",
+        "src/service/units.c",
+        "        if (strcmp(why, \"still required by another unit\") == 0 &&\n"
+        "            hs_strvec_push_dup(&later, gone.items[i]) == 0)\n"
+        "            continue;",
+        "        if (false)\n"
+        "            continue;",
+        "mask-lifecycle.sh",
+    ),
+    (
+        # The reload's unload announces to the parked starts in the middle of
+        # the scan, before the scan has finished deciding what exists.
+        "unload-notifies-while-loading",
+        "src/service/loading.c",
+        "    if (!sup->loading)\n        hs_deps_notify(sup);\n    return 0;",
+        "    hs_deps_notify(sup);\n    return 0;",
+        "unit:test-loading",
     ),
     (
         # A mount's state word with a service's reason: "unmounting (ok)" about

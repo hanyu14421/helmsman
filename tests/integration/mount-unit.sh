@@ -21,7 +21,7 @@ if [ "${1:-}" != "--inside" ]; then
         # asked anything -- and the mutation job, which judges by this script,
         # read that as a mutation caught. A test that did not run must not be
         # the same colour as one that passed.
-        echo "mount-unit: skipped (no unprivileged user+mount namespace)" >&2
+        echo "SKIP mount-unit: no unprivileged user+mount namespace" >&2
         exit 77
     fi
     exec unshare -Urm sh "$0" --inside "$@"

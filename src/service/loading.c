@@ -399,8 +399,15 @@ int hs_supervisor_unload(struct hs_supervisor *sup, const char *name,
     hs_log(HS_LOG_NOTICE, "service %s: unloaded", svc->name);
     hs_supervisor_forget(sup, svc);
     /* The name may come back with a different shape; nothing may keep a
-     * pointer to the old edges. */
+     * pointer to the old edges. The linking is not optional even in the middle
+     * of a rescan: forget() frees the service and leaves every edge that named
+     * it pointing at freed memory, so the table is not walkable until the graph
+     * is rebuilt from the configurations. Only the notify waits -- going
+     * through the parked starts on a table that is half re-read is how a
+     * rescan starts something the rescan itself is about to change. The
+     * rescan notifies once, at the end. */
     (void)hs_supervisor_link_deps(sup);
-    hs_deps_notify(sup);
+    if (!sup->loading)
+        hs_deps_notify(sup);
     return 0;
 }

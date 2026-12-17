@@ -332,13 +332,38 @@ static size_t drop_vanished(struct hs_supervisor *sup,
         if (hs_strvec_push_dup(&gone, svc->name) != 0)
             break;
     }
+    struct hs_strvec later = { NULL, 0 };
+
     for (i = 0; i < gone.len; i++) {
         char why[128];
 
-        if (hs_supervisor_unload(sup, gone.items[i], why, sizeof(why)) == 0)
+        if (hs_supervisor_unload(sup, gone.items[i], why, sizeof(why)) == 0) {
             removed++;
-        else
-            hs_log(HS_LOG_WARN, "service %s: kept: %s", gone.items[i], why);
+            continue;
+        }
+        /* "Still required" is a verdict about the graph as it was a moment
+         * ago. Two files deleted together can hold each other up: the one that
+         * is required goes first in the list and is refused by an edge whose
+         * owner is about to be freed. Asking again after the rest of the batch
+         * is gone is the only way to drop both, and the edges are rebuilt
+         * between the two passes because forget() leaves them dangling. */
+        if (strcmp(why, "still required by another unit") == 0 &&
+            hs_strvec_push_dup(&later, gone.items[i]) == 0)
+            continue;
+        hs_log(HS_LOG_WARN, "service %s: kept: %s", gone.items[i], why);
+    }
+    if (later.len) {
+        (void)hs_supervisor_link_deps(sup);
+        for (i = 0; i < later.len; i++) {
+            char why[128];
+
+            if (hs_supervisor_unload(sup, later.items[i], why, sizeof(why)) == 0)
+                removed++;
+            else
+                hs_log(HS_LOG_WARN, "service %s: kept: %s", later.items[i],
+                       why);
+        }
+        hs_strvec_clear(&later);
     }
     hs_strvec_clear(&gone);
     return removed;

@@ -26,7 +26,7 @@ if [ "${1:-}" != "--inside" ]; then
     if ! unshare -Urm true 2>/dev/null; then
         # 77: skipped, not passed. Exiting 0 here told CI that five mount
         # questions had been answered on a machine where none were asked.
-        echo "mount-async: skipped (no unprivileged user+mount namespace)" >&2
+        echo "SKIP mount-async: no unprivileged user+mount namespace" >&2
         exit 77
     fi
     exec unshare -Urm sh "$0" --inside "$@"

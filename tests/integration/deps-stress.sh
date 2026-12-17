@@ -108,14 +108,25 @@ settle() {
     done
 }
 
-# The order the units appear in `marks` decides cells 1 and 3: it is written by
-# the units themselves, at the moment each one's shell began running.
-position() {
-    awk -v n="$1" '$0 == n { print NR; exit }' "$marks"
-}
-
+# How many times a unit's shell began running, from the file the units
+# themselves write. This is the only honest source for "started twice": a
+# sample of the manager's view can miss a second start that happened between
+# two reads.
 count() {
     awk -v n="$1" '$0 == n { c++ } END { print c + 0 }' "$marks"
+}
+
+# Where the *manager* put a unit's start, in its own log. Ordering is a promise
+# about this line and nothing else: `After=` says the manager will not start
+# this unit until the other one is started, so the order of the two `started`
+# lines is the claim being tested. It is *not* a promise about which payload ran
+# first -- between the manager's fork and the child's first write there is an
+# exec and a shell to schedule, so on a fast machine two layers can swap places
+# in `marks` while the manager did exactly what it promised. That is not a bug
+# in the manager, and a test that reads it as one fails on somebody else's CPU
+# (it did, on the 24.04 cell: marks said d, c, a, b while the log said d, c, b, a).
+started_at() {
+    awk -v n="service $1.service: started" 'index($0, n) { print NR; exit }' "$log"
 }
 
 # ---- 1. four layers, both kinds of edge -------------------------------------
@@ -131,20 +142,20 @@ settle layer_d.service started
 for u in layer_a layer_b layer_c layer_d; do
     [ "$(count "$u")" = 1 ] || fail "$u started $(count "$u") times: $(cat "$marks")"
 done
-pos_d=$(position layer_d)
-pos_c=$(position layer_c)
-pos_b=$(position layer_b)
-pos_a=$(position layer_a)
+pos_d=$(started_at layer_d)
+pos_c=$(started_at layer_c)
+pos_b=$(started_at layer_b)
+pos_a=$(started_at layer_a)
 [ -n "$pos_d" ] && [ -n "$pos_c" ] && [ -n "$pos_b" ] && [ -n "$pos_a" ] ||
-    fail "a layer never ran: $(cat "$marks")"
+    fail "a layer was never started: $(cat "$marks")"
 grep -q "which is not defined" "$log" &&
     fail "a name that is loaded was reported as undefined: $(grep "is not defined" "$log" | head -3)"
 [ "$pos_d" -lt "$pos_c" ] ||
-    fail "the requirement ran after the unit that requires it: $(cat "$marks")"
+    fail "the requirement was started after the unit that requires it (d $pos_d, c $pos_c): $(cat "$marks")"
 [ "$pos_c" -lt "$pos_b" ] ||
     fail "After= did not hold: c at $pos_c, b at $pos_b: $(cat "$marks")"
 [ "$pos_b" -lt "$pos_a" ] ||
-    fail "the second requirement edge did not hold: $(cat "$marks")"
+    fail "the second edge did not hold (b $pos_b, a $pos_a): $(cat "$marks")"
 stop_manager
 
 # ---- 2. failure travels up the requirement chain ----------------------------
@@ -198,14 +209,15 @@ while [ "$i" -lt 12 ]; do
         fail "w$i started $(count "w$i") times: $(cat "$marks")"
     i=$((i + 1))
 done
-pos_slow=$(position slow)
+# Same reading as cell 1: the manager's own start line, not the payload's.
+pos_slow=$(started_at slow)
 i=0
 while [ "$i" -lt 12 ]; do
-    pos_w=$(position "w$i")
+    pos_w=$(started_at "w$i")
     [ -n "$pos_slow" ] && [ -n "$pos_w" ] ||
-        fail "a waiter or the requirement never ran: $(cat "$marks")"
+        fail "a waiter or the requirement was never started: $(cat "$marks")"
     [ "$pos_slow" -lt "$pos_w" ] ||
-        fail "w$i ran before the requirement it waits for: $(cat "$marks")"
+        fail "w$i was started before the requirement it waits for: $(cat "$marks")"
     i=$((i + 1))
 done
 stop_manager

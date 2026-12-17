@@ -177,4 +177,36 @@ else
     ctl_do reload || fail "reload after restoring permissions failed"
 fi
 
+# 6. Two files deleted together, one requiring the other, both go. The batch
+# is read in table order, so the required one is asked first and refused by an
+# edge whose owner is still in the table; a rescan that stops at that verdict
+# leaves a unit nobody on disk can explain. The two-pass answer is what makes
+# "both files are gone" mean "both units are gone".
+cat >"$units/pair_a.service" <<UNIT
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+AutoStart=no
+ExecStart=/bin/true
+UNIT
+cat >"$units/pair_b.service" <<UNIT
+[Unit]
+Requires=pair_a.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+AutoStart=no
+ExecStart=/bin/true
+UNIT
+ctl_do reload || fail "loading the pair failed: $(cat "$wrk/out")"
+rm -f "$units/pair_a.service" "$units/pair_b.service"
+ctl_do reload || fail "the reload that drops the pair failed: $(cat "$wrk/out")"
+ctl_do list || fail "the manager is not answering"
+grep -q "pair_a.service=\|pair_b.service=" "$wrk/out" &&
+    fail "a unit whose file is gone survived the rescan: $(cat "$wrk/out")"
+grep -q "service pair_a.service: kept\|service pair_b.service: kept" \
+    "$wrk/mgr.log" &&
+    fail "a gone unit was kept: $(grep "pair_" "$wrk/mgr.log")"
+
 echo "mask-lifecycle: ok"
