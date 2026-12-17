@@ -53,7 +53,7 @@ MUTATIONS = [
         # claim that an attempt exists when none does.
         "queued-phase-read-as-running",
         "src/control/waits.c",
-        "        if (w->queued && svc && svc->start_pending) {",
+        "        if (w->queued && svc && svc->park.used) {",
         "        if (false) {",
         "stop-restart.sh",
     ),
@@ -124,11 +124,11 @@ MUTATIONS = [
         # any more. A stop that starts the unit.
         "park-survives-a-join",
         "src/service/supervise.c",
-        """    svc->start_pending = false;
+        """    (void)hs_service_unpark(svc);
     svc->waiting_deps = false;""",
         """    if (svc->stop_pid > 0)
         return 0;
-    svc->start_pending = false;
+    (void)hs_service_unpark(svc);
     svc->waiting_deps = false;""",
         "stop-restart.sh",
     ),
