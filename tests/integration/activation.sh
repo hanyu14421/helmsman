@@ -255,6 +255,10 @@ s.connect(sys.argv[1])' "$wrk/sconn.sock" || fail "could not connect to sconn.so
 sleep 0.3
 silent "activation sconn.service"
 wait_log "activation sconn.service cause=socket result=ok age="
+# A queued request is not a cancelled start, and the stop settling is not the
+# request's outcome: a line saying the start was cancelled by a stop would be
+# false about a start that is about to happen.
+silent 'activation sconn.service cause=socket result=failed'
 # Two lines are expected, not a duplicate: the connection was never accepted
 # (the activation was refused while the unit was going down), so the
 # level-triggered socket fires again once the service is back. The first line
