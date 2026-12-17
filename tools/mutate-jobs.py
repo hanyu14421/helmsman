@@ -189,8 +189,8 @@ MUTATIONS = [
         # never made and loses the one that was.
         "restart-says-start",
         "src/control/commands.c",
-        "                job->verb = HS_JOB_RESTART;",
-        "                (void)job;",
+        "                job->want = HS_JOB_START;",
+        "                job->want = HS_JOB_START;\n                job->verb = HS_JOB_START;",
         "mount-async.sh",
     ),
     (
