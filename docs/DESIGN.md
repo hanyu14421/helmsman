@@ -1282,13 +1282,15 @@ mount(2) 之前先问 hs_mount_unit_prepare()
         └ 已经挂着 → mounted(already)，一次系统调用都不发
 ```
 
-第三行是关键：**生成器不挂任何东西**。它只把"文件里有这一行"翻译成"这个单元存在"，挂载这件事仍然是 mount 单元的 start 做的事，而 start 的第一句就是"这里已经挂了吗"（§10.5 的 adopt）。于是同一次开机里 S5.5 挂完、单元收养，`mount(2)` 一次也不重复——`tests/integration/fstab-units.sh` 第 1 格断言的就是日志里那句 `not remounting`。
+第三行是关键：**生成器不挂任何东西**。它只把"文件里有这一行"翻译成"这个单元存在"，挂载这件事仍然是 mount 单元的 start 做的事，而 start 的第一句就是"这里已经挂了吗"（§10.5 的 adopt）。于是同一次开机里 S5.5 挂完、单元收养，`mount(2)` 一次也不重复——`tests/integration/fstab-units.sh` 第 1 格断言的是 `/dev/shm` 在 `mountinfo` 里的 mount id 前后不变（换 id 就是又挂了一层），而不是日志里某一句话的措辞：源名和类型是否一致由宿主机决定，id 由内核决定。
 
 **一行什么条件才会变成单元**：与 S5.5 的过滤完全同一套判据（`hs_fstab_skip_reason()`），因为两处要回答的是同一个问题。`/` 归 S5、`swap` 归 swapon、`noauto` 是文件自己说的"不是现在"、`_netdev`/nfs 等网络文件系统此时还没有网络、`/proc` `/sys` `/dev` `/run` 归 S1–S4。跳过都留一行 INFO，说明是哪一条理由跳的——静默跳过会让"我的 fstab 为什么没生效"变成一次考古。
 
 **单元名 = `Where=` 的转义 + `.mount`**（`hs_unit_name_escape()`，与文件名、cgroup 叶子名同一份实现）。名字来自路径这件事是加载期强制的（§10.5），生成器只是遵守它：所以生成出来的单元名与手写文件名能被同一套规则认，`RequiresMountsFor=/dev/shm` 也就能找到 `dev-shm.mount`（第 2 格）。
 
 **单元文本只写四行**：`[Unit] Description=`、`[Mount] What= Where= Type= Options=`。没有 `[Install]`——单元存在是因为那一行存在，不是因为被 enable 过；`AutoStart=` 默认 yes 就是"开机挂上"，不另造开关。也没有 `TimeoutStartSec=`（§10.5 已说明挂载没有可等的东西）。
+
+**子挂载点先要父单元**：`/mnt/data/sub` 生成的单元带 `Requires=mnt-data.mount` 与 `After=mnt-data.mount`，父级取路径前缀最长的那一条。S5.5 早就这么做了（父挂失败时"`/mnt/nofail/child` 坐在 `/mnt/nofail` 下面"直接跳过）——单元是各自启动的，没有人告诉它这条前缀关系，它就会把子文件系统挂到本该被父文件系统盖住的那个目录上。第 5 格用一台不存在的设备证明：父挂失败，子单元记 `not started, a requirement failed`，一次 `mount(2)` 都不发生。
 
 **一行坏掉不拖累别的行**：`hs_supervisor_load_text()` 拒绝一行时，诊断按行号打出来，生成器记下最差返回值、继续下一行。整台机器因为 fstab 里一条写错的 `Options=` 就少挂 `/var` 是不可接受的——这条与 S5.5 对单个 `mount(2)` 失败的处理同一条规则。
 

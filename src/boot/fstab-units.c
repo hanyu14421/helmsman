@@ -48,10 +48,64 @@ static const char *skip_name(enum hs_fstab_skip why)
     return "unknown";
 }
 
+/* The nearest mount point above `where` that is itself a generated unit, or
+ * NULL. "Above" is a path prefix, so /mnt/data is the parent of /mnt/data/sub
+ * and /mnt/database is not: the boundary is the slash. The longest match wins
+ * when the file stacks three deep, because that is the mount the child lands
+ * inside. */
+static const struct hs_fstab_entry *mount_parent(const struct hs_fstab *f,
+                                                 const struct hs_fstab_entry *e)
+{
+    const struct hs_fstab_entry *best = NULL;
+    size_t i;
+
+    for (i = 0; i < f->len; i++) {
+        const struct hs_fstab_entry *p = &f->items[i];
+
+        if (p == e || strcmp(p->where, e->where) == 0)
+            continue;
+        if (!hs_fstab_under(e->where, p->where))
+            continue;
+        if (hs_fstab_skip_reason(p) != HS_FSTAB_MOUNT)
+            continue;
+        if (!best || strlen(p->where) > strlen(best->where))
+            best = p;
+    }
+    return best;
+}
+
+/* The parent's unit name, or the empty string: the text function takes a
+ * name, not an entry, so that the buffer it writes into is the caller's. */
+static const char *parent_name(const struct hs_fstab *f,
+                               const struct hs_fstab_entry *e, char *buf,
+                               size_t cap)
+{
+    const struct hs_fstab_entry *p = mount_parent(f, e);
+    char base[HS_FSTAB_WHERE_MAX];
+    int n;
+
+    buf[0] = '\0';
+    if (!p)
+        return buf;
+    if (!hs_unit_name_escape(p->where, base, sizeof(base)))
+        return buf;
+    n = snprintf(buf, cap, "%s.mount", base);
+    if (n < 0 || (size_t)n >= cap)
+        buf[0] = '\0';
+    return buf;
+}
+
 /* Mount unit text for one entry. Pure: the caller owns the buffers, and the
- * name comes back so the log line and the unit agree by construction. */
-int hs_fstab_unit_text(const struct hs_fstab_entry *e, char *name,
-                       size_t name_cap, char *text, size_t text_cap)
+ * name comes back so the log line and the unit agree by construction.
+ *
+ * `parent` is the name of the mount unit this entry sits inside, or NULL. It
+ * becomes Requires= and After=: a child of a mount that failed must not be
+ * mounted onto the directory the missing filesystem was supposed to cover,
+ * and the file already says the child belongs inside the parent. S5.5 skips
+ * such a line; a unit has to be told, because a unit is started on its own. */
+int hs_fstab_unit_text(const struct hs_fstab_entry *e, const char *parent,
+                       char *name, size_t name_cap, char *text,
+                       size_t text_cap)
 {
     char base[HS_FSTAB_WHERE_MAX];
     int n;
@@ -74,13 +128,16 @@ int hs_fstab_unit_text(const struct hs_fstab_entry *e, char *name,
     n = snprintf(text, text_cap,
                  "[Unit]\n"
                  "Description=Mount %s (from fstab)\n"
-                 "\n"
-                 "[Mount]\n"
+                 "%s%s%s%s"
+                 "\n[Mount]\n"
                  "What=%s\n"
                  "Where=%s\n"
                  "Type=%s\n"
                  "Options=%s\n",
-                 e->where, e->what, e->where, e->fstype, e->options);
+                 e->where,
+                 parent ? "Requires=" : "", parent ? parent : "",
+                 parent ? "\nAfter=" : "", parent ? parent : "", e->what,
+                 e->where, e->fstype, e->options);
     if (n < 0 || (size_t)n >= text_cap)
         return -ENAMETOOLONG;
     return 0;
@@ -120,6 +177,7 @@ int hs_fstab_generate(struct hs_supervisor *sup, const char *path,
     hs_fstab_order(&fstab);
     for (i = 0; i < fstab.len; i++) {
         const struct hs_fstab_entry *e = &fstab.items[i];
+        char parent[HS_FSTAB_WHERE_MAX + 16];
 
         /* The same filter the boot pass uses, and for the same reasons: the
          * root belongs to S5, swap to swapon, noauto is "not now", a network
@@ -132,8 +190,9 @@ int hs_fstab_generate(struct hs_supervisor *sup, const char *path,
                    e->where, skip_name(hs_fstab_skip_reason(e)));
             continue;
         }
-        if (hs_fstab_unit_text(e, name, sizeof(name), text,
-                               sizeof(text)) != 0) {
+        if (hs_fstab_unit_text(e, parent_name(&fstab, e, parent,
+                                              sizeof(parent)), name,
+                               sizeof(name), text, sizeof(text)) != 0) {
             hs_log(HS_LOG_WARN, "fstab: %s does not fit a unit name", e->where);
             continue;
         }

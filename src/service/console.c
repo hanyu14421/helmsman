@@ -60,9 +60,18 @@ void hs_child_console(int err_fd)
         hs_child_fail(err_fd, errno);
     if (ioctl(fd, TIOCSCTTY, 0) != 0)
         hs_child_fail(err_fd, errno);
+    /* gcc-13's analyzer reports "leak of descriptor dup2(fd, 0)": leaving 0/1/2
+     * open for the exec is the whole point of these three calls. */
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
     if (dup2(fd, STDIN_FILENO) < 0 || dup2(fd, STDOUT_FILENO) < 0 ||
         dup2(fd, STDERR_FILENO) < 0)
         hs_child_fail(err_fd, errno);
+#if defined(__GNUC__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
     if (fd > STDERR_FILENO)
         (void)close(fd);
 }

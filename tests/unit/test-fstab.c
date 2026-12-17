@@ -297,7 +297,8 @@ static void test_unit_text(void)
     snprintf(e.where, sizeof(e.where), "/var");
     snprintf(e.fstype, sizeof(e.fstype), "ext4");
     snprintf(e.options, sizeof(e.options), "defaults,noatime");
-    HS_EQ_I64(hs_fstab_unit_text(&e, name, sizeof(name), text, sizeof(text)),
+    HS_EQ_I64(hs_fstab_unit_text(&e, NULL, name, sizeof(name), text,
+                                 sizeof(text)),
               0);
     HS_EQ_STR(name, "var.mount");
     HS_CHECK(strstr(text, "[Unit]\n") == text);
@@ -311,18 +312,32 @@ static void test_unit_text(void)
     /* A nested mount point keeps its shape, so the name of the unit and the
      * directory it mounts cannot drift apart. */
     snprintf(e.where, sizeof(e.where), "/var/lib/docker");
-    HS_EQ_I64(hs_fstab_unit_text(&e, name, sizeof(name), text, sizeof(text)),
+    HS_EQ_I64(hs_fstab_unit_text(&e, NULL, name, sizeof(name), text,
+                                 sizeof(text)),
               0);
     HS_EQ_STR(name, "var-lib-docker.mount");
 
     /* Both buffers refuse to truncate: a half-written unit is a unit that
      * mounts somewhere else. */
-    HS_EQ_I64(hs_fstab_unit_text(&e, name, 4, text, sizeof(text)),
+    HS_EQ_I64(hs_fstab_unit_text(&e, NULL, name, 4, text, sizeof(text)),
               -ENAMETOOLONG);
-    HS_EQ_I64(hs_fstab_unit_text(&e, name, sizeof(name), text, 16),
+    HS_EQ_I64(hs_fstab_unit_text(&e, NULL, name, sizeof(name), text, 16),
               -ENAMETOOLONG);
-    HS_EQ_I64(hs_fstab_unit_text(NULL, name, sizeof(name), text, sizeof(text)),
-              -EINVAL);
+    HS_EQ_I64(
+        hs_fstab_unit_text(NULL, NULL, name, sizeof(name), text, sizeof(text)),
+        -EINVAL);
+
+    /* A child of another mount point requires and orders after it: the boot
+     * pass skips a child of a failed mount, and a unit that was handed the
+     * same line has to reach the same conclusion. */
+    snprintf(e.where, sizeof(e.where), "/mnt/data/sub");
+    HS_EQ_I64(hs_fstab_unit_text(&e, "mnt-data.mount", name, sizeof(name),
+                                 text, sizeof(text)),
+              0);
+    HS_EQ_STR(name, "mnt-data-sub.mount");
+    HS_CHECK(strstr(text, "Requires=mnt-data.mount\n") != NULL);
+    HS_CHECK(strstr(text, "After=mnt-data.mount\n") != NULL);
+    HS_CHECK(strstr(text, "[Mount]\n") != NULL);
 }
 
 int main(int argc, char **argv)

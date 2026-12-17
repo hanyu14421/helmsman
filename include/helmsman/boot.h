@@ -183,9 +183,13 @@ enum hs_fstab_skip hs_fstab_skip_reason(const struct hs_fstab_entry *e);
 /* The unit text one fstab line becomes: [Unit] Description, [Mount] What,
  * Where, Type, Options. `name` comes back as the unit name the rest of the tree
  * will use (hs_unit_name_escape() of Where plus .mount), so a log line and the
- * unit file cannot disagree. Pure: no syscalls, no allocation. */
-int hs_fstab_unit_text(const struct hs_fstab_entry *e, char *name,
-                       size_t name_cap, char *text, size_t text_cap);
+ * unit file cannot disagree. `parent` is the .mount unit this one sits inside,
+ * or NULL; when it is given the text requires and orders after it, so a child
+ * of a mount that failed is not mounted over the directory that mount was
+ * supposed to cover. Pure: no syscalls, no allocation. */
+int hs_fstab_unit_text(const struct hs_fstab_entry *e, const char *parent,
+                       char *name, size_t name_cap, char *text,
+                       size_t text_cap);
 
 /* Reads an fstab and loads one .mount unit per entry the boot pass would have
  * mounted. Runs after the boot stages, so a mount point that is already there

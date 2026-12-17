@@ -33,6 +33,12 @@ MUTATIONS = [
         '    n = snprintf(name, name_cap, "mount-%s.mount", base);',
     ),
     (
+        "child-does-not-require-its-parent",
+        "src/boot/fstab-units.c",
+        '                 parent ? "Requires=" : "", parent ? parent : "",',
+        '                 "", "",',
+    ),
+    (
         "generator-ignores-the-skip-reasons",
         "src/boot/fstab-units.c",
         "        if (hs_fstab_skip_reason(e) != HS_FSTAB_MOUNT) {",

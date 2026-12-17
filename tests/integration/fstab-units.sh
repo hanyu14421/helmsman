@@ -57,6 +57,8 @@ cat >"$fstab" <<FSTAB
 tmpfs /dev/shm tmpfs defaults 0 0
 tmpfs /dev/pts tmpfs defaults,noauto 0 0
 proc /proc proc defaults 0 0
+/dev/hs-no-such-device /mnt/hs-missing ext4 defaults 0 0
+tmpfs /mnt/hs-missing/child tmpfs defaults 0 0
 FSTAB
 
 cat >"$units/needs-shm.service" <<UNIT
@@ -68,6 +70,14 @@ Type=simple
 AutoStart=true
 ExecStart=/bin/sh -c 'sleep 300'
 UNIT
+
+# The mount id of /dev/shm, read from mountinfo. A second mount(2) over the
+# same point gets a new id, so comparing the two is a fact about the machine
+# rather than about which of the two "already there" messages the host's
+# mountinfo source name produced.
+shm_id() { awk '$5 == "/dev/shm" { print $1; exit }' /proc/self/mountinfo; }
+before=$(shm_id)
+[ -n "$before" ] || fail "/dev/shm is not a mount point on this host"
 
 sock=$wrk/control
 "$bin" --allow-non-pid1 --fstab="$fstab" --unit-dir="$units" \
@@ -89,8 +99,11 @@ grep -q "fstab: /dev/shm -> dev-shm.mount" "$log" ||
     fail "dev-shm.mount is not a unit: $(cat "$wrk/shm")"
 grep -q '^dev-shm.mount mounted' "$wrk/shm" ||
     fail "the generated mount unit is not mounted: $(cat "$wrk/shm")"
-grep -q "not remounting" "$log" ||
-    fail "the unit mounted a second layer over an existing mount point"
+after=$(shm_id)
+[ "$before" = "$after" ] ||
+    fail "the unit mounted a second layer over /dev/shm ($before -> $after)"
+grep -q "service dev-shm.mount: mounted (already)\|not remounting" "$log" ||
+    fail "the unit did not adopt the mount that was already there"
 
 # 2. A service that needs the path resolves to the generated unit.
 i=0
@@ -111,6 +124,37 @@ grep -q "proc.mount" "$wrk/all" &&
     fail "a unit was generated for /proc: $(cat "$wrk/all")"
 grep -q "fstab: /dev/pts is not a mount unit here (noauto)" "$log" ||
     fail "the noauto line was not reported as skipped"
+
+# 5. A child of a mount that failed is not mounted either. The boot pass
+#    skips it (its filesystem would land on whatever the missing one was
+#    supposed to cover); the unit was handed the same line, so it carries
+#    Requires= and After= and reaches the same conclusion. The device does not
+#    exist, so the parent fails for every uid, root included.
+i=0
+while :; do
+    grep -q "service mnt-hs-missing-child.mount: not started" "$log" && break
+    i=$((i + 1))
+    [ "$i" -gt 100 ] &&
+        fail "the child never gave up on its requirement: $(grep "hs-missing" "$log")"
+    sleep 0.05
+done
+grep -q "service mnt-hs-missing.mount: unmounted (" "$log" ||
+    fail "the parent did not fail: $(grep "hs-missing.mount:" "$log")"
+grep -q "fstab: /mnt/hs-missing/child -> mnt-hs-missing-child.mount" "$log" ||
+    fail "the child was not generated"
+i=0
+while :; do
+    "$ctl" --socket="$sock" status hs-missing-child.mount >"$wrk/child" 2>&1
+    grep -q 'started\|mounted' "$wrk/child" && break
+    i=$((i + 1))
+    [ "$i" -gt 40 ] && break
+    sleep 0.05
+done
+grep -q '^hs-missing-child.mount started\|^hs-missing-child.mount mounted' \
+    "$wrk/child" &&
+    fail "a child of a failed mount was started: $(cat "$wrk/child")"
+grep -q "service hs-missing-child.mount: mounted" "$log" &&
+    fail "a child of a failed mount was mounted"
 
 # The manager is still answering after all of it.
 "$ctl" --socket="$sock" list >"$wrk/all" 2>&1 ||
