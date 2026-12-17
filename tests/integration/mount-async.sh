@@ -295,4 +295,34 @@ esac
 grep -qF " $fast " /proc/self/mountinfo ||
     fail "the restarted mount is not in mountinfo"
 
+# --- a restart is still a restart while its start half is in the helper ------
+# `restart` is a stop and then a start, and the job it holds is the client's
+# request: a row that says `verb=start` names an operation nobody asked for and
+# hides the one they did.
+timeout 8 "$ctl" --socket="$sock" restart "$slowname.mount" >"$wrk/c7.out" 2>&1 &
+c7=$!
+row=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    row=$("$ctl" --socket="$sock" list-jobs 2>&1 |
+        sed -n "s/^JOB \(id=[0-9]* verb=restart unit=$slowname.mount phase=running\).*/\1/p" |
+        head -1)
+    [ -n "$row" ] && break
+    sleep 0.02
+done
+[ -n "$row" ] ||
+    fail "a restart in its start half was listed as something else: $("$ctl" --socket="$sock" list-jobs 2>&1)"
+wait "$c7" || true
+# Its start half failed on the same missing path as every other attempt here,
+# so the unit ends `failed` rather than `unmounted`: wait for it to stop moving.
+line=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    line=$("$ctl" --socket="$sock" status "$slowname.mount" 2>&1)
+    case $line in
+    *" failed "* | *" unmounted "*) break ;;
+    esac
+    line=""
+    sleep 0.02
+done
+[ -n "$line" ] || fail "the restarted slow mount is still moving: $(cat "$wrk/mgr.log" | tail -3)"
+
 echo "mount-async: ok"

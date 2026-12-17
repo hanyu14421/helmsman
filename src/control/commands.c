@@ -368,11 +368,19 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             int drc = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
 
             if (drc == -EINPROGRESS) {
-                if (!hs_ctl_job_open(ctl, c, req.id, req.arg,
-                                      HS_JOB_START,
-                                      svc->park.used))
+                struct hs_job *job =
+                    hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
+                                    svc->park.used);
+
+                if (!job) {
                     n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                             "no room for another job");
+                    break;
+                }
+                /* Only the doing is a start: the client asked for a restart,
+                 * and a row that says otherwise makes the operator chase a
+                 * request nobody made. */
+                job->verb = HS_JOB_RESTART;
                 break;
             }
             if (drc != 0) {

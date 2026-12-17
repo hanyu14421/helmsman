@@ -183,6 +183,16 @@ MUTATIONS = [
                          j->id, job_verb(j->verb), j->unit, age);""",
         "mount-async.sh",
     ),
+    (
+        # The row names the doing instead of the asking: a restart in its start
+        # half is listed as a start, so the operator chases a request that was
+        # never made and loses the one that was.
+        "restart-says-start",
+        "src/control/commands.c",
+        "                job->verb = HS_JOB_RESTART;",
+        "                (void)job;",
+        "mount-async.sh",
+    ),
 ]
 
 
