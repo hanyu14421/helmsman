@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Break `list-jobs`, and check that the suite says so by name.
+
+A job here is a row in the wait table: a request the manager still owes an
+answer. Three things make that row worth printing, and each one has a judge:
+
+  - it has a number of its own, so two snapshots can be compared and a future
+    `cancel` has something to name; without one, `list-jobs` prints nothing at
+    all and looks like an idle machine
+  - `queued` is read from the unit (has it tried yet?), not assumed from how
+    the hold began; a row that says `running` about a start nobody attempted
+    sends the reader to the wrong file
+  - an empty table says `no jobs`, not `none`: an idle manager is not an empty
+    disk, and the two answers are read at different times
+
+  survived   the suite stayed green, so the rule is not pinned.
+  broke      the mutation did not compile, or its source text is gone; fix the
+             mutation, not the test.
+
+Sources are restored in a `finally` and the unmutated judges are run at the
+end, so an interrupted run cannot leave a mutated tree looking green.
+
+Usage:
+  tools/mutate-jobs.py [--build DIR] [--only NAME] [--list]
+"""
+
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mutation_judge as mj  # noqa: E402  (tools/ is not a package)
+
+# (name, path, original text, mutated text, judge). Each original must occur
+# exactly once: a refactor that moves the code makes this script fail loudly
+# instead of quietly mutating nothing.
+MUTATIONS = [
+    (
+        # A job with no number: every row is 0, the ascending scan skips them
+        # all, and `list-jobs` answers `no jobs` while a start is parked.
+        "job-number-never-handed-out",
+        "src/control/waits.c",
+        "        ctl->waits[i].job = ctl->next_job;",
+        "        ctl->waits[i].job = 0;",
+        "stop-restart.sh",
+    ),
+    (
+        # The phase guessed from the hold instead of read from the unit: a
+        # start parked behind a stop is printed as `running`, which is the
+        # claim that an attempt exists when none does.
+        "queued-phase-read-as-running",
+        "src/control/waits.c",
+        "        if (w->queued && svc && svc->start_pending) {",
+        "        if (false) {",
+        "stop-restart.sh",
+    ),
+    (
+        # The empty answer borrows `list`'s word: `no jobs` and `none` are the
+        # same three letters to a reader skimming, and they are different facts.
+        "empty-job-table-says-none",
+        "src/control/list.c",
+        '        return rows == 0 ? "no jobs" : "jobs listed";',
+        '        return rows == 0 ? "none" : "jobs listed";',
+        "unit:test-control:list-jobs",
+    ),
+]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--build", default="build", help="meson build directory")
+    ap.add_argument("--only", help="run a single mutation by name")
+    ap.add_argument("--list", action="store_true", help="list the mutations")
+    args = ap.parse_args()
+
+    if args.list:
+        for mutation in MUTATIONS:
+            print(mutation[0])
+        return 0
+
+    if not os.path.isfile(os.path.join(args.build, "build.ninja")):
+        print(f"{args.build}: no build.ninja; run meson setup first", file=sys.stderr)
+        return 2
+
+    dirty = mj.dirty_tree()
+    if dirty:
+        print(dirty, file=sys.stderr)
+        return 2
+
+    chosen = [m for m in MUTATIONS if args.only is None or m[0] == args.only]
+    if not chosen:
+        print(f"no mutation named {args.only}", file=sys.stderr)
+        return 2
+
+    originals = {}
+    for mutation in chosen:
+        path = mutation[1]
+        if path not in originals:
+            with open(path, encoding="utf-8") as f:
+                originals[path] = f.read()
+
+    mj.guard_sources(originals)
+
+    manager = os.path.join(args.build, "src/helmsman")
+    ctl = os.path.join(args.build, "src/helmsmanctl")
+
+    def build_for(spec):
+        """Build what this mutation's judges need; the words when that fails."""
+        targets = ["src/helmsman", "src/helmsmanctl"]
+        for one in spec.split("+"):
+            parts = one.split(":")
+            if parts[0] == "unit":
+                targets.append("tests/unit/" + parts[1])
+        built = mj.run(["ninja", "-C", args.build, *targets])
+        if built.returncode != 0:
+            return "does not compile: " + mj.why_red(built)
+        return ""
+
+    def judges_for(spec):
+        """One judge, or several joined with '+': a red anywhere catches.
+
+        They are all run, so a skip in front cannot hide a red behind it.
+        """
+        out = []
+        for one in spec.split("+"):
+            parts = one.split(":")
+            if parts[0] == "unit":
+                binary = os.path.join(args.build, "tests/unit", parts[1])
+                out.append((one, [binary, *parts[2:]]))
+            else:
+                out.append((one, ["sh", "tests/integration/" + one, manager, ctl]))
+        return out
+
+    caught, survived, broke, unknown = [], [], [], []
+    try:
+        for name, path, old, new, script in chosen:
+            source = originals[path]
+            hits = source.count(old)
+            if hits != 1:
+                broke.append((name, f"source text found {hits} times, want 1"))
+                print(f"{name:44s} broke    source text is gone", flush=True)
+                continue
+
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(source.replace(old, new, 1))
+
+            err = build_for(script)
+            if err:
+                broke.append((name, err))
+                print(f"{name:44s} broke    {err}", flush=True)
+            else:
+                verdict, why = mj.judge_all(judges_for(script))
+                if verdict == mj.RED:
+                    caught.append(name)
+                    print(f"{name:44s} caught   {why}", flush=True)
+                elif verdict == mj.SKIP:
+                    unknown.append((name, why))
+                    print(f"{name:44s} n/a      {why}", flush=True)
+                else:
+                    survived.append(name)
+                    print(f"{name:44s} SURVIVED the suite stayed green", flush=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(source)
+    finally:
+        for path, text in originals.items():
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    targets = ["src/helmsman", "src/helmsmanctl"]
+    verify, seen = [], set()
+    for mutation in chosen:
+        spec = mutation[4]
+        for one in spec.split("+"):
+            parts = one.split(":")
+            if parts[0] == "unit":
+                targets.append("tests/unit/" + parts[1])
+        if spec in seen:
+            continue
+        seen.add(spec)
+        verify.extend(judges_for(spec))
+    clean = mj.restored(args.build, targets, verify)
+    if clean:
+        print(clean, file=sys.stderr)
+        return 2
+    return mj.finish([m[0] for m in chosen], caught, survived, broke, unknown)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -59,7 +59,7 @@
 
 ### 这张图上我们不采纳的两件事
 
-1. **job 对象 / job 队列表**。图里要求"依赖图、事务图、Job 队列三张图不能合并"。我们只有依赖图（`deps.c`）一张；事务图与 Job 队列的**信息**已经全部存在于依赖图 + 四态机 + 一个 `hs_service_wait()` 词里 —— 把同一份信息再抄成两张图，是三个真相源，不是三个模型。§2 的"job 对象不做"因此不变，改的只是措辞：**采纳 job 的语义（有结果、可取消、可合并、要仲裁），不采纳 job 的身份（id、队列、`list-jobs`）**。
+1. **job 对象 / job 队列表**。图里要求"依赖图、事务图、Job 队列三张图不能合并"。我们只有依赖图（`deps.c`）一张；事务图与 Job 队列的**信息**已经全部存在于依赖图 + 四态机 + 一个 `hs_service_wait()` 词里 —— 把同一份信息再抄成两张图，是三个真相源，不是三个模型。**采纳 job 的语义（有结果、可取消、可合并、要仲裁），不采纳 job 的对象**：`list-jobs` 因此存在，但它打印的是等待表本身（§9.1.1），不是第二张表；请求的号码（`id=`）有了，`phase` 则是读出来的两个词，不存在 job 自己的状态机。
 2. **回滚（Rollback）**。启动到一半失败，能做的只有"把这次请求拉起来的东西停掉"，做不到把现场恢复成没动过 —— 已经跑过的 `RunBefore=`、已经建过的 runtime 目录、已经绑过的端口都留了痕。所以这一格写成取消 + 收尾，不写回滚，也不假装有事务原子性。
 
 ### 三条不变量（谁违反谁就是 bug）
@@ -83,7 +83,7 @@
 | cgroup 资源限制（CPU/内存/IO 配额） | 我们只用 cgroup 做归位和收尸 |
 | `.automount` / autofs | 要监听内核消息、维护超时卸载、处理挂载点占用竞态，复杂度远超收益 |
 | systemd target 体系、`isolate` | 用 internal 服务（无进程的状态节点）代替 |
-| job 对象、`list-jobs`、`--no-block` | 用"请求 id + 事件 + 目标状态"代替，见 §9 |
+| job 对象、job 自己的状态机、`cancel <id>`、`--no-block` | 用"请求 id + 事件 + 目标状态"代替，见 §9；`list-jobs` 是等待表的视图，不是对象 |
 | `LoadCredential=` / `$CREDENTIALS_DIRECTORY` | 沙箱家族 |
 | journal 二进制日志格式 | 我们走文本日志，不假装兼容 |
 | D-Bus 协议实现 | 归 logind 仓库，本仓库只留一个极薄的激活客户端 |
@@ -619,7 +619,7 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - 可取消：`cancel <id>`；每个请求带超时，超时由管理器清理，不依赖客户端存活
 - 权限：socket 文件权限 + 可选 `group=`，不引 polkit
 
-**没有 job 对象。** 每个服务只有一个目标状态；重复请求只是再次设置同一个目标。已在运行时回"已在运行"，正在启动时回"正在启动"。
+**没有 job 对象，但还在等的请求有身份。** 每个服务只有一个目标状态，重复请求只是再次设置同一个目标：已在运行时回"已在运行"，正在启动时回"正在启动"。而"管理器还欠谁一个答复"是另一件事，也是唯一一件事会被 `list-jobs` 打印出来——一条等待表项在收命令时拿到一个号码，答完话就消失。这**不是** job 对象：没有 job 自己的状态机，`phase` 是从"请求走到哪一步 + 单元当前状态"读出来的，所以不存在"job 说 running、单元说 stopped"这种要仲裁的组合。
 
 ### 9.1.1 落地结论（M3 第一块）
 
@@ -628,7 +628,7 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - **`status` 的单元名是可选的，省掉问的是整台机器**：`running|degraded|maintenance units=N started=M failed=K boot=<ok|S5.1|dev>`。三个词都是**算出来的**，不是存下来的：早启动没跑完（`boot=` 给出停在哪一阶段）是 `maintenance`——一台没有 `/proc` 的机器是在修，不是在跑；早启动正常但有单元停着且原因算失败是 `degraded`；其余是 `running`。`boot=dev` 指这次运行根本没走早启动（开发模式），它不参与上面的判断。计数每次现算（`hs_supervisor_counts()`），所以没有第二份真相会和状态机走散。
 - **`SIGHUP` 与控制面的 `reload` 是同一件事**：一个实现（`hs_supervisor_reload_dirs()`），两个入口——控制 socket 与"没有客户端在场时也能按一下"的控制台/终端。用 `--unit=` 按路径给的单元没有目录可重扫，`SIGHUP` 就明说这一点，不假装加载了什么。
 - **`<id>` 现在就存在**：客户端不必解析自己的 id 回来，格式已经定型，加异步时不用改协议。
-- **命令集（本期）**：`list` / `list-sockets` / `status [unit]` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `reload` / `enable <unit>` / `disable <unit>` / `mask <unit>` / `unmask <unit>` / `catlog <unit> [bytes]` / `shutdown` / `version`。单元名可带可不带 `.service`。
+- **命令集（本期）**：`list` / `list-jobs` / `list-sockets` / `status [unit]` / `start` / `stop` / `restart` / `signal <unit> <sig>` / `setenv <NAME=VALUE>` / `unsetenv <NAME>` / `env` / `load <path>` / `unload <unit>` / `reload` / `enable <unit>` / `disable <unit>` / `mask <unit>` / `unmask <unit>` / `catlog <unit> [bytes]` / `shutdown` / `version`。单元名可带可不带 `.service`。
 - **`list-sockets` 一个地址一行，走 `DATA` 流**：`<address> <unit> <service> <mode> <owner> <state>`，制表符分隔（客户端把 `DATA` 原样写到 stdout，所以分隔符得是看得见又不冲突的那个）；`DONE` 只回摘要 `<N> address(es)`，且因为这一路是流，摘要落到 stderr。不进一行 `DONE` 的理由是尺寸：一个单元最多 8 个地址、每个 64 字符，加上单元名与属主早已超过 `HS_CTL_LINE_MAX`(512)，而"截断一半的监听表"比不给更糟。地址列打的是**配置**（`ListenStream=`/`ListenDatagram=` 的原文），不是 `listen[]` 里绑定后的副本——这样 bind 失败、或者单元停着，运维仍能看到"它本来想听哪里"，这正是排查时最需要的对照。`<service>` 就是 `Service=` 或同名推断（`hs_socket_target_name()`），`<mode>` 是八进制，`<owner>` 是 `user:group`，缺省 `-:-`。
 - **`catlog` 的上限是一个环**：不给字节数时给 4096（够看一次崩溃），给了就按给的给，最多 32768（一个 32 KiB 的捕获环）——要更多不是错误，只是没有更多。应答边走边冲刷，所以 32 KiB 二进制（转义后 ~128 KiB）不需要一次性进队列。
 - **`DATA` 是长应答的分块**：`catlog` 的字节按 96 字节一块发出，每块一行 `DATA <id> <chunk>`，块内转义（`\\`、`\n`、`\r`、其余非可打印用一个 `\xNN`），最后仍以 `DONE <id> "<N> bytes, <M> dropped"` 收尾。转义让任意字节（包括二进制输出）都能塞进"一行一条"的格式，而不需要第二条线路、也不需要 base64。客户端看到 `DATA` 就说明这是一条流，收尾摘要打到 stderr，stdout 只留真正的日志字节。空日志也发一条空 `DATA`：客户端因此不必靠"有没有 `DATA`"猜命令类型。
@@ -642,6 +642,8 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - **`start` 失败时回的是这个单元自己的词**：`FAILED <id> <reason>` 里，只有 `rt.reason` 真的是 `dep-failed` 才说 `dependency failed`；单元自己失败时给的是 `status` 会打印的同一个词——`.mount` 是 `mount(2)` 的 errno 名（`badopt`、`eperm`），进程类是停止原因（`exec-failed`）。两种失败指向两份不同的文件：拿依赖的词说一个被 `mount(2)` 拒掉的挂载，读者会去改一个原本没问题的依赖。
 
 - **停机窗口里的 `start` 是排队，不是 ok**：单元还在 `stopping` 时到达的 `start` 记进 `start_pending`，由 `after_stop()` 在停机结束后自己跑。它的应答从 `hs_ctl_on_state_word()` 来（状态词的旁听者），不是从落定回调来——请求不是在“一次操作结束”时结束的，而是在“排队的那次启动落地”时结束。所以：落地成 `started` → `DONE ok`；失败 → 那个单元自己的词；排队期间又来了一次 `stop`，启动被取消 → `FAILED the start was cancelled by a stop`。这条由 `hs_ctl_wait` 的 `queued` 位记下来：**挂载在飞的 `start` 不走这条路**，它的答案是那次 `mount(2)` 的结局（`mount-async.sh` 第 5 格两个客户端各拿 `ok`，就是这半边的边界）。
+- **`list-jobs` 打印的是还没答的请求，一行一个**：`JOB id=17 verb=start unit=data.service phase=queued why="waiting for a stop to finish" age=120ms`，走 `DATA` 流，`DONE` 只回摘要（`jobs listed` / `no jobs`；没有行时没有 `DATA`，那句话就落在 stdout 上，与 `list` 的 `none` 同一个位置）。**`phase` 只有两个词**：`queued`（单元还没尝试这次启动，例如排在停机后面）与 `running`（已经交给状态机或系统调用，答复在别人手里）。`why=` 只在 `queued` 出现，词就是 `hs_service_wait()` 那一句，与 `status` 的 `wait="…"` 逐字相同——两个动词不许各说各话。`age=` 是这次等待已经多久，所以 `status` 说"为什么没起来"、`list-jobs` 说"欠谁多久了"，分工不重叠。**答完就消失**：`list-jobs` 不记录历史，历史是日志与将来的结局行；一个空表说的是 `no jobs`（没人被欠）而不是 `none`（什么都没装）。
+- **`cancel <id>` 还没实现，但语义已经定了**：`queued` 的取消 = 清掉排队并答 `the start was cancelled`；`running` 的取消**就是 `stop`**（状态机里 `STARTING` 收到 `STOP` 本来就是取消）。号码稳定、不回绕成 0，就是为了这一步能接上；先不做，是因为它需要的仲裁（两个客户端对同一单元、一个要起一个要停）是上一句那条规则的事，不是 `list-jobs` 的事。
 - **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
 - **运行时加载与卸载（`load` / `unload`）**：`load` 只登记定义，绝不启动——启动是另一个动词，`load` + `start` 必须可以分别重试。`load` 走的是与启动期完全相同的 `hs_unit_load()`，所以控制面不会接受文件加载器拒绝的东西。每次加载/卸载后整张依赖图重算：迟到的单元可以补上别人缺的 `Gate=`。重算会把"由于依赖缺失判定的失败"复位——那是对图的一个结论，不是事实；文件补上之后依赖方必须能复活（`test-loading` 的 `missing-requirement-revives` 就是钉这个）。`unload` 只接受静止的服务（`stopped`、无 pid、无待重启/待启动/等待依赖/定时器），且没有任何别的单元还在 `Gate=`/`Reach=`/`Ask=` 里命名它，否则回 `still active` / `still required by another unit`，不做"顺手停掉"的惊喜。
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。

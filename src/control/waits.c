@@ -9,9 +9,11 @@
  * lifetime: a connection can go away while its command keeps running.
  */
 #include "helmsman/compat.h"
+#include "helmsman/clock.h"
 #include "helmsman/control.h"
 #include "helmsman/log.h"
 #include "helmsman/service.h"
+#include "helmsman/strerror.h"
 #include "helmsman/supervise.h"
 
 #include <errno.h>
@@ -29,16 +31,114 @@ struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
     for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
         if (ctl->waits[i].used)
             continue;
+        /* The number is handed out here, where the request is accepted: a job
+         * quoted in a log line has to exist before the line is written, and the
+         * hold is the first moment it does. Wrapping is harmless (two live jobs
+         * still carry different numbers: the table holds this many at once) but
+         * zero is skipped, because `id=0` reads like "no job". */
+        if (++ctl->next_job == 0)
+            ctl->next_job = 1;
         ctl->waits[i].used = true;
         ctl->waits[i].c = c;
         ctl->waits[i].id = id;
+        ctl->waits[i].job = ctl->next_job;
+        ctl->waits[i].held_ms = hs_clock_monotonic_msec();
         ctl->waits[i].want = want;
+        ctl->waits[i].verb = want;
         ctl->waits[i].queued = queued;
         (void)snprintf(ctl->waits[i].unit, sizeof(ctl->waits[i].unit), "%s",
                        unit);
         return &ctl->waits[i];
     }
     return NULL;
+}
+
+
+/* The verb a row says. `want` is not it: a restart turns into a start when its
+ * unmount hands over, and the request is still a restart. */
+static const char *job_verb(enum hs_ctl_wait_want want)
+{
+    switch (want) {
+    case HS_CTL_WAIT_STOP:
+        return "stop";
+    case HS_CTL_WAIT_START:
+        return "start";
+    case HS_CTL_WAIT_RESTART:
+        return "restart";
+    }
+    return "?";
+}
+
+/*
+ * `list-jobs`: the requests this manager still owes an answer, one DATA line
+ * each. A job is a row in the table above -- it has a number, a verb, a unit,
+ * a phase and an age, and it stops existing the moment the answer is written.
+ * That is the whole of it: there is no job state machine, so there is nothing
+ * that can disagree with the unit's state.
+ *
+ * `phase` is read, not stored. `queued` when the unit has not attempted this
+ * start yet (parked behind a stop), `running` once it has -- the same fact
+ * `hs_service_wait()` names in the `why=` of the queued case, so the two
+ * answers cannot drift apart.
+ *
+ * Rows are printed by ascending number: slots are recycled, so table order
+ * says nothing, and two snapshots have to be comparable.
+ */
+size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id,
+                        char *reply, size_t cap)
+{
+    char line[HS_CTL_LINE_MAX];
+    char esc[HS_CTL_LINE_MAX * 2];
+    uint64_t now = hs_clock_monotonic_msec();
+    unsigned long last = 0;
+    size_t rows = 0;
+    size_t i;
+
+    for (;;) {
+        const struct hs_ctl_wait *w = NULL;
+        const struct hs_service *svc;
+        unsigned long age;
+        int n;
+
+        for (i = 0; i < HS_CTL_MAX_CONNS; i++)
+            if (ctl->waits[i].used && ctl->waits[i].job > last &&
+                (!w || ctl->waits[i].job < w->job))
+                w = &ctl->waits[i];
+        if (!w)
+            return rows;
+        last = w->job;
+        age = (unsigned long)(now - w->held_ms);
+        svc = hs_supervisor_find(ctl->sup, w->unit);
+        if (w->queued && svc && svc->start_pending) {
+            enum hs_wait wait = hs_service_wait(svc);
+
+            /* A queued start is behind a stop by construction; an empty word
+             * would mean the table and the unit disagree, and the honest answer
+             * then is the stop's word rather than a blank field. */
+            if (wait == HS_WAIT_NONE)
+                wait = HS_WAIT_STOP;
+            n = snprintf(line, sizeof(line),
+                         "JOB id=%lu verb=%s unit=%s phase=queued why=\"%s\" "
+                         "age=%lums\n",
+                         w->job, job_verb(w->verb), w->unit,
+                         hs_service_wait_word(wait), age);
+        } else {
+            n = snprintf(line, sizeof(line),
+                         "JOB id=%lu verb=%s unit=%s phase=running "
+                         "age=%lums\n",
+                         w->job, job_verb(w->verb), w->unit, age);
+        }
+        if (n < 0 || (size_t)n >= sizeof(line))
+            return rows; /* one row too long, not the rest of them */
+        if (hs_ctl_escape(esc, sizeof(esc), line, (size_t)n) == 0)
+            return rows;
+        n = hs_ctl_reply_data(reply, cap, id, esc);
+        if (n <= 0)
+            return rows;
+        if (hs_ctl_conn_send(ctl, c, reply, (size_t)n) < 0)
+            return (size_t)-1; /* the connection is gone */
+        rows++;
+    }
 }
 
 /* Answer a held command, then forget it. The slot is freed before the send, so
@@ -57,6 +157,60 @@ static void wait_answer(struct hs_control *ctl, struct hs_ctl_wait *w, bool ok,
            : hs_ctl_reply_failed(reply, sizeof(reply), id, text);
     if (n > 0)
         (void)hs_ctl_conn_send(ctl, c, reply, (size_t)n);
+}
+
+/* The words a start that did not take deserves, in one place: a .mount start
+ * answers long after the request was read, and the held reply must describe the
+ * same failure the same way the immediate one would. True when the unit is up. */
+bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
+                     size_t whycap)
+{
+    if (rc == -EAGAIN) {
+        /* The three waits have different fixes: a dependency is a unit that
+         * has to come up, a conflict is a unit that has to go down, and a stop
+         * in front of this start is a stop that has to finish. Saying the
+         * first for any of them sends the reader to the wrong file. */
+        enum hs_wait wait = hs_service_wait(svc);
+
+        if (wait == HS_WAIT_NONE)
+            wait = HS_WAIT_DEPS; /* the gate is the only other park */
+        (void)snprintf(why, whycap, "%s", hs_service_wait_word(wait));
+        return false;
+    }
+    /* Queued behind a stop: the request is kept (start_pending) and will run
+     * when the stop settles, but this client has not started anything yet, and
+     * saying "ok" for it was a promise made on someone else's behalf -- the
+     * queued start can still fail on its own gate, and then the answer "ok"
+     * was already given. The word says what is happening; the exit status says
+     * the request is not done. Holding the reply until the queued start lands
+     * is the job layer's second half, not this function's. */
+    if (rc == -EBUSY && svc->start_pending) {
+        (void)snprintf(why, whycap, "%s", hs_service_wait_word(HS_WAIT_STOP));
+        return false;
+    }
+    /* "A requirement did not come up" and "this unit did not come up" are
+     * different facts, and only the first is the dependencies' fault. Saying
+     * the first in the second's words sends the reader to the wrong file: a
+     * mount that mount(2) refused came back as "dependency failed". */
+    if (svc->rt.reason == HS_STOP_DEPFAILED) {
+        (void)snprintf(why, whycap, "dependency failed");
+        return false;
+    }
+    if (hs_state_is_failed(&svc->rt)) {
+        /* The unit's own word, the one `status` prints: mount(2)'s errno for a
+         * .mount, the stop reason for a process. One word for one fact. */
+        const char *word = svc->cfg.kind == HS_UNIT_MOUNT
+                               ? hs_mount_reason_name(svc->mount_reason)
+                               : hs_stop_reason_name(svc->rt.reason);
+
+        (void)snprintf(why, whycap, "%s", word);
+        return false;
+    }
+    if (rc < 0 && rc != -EBUSY) {
+        (void)hs_strerror(-rc, why, whycap);
+        return false;
+    }
+    return true;
 }
 
 void hs_ctl_drop_waits(struct hs_control *ctl, const struct conn *c)

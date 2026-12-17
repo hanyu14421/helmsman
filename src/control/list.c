@@ -217,3 +217,13 @@ size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id
         return (size_t)-1;
     return rows;
 }
+
+/* The word the count of a list answer ends with. An empty job table is not an
+ * empty unit table: "none" means nothing is installed, "no jobs" means nothing
+ * is owed -- and a machine that is idle is not a machine that is empty. */
+const char *hs_ctl_list_done_word(bool jobs, size_t rows)
+{
+    if (jobs)
+        return rows == 0 ? "no jobs" : "jobs listed";
+    return rows == 0 ? "none" : "units listed";
+}

@@ -34,8 +34,19 @@ struct hs_ctl_wait {
     bool used;
     struct conn *c;
     unsigned long id;
+    /* The request's own name, printed by `list-jobs` and never reused. Not the
+     * protocol's `id`, which belongs to the connection and is chosen by the
+     * client: a job is what the manager still owes, and only the manager can
+     * number that. */
+    unsigned long job;
+    /* When the hold began, so the table can say how long. */
+    uint64_t held_ms;
     char unit[HS_CTL_ARG_MAX];
     enum hs_ctl_wait_want want;
+    /* What was asked. Kept separate from `want`, which a restart changes when
+     * its unmount hands over to its mount: the row must go on saying
+     * `verb=restart` while the same request is now waiting for a start. */
+    enum hs_ctl_wait_want verb;
     /* This start was queued behind a stop when it was held: nothing had been
      * attempted yet, so the word that ends the hold is not the answer to an
      * attempt -- and a stop that arrives after it cancels the request rather
@@ -65,6 +76,10 @@ struct hs_control {
     /* Starts and stops waiting on a unit to settle. A client that goes away
      * frees its slot; the operation it asked for keeps running. */
     struct hs_ctl_wait waits[HS_CTL_MAX_CONNS];
+    /* The last job number handed out. Ascending, never reset, never zero: an
+     * id is quoted in a log line and in `list-jobs`, so reusing one would make
+     * two different requests look like the same one. */
+    unsigned long next_job;
 };
 
 /*
@@ -76,8 +91,8 @@ struct hs_control {
  * nobody left to answer. The operations themselves are not cancelled. */
 void hs_ctl_drop_waits(struct hs_control *ctl, const struct conn *c);
 
-/* Defined in commands.c: the same decisions a start makes, for a reply that is
- * written after the request was read. */
+/* Defined in waits.c, beside the held reply that uses it as much as the
+ * immediate one does: the same decisions a start makes, in the same words. */
 struct hs_service;
 bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
                      size_t whycap);
@@ -113,6 +128,11 @@ void hs_ctl_conn_unsubscribe(struct hs_control *ctl, struct conn *c);
 size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id,
                         char *reply, size_t cap);
 const char *hs_ctl_state_word(const struct hs_service *svc);
+/* Defined in waits.c: the `list-jobs` answer, one DATA line per request the
+ * manager still owes. A job is a row in the wait table, not an object of its
+ * own -- so this is a view, and cancelling by number is not here yet. */
+size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id,
+                        char *reply, size_t cap);
 /* The `load` verdict plus what the operator still has to know: warnings the
  * unit produced and a dependency ring the link pass found. Defined in list.c
  * because it is text, and because commands.c is at the line limit. */

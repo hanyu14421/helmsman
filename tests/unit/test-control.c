@@ -571,12 +571,36 @@ static void test_out_queue(void)
     HS_EQ_U64(hs_ctl_out_pending(&out), 20 + sizeof(big));
 }
 
+/* `list-jobs` is a verb and a word, not a table of its own: the verb parses
+ * like `list` (no argument, hyphen inside the token) and the DONE line names
+ * the empty answer differently, because an idle manager is not an empty disk. */
+static void test_list_jobs(void)
+{
+    struct hs_ctl_request req;
+
+    HS_EQ_ERR(parse("list-jobs", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_LIST_JOBS);
+    HS_EQ_STR(req.arg, "");
+    HS_EQ_ERR(parse("9 list-jobs", &req), 0);
+    HS_EQ_I64(req.id, 9);
+    HS_EQ_I64(req.verb, HS_CTL_LIST_JOBS);
+    HS_EQ_ERR(parse("list-jobs data.service", &req), EINVAL);
+    HS_EQ_STR(hs_ctl_verb_name(HS_CTL_LIST_JOBS), "list-jobs");
+    HS_CHECK(!hs_ctl_verb_needs_arg(HS_CTL_LIST_JOBS));
+
+    HS_EQ_STR(hs_ctl_list_done_word(false, 0), "none");
+    HS_EQ_STR(hs_ctl_list_done_word(false, 3), "units listed");
+    HS_EQ_STR(hs_ctl_list_done_word(true, 0), "no jobs");
+    HS_EQ_STR(hs_ctl_list_done_word(true, 2), "jobs listed");
+}
+
 int main(int argc, char **argv)
 {
     static const struct hs_test_case cases[] = {
         { "hello", test_hello },
         { "unit-line", test_unit_line },
         { "wait-words", test_wait_words },
+        { "list-jobs", test_list_jobs },
         { "commands", test_commands },
         { "status-optional-arg", test_status_optional_arg },
         { "two-fields", test_two_fields },

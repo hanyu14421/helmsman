@@ -123,6 +123,16 @@ wait_for_state "$slowname.mount" "mounting"
 timeout 1 "$ctl" --socket="$sock" status "$fastname.mount" >/dev/null 2>&1 ||
     fail "status did not answer while a mount was in flight"
 
+# The request itself is visible too: `running`, because the attempt is in the
+# helper and the answer belongs to it -- not `queued`, which is a request the
+# unit has not tried yet.
+"$ctl" --socket="$sock" list-jobs >"$wrk/jobs" 2>&1 ||
+    fail "list-jobs did not answer while a mount was in flight"
+grep -q "verb=start unit=$slowname.mount phase=running" "$wrk/jobs" ||
+    fail "a mount in flight is not a running job: $(cat "$wrk/jobs")"
+grep -q "age=[0-9]*ms" "$wrk/jobs" ||
+    fail "a running job did not say how long it has been waiting"
+
 # --- 3: the answer still arrives, in the words the immediate path uses ------
 if wait "$slowpid"; then
     fail "a mount of a device that does not exist succeeded"

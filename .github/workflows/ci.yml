@@ -357,6 +357,15 @@ jobs:
         # a unit back. Two judges: template-deps.sh and gate-stress.sh.
         run: python3 tools/mutate-round7.py
 
+      - name: Require every job mutation to be caught
+        shell: bash
+        # Three mutations of `list-jobs`: a request with no number (the table
+        # prints nothing while a start is parked), the phase guessed from the
+        # hold instead of read from the unit (a request that was never attempted
+        # reported as running), and the empty answer borrowing `list`'s word.
+        # Judged by stop-restart.sh and one unit cell.
+        run: python3 tools/mutate-jobs.py
+
       - name: Require every fstab mutation to be caught
         shell: bash
         # The generator is the newest code in the tree and the easiest to

@@ -64,6 +64,9 @@ enum hs_ctl_verb {
     HS_CTL_REBOOT,
     HS_CTL_HALT,
     HS_CTL_VERSION,
+    /* Appended rather than placed beside `list`: the number is not on the wire,
+     * but every verb before this one keeps the value it had. */
+    HS_CTL_LIST_JOBS,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */
     HS_CTL_UNKNOWN,
 };
@@ -115,6 +118,11 @@ int hs_ctl_reply_done(char *buf, size_t cap, unsigned long id, const char *paylo
 void hs_ctl_unit_line(const struct hs_service *svc, const char *install,
                       char *buf, size_t cap);
 int hs_ctl_reply_failed(char *buf, size_t cap, unsigned long id, const char *reason);
+
+/* The word a list answer's DONE line carries, given how many rows were sent.
+ * Part of the wire, which is why it is here and not in the private header: a
+ * client that prints `no jobs` is quoting the manager, not inventing a phrase. */
+const char *hs_ctl_list_done_word(bool jobs, size_t rows);
 
 /*
  * `DATA <id> <chunk>`: one piece of a reply that does not fit on one line.

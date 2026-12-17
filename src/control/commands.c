@@ -140,60 +140,6 @@ static size_t send_list_sockets(struct hs_control *ctl, struct conn *c,
     return failed ? (size_t)-1 : rows;
 }
 
-/* The words a start that did not take deserves, in one place: a .mount start
- * answers long after the request was read, and the held reply must describe the
- * same failure the same way the immediate one would. True when the unit is up. */
-bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
-                     size_t whycap)
-{
-    if (rc == -EAGAIN) {
-        /* The three waits have different fixes: a dependency is a unit that
-         * has to come up, a conflict is a unit that has to go down, and a stop
-         * in front of this start is a stop that has to finish. Saying the
-         * first for any of them sends the reader to the wrong file. */
-        enum hs_wait wait = hs_service_wait(svc);
-
-        if (wait == HS_WAIT_NONE)
-            wait = HS_WAIT_DEPS; /* the gate is the only other park */
-        (void)snprintf(why, whycap, "%s", hs_service_wait_word(wait));
-        return false;
-    }
-    /* Queued behind a stop: the request is kept (start_pending) and will run
-     * when the stop settles, but this client has not started anything yet, and
-     * saying "ok" for it was a promise made on someone else's behalf -- the
-     * queued start can still fail on its own gate, and then the answer "ok"
-     * was already given. The word says what is happening; the exit status says
-     * the request is not done. Holding the reply until the queued start lands
-     * is the job layer's second half, not this function's. */
-    if (rc == -EBUSY && svc->start_pending) {
-        (void)snprintf(why, whycap, "%s", hs_service_wait_word(HS_WAIT_STOP));
-        return false;
-    }
-    /* "A requirement did not come up" and "this unit did not come up" are
-     * different facts, and only the first is the dependencies' fault. Saying
-     * the first in the second's words sends the reader to the wrong file: a
-     * mount that mount(2) refused came back as "dependency failed". */
-    if (svc->rt.reason == HS_STOP_DEPFAILED) {
-        (void)snprintf(why, whycap, "dependency failed");
-        return false;
-    }
-    if (hs_state_is_failed(&svc->rt)) {
-        /* The unit's own word, the one `status` prints: mount(2)'s errno for a
-         * .mount, the stop reason for a process. One word for one fact. */
-        const char *word = svc->cfg.kind == HS_UNIT_MOUNT
-                               ? hs_mount_reason_name(svc->mount_reason)
-                               : hs_stop_reason_name(svc->rt.reason);
-
-        (void)snprintf(why, whycap, "%s", word);
-        return false;
-    }
-    if (rc < 0 && rc != -EBUSY) {
-        (void)hs_strerror(-rc, why, whycap);
-        return false;
-    }
-    return true;
-}
-
 /* 0 = the unit is up, -EINPROGRESS = the answer is still coming, <0 = it never
  * will be. On a negative return `why` holds the reason. */
 int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
@@ -273,15 +219,19 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
     }
 
     switch (req.verb) {
-    case HS_CTL_LIST: {
-        size_t rows = hs_ctl_send_list(ctl, c, req.id, reply, sizeof(reply));
+    case HS_CTL_LIST:
+    case HS_CTL_LIST_JOBS: {
+        /* Two tables, one answer shape: rows as DATA, the count on the DONE
+         * line. `list-jobs` is a view of the wait table, not a second table. */
+        bool jobs = req.verb == HS_CTL_LIST_JOBS;
+        size_t rows = jobs
+                          ? hs_ctl_send_jobs(ctl, c, req.id, reply, sizeof(reply))
+                          : hs_ctl_send_list(ctl, c, req.id, reply, sizeof(reply));
 
         if (rows == (size_t)-1)
             return; /* the connection is gone, nothing left to answer */
-        /* The answer itself went out as DATA; this line is the count, and a
-         * client that streamed it prints it to stderr beside the names. */
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id,
-                              rows == 0 ? "none" : "units listed");
+                              hs_ctl_list_done_word(jobs, rows));
         break;
     }
     case HS_CTL_STATUS: {

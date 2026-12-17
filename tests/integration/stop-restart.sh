@@ -147,6 +147,16 @@ wait_state "patient.service=stopping"
 "$ctl" --socket="$ctl_sock" start patient.service >"$wrk/queued" 2>&1 &
 queued=$!
 sleep 0.1
+# The request is in the table and has not been attempted: that is what a job
+# row is for, and its `why` is the same sentence `status` would give.
+"$ctl" --socket="$ctl_sock" list-jobs >"$wrk/jobs" 2>&1 ||
+    fail "list-jobs failed"
+grep -q "verb=start unit=patient.service phase=queued" "$wrk/jobs" ||
+    fail "a queued start is not a job: $(cat "$wrk/jobs")"
+grep -q 'why="waiting for a stop to finish"' "$wrk/jobs" ||
+    fail "a queued job did not say why: $(cat "$wrk/jobs")"
+grep -q "age=[0-9]*ms" "$wrk/jobs" ||
+    fail "a job did not say how long it has been waiting: $(cat "$wrk/jobs")"
 "$ctl" --socket="$ctl_sock" stop patient.service >/dev/null 2>&1 || true
 if wait "$queued"; then
     fail "a queued start cancelled by a stop was answered ok: $(cat "$wrk/queued")"
@@ -154,5 +164,11 @@ fi
 grep -q "cancelled by a stop" "$wrk/queued" ||
     fail "a cancelled start reported something else: $(cat "$wrk/queued")"
 wait_state "patient.service=stopped"
+# Answered means gone: a job row is a request still owed, not a history. With
+# no rows there is no DATA line, so the word arrives on stdout beside it.
+"$ctl" --socket="$ctl_sock" list-jobs >"$wrk/jobs" 2>&1 ||
+    fail "list-jobs failed"
+grep -qx "no jobs" "$wrk/jobs" ||
+    fail "a job outlived its answer: $(cat "$wrk/jobs")"
 
 echo "stop-restart: ok"
