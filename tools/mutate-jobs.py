@@ -91,6 +91,19 @@ MUTATIONS = [
                 o->job != job)""",
         "stop-restart.sh",
     ),
+    (
+        # A cancel that stops the unit but forgets to say so: the client gets
+        # the mount's own verdict -- `enoent`, the same answer it would have got
+        # without asking for anything -- and `cancel` becomes a slow way of
+        # writing `stop`.
+        "cancel-forgets-the-mark",
+        "src/control/waits.c",
+        """    w->cancelled = true;
+    (void)hs_supervisor_stop(svc->sup, svc);""",
+        """    (void)0;
+    (void)hs_supervisor_stop(svc->sup, svc);""",
+        "mount-async.sh",
+    ),
 ]
 
 

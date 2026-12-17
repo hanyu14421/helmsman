@@ -196,6 +196,66 @@ if grep -qF " $slow " /proc/self/mountinfo; then
     fail "the unit settled unmounted with a mount still at $slow"
 fi
 
+# --- 6: cancelling a mount in flight ---------------------------------------
+# The attempt is in the helper, so there is nothing to undo and only a stop to
+# ask for: `cancel` says which of the two it did, the client's request says it
+# was cancelled rather than reporting the mount's verdict as its own, and the
+# unit still settles -- a cancelled request is not a skipped mount.
+timeout 6 "$ctl" --socket="$sock" start "$slowname.mount" >"$wrk/c6.out" 2>&1 &
+c6=$!
+wait_for_state "$slowname.mount" "mounting"
+"$ctl" --socket="$sock" list-jobs >"$wrk/c6-jobs" 2>&1 ||
+    fail "list-jobs did not answer while a mount was in flight"
+job=$(sed -n "s/^JOB id=\([0-9]*\) verb=start unit=$slowname.mount phase=running.*/\1/p" \
+    "$wrk/c6-jobs" | head -1)
+[ -n "$job" ] || fail "no running job to cancel: $(cat "$wrk/c6-jobs")"
+"$ctl" --socket="$sock" cancel "$job" >"$wrk/c6-cancel" 2>&1 ||
+    fail "cancel failed: $(cat "$wrk/c6-cancel")"
+grep -q "job $job cancelled" "$wrk/c6-cancel" ||
+    fail "cancel did not say what it cancelled: $(cat "$wrk/c6-cancel")"
+if wait "$c6"; then
+    fail "a cancelled mount start was answered ok: $(cat "$wrk/c6.out")"
+fi
+grep -q "the request was cancelled" "$wrk/c6.out" ||
+    fail "a cancelled mount start reported '$(cat "$wrk/c6.out")'"
+wait_for_state "$slowname.mount" "unmounted"
+if grep -qF " $slow " /proc/self/mountinfo; then
+    fail "a cancelled mount was left at $slow"
+fi
+# Two refusals, because both would be accepted by a lookup that only asks
+# "did the number parse": nobody was handed this one, and a stop is not a
+# thing to cancel -- it has already been asked for.
+if "$ctl" --socket="$sock" cancel 999999 >"$wrk/c6-none" 2>&1; then
+    fail "cancel of a number nobody handed out was accepted"
+fi
+grep -q "no such job" "$wrk/c6-none" ||
+    fail "cancel of an unknown number said '$(cat "$wrk/c6-none")'"
+# A stop that is itself waiting (the mount in front of it is still in the
+# helper) is a job too, and the one job that cannot be cancelled: undoing a
+# stop is starting again, which is a new request with its own number.
+timeout 6 "$ctl" --socket="$sock" start "$slowname.mount" >"$wrk/c6b.out" 2>&1 &
+c6b=$!
+wait_for_state "$slowname.mount" "mounting"
+timeout 6 "$ctl" --socket="$sock" stop "$slowname.mount" >"$wrk/c6-stop" 2>&1 &
+c6s=$!
+job=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    job=$("$ctl" --socket="$sock" list-jobs 2>&1 |
+        sed -n "s/^JOB id=\([0-9]*\) verb=stop unit=$slowname.mount .*/\1/p" |
+        head -1)
+    [ -n "$job" ] && break
+    sleep 0.02
+done
+[ -n "$job" ] || fail "a held stop is not a job"
+if "$ctl" --socket="$sock" cancel "$job" >"$wrk/c6-nostop" 2>&1; then
+    fail "a stop was cancelled"
+fi
+grep -q "is not cancelled" "$wrk/c6-nostop" ||
+    fail "cancelling a stop said '$(cat "$wrk/c6-nostop")'"
+wait "$c6b" || true
+wait "$c6s" || true
+wait_for_state "$slowname.mount" "unmounted"
+
 # --- and the manager is still there, with a working mount -------------------
 "$ctl" --socket="$sock" restart "$fastname.mount" >/dev/null 2>&1 ||
     fail "restart of a mount unit failed"
