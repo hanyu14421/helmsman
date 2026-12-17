@@ -76,7 +76,7 @@ Type=simple
 User=1000001
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/bare.log
-ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; grep "^Groups:" /proc/self/status; sleep 300'
+ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; env | grep -c "^SHELL=" || true; grep "^Groups:" /proc/self/status; sleep 300'
 UNIT
 
 # ExportPasswdVars=no: the whole passwd layer is skipped, not half of it. The
@@ -88,7 +88,7 @@ User=nobody
 ExportPasswdVars=no
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/plain.log
-ExecStart=/bin/sh -c 'echo "HOME=\$HOME"; echo "SHELL=\$SHELL"; env | grep -c "^UID=" || true; sleep 300'
+ExecStart=/bin/sh -c 'env | grep -E "^(HOME|USER|LOGNAME|SHELL|UID|GID)=" | sort; sleep 300'
 UNIT
 
 cat >"$units/ghost.service" <<UNIT
@@ -99,7 +99,11 @@ ExecStart=/bin/true
 UNIT
 
 ctl_sock=$wrk/control
-"$bin" --allow-non-pid1 --unit-dir="$units" --control="$ctl_sock" \
+# The manager's own environment, made distinctive on purpose: a program that
+# ends up with any of these values was not given its own identity, and the test
+# must be able to tell.
+SHELL=/bin/sh HOME=/mgr-home USER=mgruser LOGNAME=mgrlog \
+    "$bin" --allow-non-pid1 --unit-dir="$units" --control="$ctl_sock" \
     >"$wrk/mgr.log" 2>&1 &
 mgr=$!
 
@@ -193,13 +197,15 @@ while [ ! -s "$wrk/plain.log" ]; do
     [ "$i" -gt 100 ] && fail "plain.service wrote nothing"
     sleep 0.05
 done
-grep -qx "HOME=/root" "$wrk/plain.log" ||
-    fail "ExportPasswdVars=no still injected HOME=: $(cat "$wrk/plain.log")"
-if [ -n "$nobody_shell" ] && grep -qx "SHELL=$nobody_shell" "$wrk/plain.log"; then
-    fail "ExportPasswdVars=no still exported the account's SHELL=: $(cat "$wrk/plain.log")"
+for want in "HOME=/mgr-home" "USER=mgruser" "LOGNAME=mgrlog" "SHELL=/bin/sh"; do
+    grep -qx "$want" "$wrk/plain.log" ||
+        fail "ExportPasswdVars=no did not leave $want from the manager: $(cat "$wrk/plain.log")"
+done
+if grep -q "^UID=" "$wrk/plain.log" || grep -q "^GID=" "$wrk/plain.log"; then
+    fail "ExportPasswdVars=no still exported the identity layer: $(cat "$wrk/plain.log")"
 fi
-[ "$(sed -n 3p "$wrk/plain.log")" = "0" ] ||
-    fail "ExportPasswdVars=no still exported UID=: $(cat "$wrk/plain.log")"
+[ "$(wc -l <"$wrk/plain.log")" -eq 4 ] ||
+    fail "ExportPasswdVars=no left more than the manager's four values: $(cat "$wrk/plain.log")"
 
 wait_state "bare.service=started"
 i=0
@@ -214,6 +220,10 @@ grep -qx "USER=1000001" "$wrk/bare.log" ||
     fail "USER= was not the number when there is no name: $(cat "$wrk/bare.log")"
 grep -qx "HOME=/" "$wrk/bare.log" ||
     fail "a bare id did not get HOME=/ : $(cat "$wrk/bare.log")"
+# No passwd entry means no shell, and the manager's SHELL must not stand in for
+# it: the program would read root's shell as its own login shell.
+[ "$(sed -n 4p "$wrk/bare.log")" = "0" ] ||
+    fail "a bare id kept the manager's SHELL=: $(cat "$wrk/bare.log")"
 # The kernel's own list, not `id -G`: with no passwd entry the supplementary
 # set must be empty, so no same-named account's groups can leak in. (The
 # primary gid is not in this line; it is the one the process always has.)

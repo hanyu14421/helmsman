@@ -242,9 +242,16 @@ static void child_cred_env(const struct hs_cred *cred, bool export_vars,
         hs_child_fail(err_fd, errno);
     /* The account's shell, and only when the entry has one: exporting an empty
      * SHELL= would be a claim the passwd entry never made, and inventing a
-     * default would pick a shell for a service account that has none. */
-    if (cred->shell[0] && setenv("SHELL", cred->shell, 1) != 0)
+     * default would pick a shell for a service account that has none. With no
+     * shell to report the inherited one is removed rather than left: the
+     * manager's SHELL is root's shell, and a program that reads it would
+     * believe it is somebody it is not. */
+    if (cred->shell[0]) {
+        if (setenv("SHELL", cred->shell, 1) != 0)
+            hs_child_fail(err_fd, errno);
+    } else if (unsetenv("SHELL") != 0) {
         hs_child_fail(err_fd, errno);
+    }
 }
 
 static void child_env(const struct hs_cred *cred,
