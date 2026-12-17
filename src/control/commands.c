@@ -234,6 +234,12 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                               hs_ctl_list_done_word(jobs, rows));
         break;
     }
+    case HS_CTL_LIST_DONE:
+        /* The whole answer lives in waits.c with the ring it reads: the count
+         * is parsed, refused or honoured there, and this switch would only be
+         * four lines of plumbing. */
+        (void)hs_ctl_list_done(ctl, c, &req, reply, sizeof(reply));
+        return;
     case HS_CTL_CANCEL: {
         char *end = NULL;
         unsigned long job;

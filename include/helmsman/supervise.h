@@ -78,6 +78,49 @@ unsigned long hs_service_park(struct hs_service *svc);
  * ask twice before running the start it just withdrew. */
 bool hs_service_unpark(struct hs_service *svc);
 
+/*
+ * What the manager has finished lately, kept where a reader can ask.
+ *
+ * `list-jobs` shows what is still owed; the log shows what ended, once, with a
+ * timestamp nobody can query. Both facts are the same fact at different times,
+ * so the line that says a job ended is written by one function -- which also
+ * files it here -- and the same fields are printed in both places. A record is
+ * whatever the job's answer or the activation's line already carried: no new
+ * vocabulary, only a place to read it back from.
+ *
+ * The ring is small and fixed on purpose: it is a window onto the log, not a
+ * second history, and nothing here is on a path any operation depends on.
+ */
+#define HS_OUTCOME_KEEP 16
+#define HS_OUTCOME_WORD_MAX 12
+#define HS_OUTCOME_WHY_MAX 128
+
+enum hs_outcome_kind {
+    HS_OUTCOME_JOB = 0,  /* a request a client made */
+    HS_OUTCOME_ACTIVATION /* a start the manager began */
+};
+
+struct hs_outcome {
+    enum hs_outcome_kind kind;
+    unsigned long job;  /* the job's number; 0 for an activation */
+    char verb[HS_OUTCOME_WORD_MAX];  /* start, stop, restart; "" otherwise */
+    char unit[HS_SERVICE_NAME_MAX];
+    char cause[HS_OUTCOME_WORD_MAX]; /* a boot, gate, ... word; "" for a job */
+    bool ok;
+    char why[HS_OUTCOME_WHY_MAX]; /* the answer's word: "ok", or why not */
+    unsigned long age_ms;         /* how long the thing lived */
+};
+
+/* Say how something ended: the log line and the ring entry, from one record,
+ * so the readable view cannot drift from the log. */
+void hs_supervisor_say_outcome(struct hs_supervisor *sup,
+                               const struct hs_outcome *o);
+
+/* The last `want` finishes, oldest first. Returns how many were written; the
+ * caller passes `want` no larger than HS_OUTCOME_KEEP. */
+size_t hs_supervisor_recent_outcomes(const struct hs_supervisor *sup,
+                                     struct hs_outcome *out, size_t want);
+
 /* One address a socket unit listens on, and the loop watch that turns a
  * connection into a service start. */
 #define HS_LISTEN_MAX 8

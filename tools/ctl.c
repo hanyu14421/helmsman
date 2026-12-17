@@ -29,6 +29,8 @@ static void usage(FILE *out)
         "commands:\n"
         "  list                 one line per unit\n"
         "  list-jobs            the requests the manager has not answered yet\n"
+        "  list-done [n]        how the last n (at most 16) requests and\n"
+        "                       activations ended\n"
         "  cancel <id>          refuse the answer job <id> is owed\n"
         "  list-sockets         address, unit, service, mode and owner\n"
         "  status <unit>        state, reason, pid, restarts\n"

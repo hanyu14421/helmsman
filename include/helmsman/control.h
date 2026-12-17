@@ -68,6 +68,7 @@ enum hs_ctl_verb {
      * but every verb before this one keeps the value it had. */
     HS_CTL_LIST_JOBS,
     HS_CTL_CANCEL,
+    HS_CTL_LIST_DONE,
     HS_CTL_HELLO,   /* the HELMSMAN <n> line */
     HS_CTL_UNKNOWN,
 };

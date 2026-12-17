@@ -594,6 +594,29 @@ static void test_list_jobs(void)
     HS_EQ_STR(hs_ctl_list_done_word(true, 2), "jobs listed");
 }
 
+/* `list-done` is the sibling of `list-jobs` with the opposite tense: a verb
+ * that takes one optionally-missing number. The parser says *that* a count may
+ * be there; what counts as a count is the command's judgement (0 and 17 are
+ * refused with a named bound, judged in `list-done.sh` against a live ring). */
+static void test_list_done(void)
+{
+    struct hs_ctl_request req;
+
+    HS_EQ_ERR(parse("list-done", &req), 0);
+    HS_EQ_I64(req.verb, HS_CTL_LIST_DONE);
+    HS_EQ_STR(req.arg, "");
+    HS_EQ_ERR(parse("7 list-done 3", &req), 0);
+    HS_EQ_I64(req.id, 7);
+    HS_EQ_I64(req.verb, HS_CTL_LIST_DONE);
+    HS_EQ_STR(req.arg, "3");
+    /* The verb takes at most one field: a unit name has no place here, and
+     * accepting one would let `list-done foo.service` look like a filter. */
+    HS_EQ_ERR(parse("list-done 3 data.service", &req), EINVAL);
+    HS_EQ_STR(hs_ctl_verb_name(HS_CTL_LIST_DONE), "list-done");
+    HS_CHECK(hs_ctl_verb_needs_arg(HS_CTL_LIST_DONE));
+    HS_CHECK(hs_ctl_verb_arg_optional(HS_CTL_LIST_DONE));
+}
+
 /* `cancel` takes a number that is not a unit name, so the verb parser cannot
  * judge it: it only says the argument is required, and the number is the
  * command's business. Both halves are pinned here so the split stays visible. */
@@ -617,6 +640,7 @@ int main(int argc, char **argv)
         { "unit-line", test_unit_line },
         { "wait-words", test_wait_words },
         { "list-jobs", test_list_jobs },
+        { "list-done", test_list_done },
         { "cancel", test_cancel },
         { "commands", test_commands },
         { "status-optional-arg", test_status_optional_arg },

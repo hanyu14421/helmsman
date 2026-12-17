@@ -157,6 +157,15 @@ void hs_ctl_conn_unsubscribe(struct hs_control *ctl, struct conn *c);
 size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id,
                         char *reply, size_t cap);
 const char *hs_ctl_state_word(const struct hs_service *svc);
+/* Defined in waits.c: the whole `list-done` answer -- the optional count, the
+ * rows, the word. False when the connection went away mid-answer. */
+bool hs_ctl_list_done(struct hs_control *ctl, struct conn *c,
+                      const struct hs_ctl_request *req, char *reply,
+                      size_t cap);
+/* Defined in waits.c: the `list-done` rows, one DATA line per finish the ring
+ * still holds, oldest first. */
+size_t hs_ctl_send_done(struct hs_control *ctl, struct conn *c, unsigned long id,
+                        size_t want, char *reply, size_t cap);
 /* Defined in waits.c: the `list-jobs` answer, one DATA line per request the
  * manager still owes. The table is the manager's, not the connection's: a job
  * outlives the socket it arrived on, so this is a snapshot of operations, and

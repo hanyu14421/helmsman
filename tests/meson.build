@@ -49,6 +49,7 @@ test_sources = files(
   'integration/mount-async.sh',
   'integration/job-capacity.sh',
   'integration/activation.sh',
+  'integration/list-done.sh',
   'integration/notify-replacement.sh',
   'integration/notify-user.sh',
   'integration/notify-twice.sh',
@@ -520,6 +521,12 @@ test('job-capacity',
 
 test('activation',
   find_program('integration/activation.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('list-done',
+  find_program('integration/list-done.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
   suite: 'integration')

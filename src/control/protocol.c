@@ -41,6 +41,9 @@ static const struct {
 } verbs[] = {
     { "list", HS_CTL_LIST, false, false, false, false },
     { "list-jobs", HS_CTL_LIST_JOBS, false, false, false, false },
+    /* `list-done` shows what has ended; the count is optional and means "the
+     * last N", because the ring keeps 16 and most readers want fewer. */
+    { "list-done", HS_CTL_LIST_DONE, true, false, false, true },
     { "cancel", HS_CTL_CANCEL, true, false, false, false },
     { "list-sockets", HS_CTL_LIST_SOCKETS, false, false, false, false },
     { "status", HS_CTL_STATUS, true, false, false, true },

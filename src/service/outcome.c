@@ -26,9 +26,6 @@
 
 #include "supervisor-internal.h"
 
-/* Room for the longest word `hs_service_outcome()` can write. */
-#define HS_OUTCOME_MAX 128
-
 const char *hs_activation_word(enum hs_activation act)
 {
     switch (act) {
@@ -105,8 +102,10 @@ bool hs_service_outcome(const struct hs_service *svc, char *why, size_t cap)
  */
 void hs_service_activation_report(struct hs_service *svc, int rc)
 {
-    char why[HS_OUTCOME_MAX];
-    unsigned long age;
+    /* The record's own width: one word for the field's size, so a why that
+     * fits the answer cannot be truncated on the way into the ring. */
+    char why[HS_OUTCOME_WHY_MAX];
+    struct hs_outcome o;
     bool ok;
 
     if (!svc || svc->act == HS_ACT_NONE)
@@ -140,15 +139,77 @@ void hs_service_activation_report(struct hs_service *svc, int rc)
     } else {
         return; /* starting or stopping: still on its way */
     }
-    age = (unsigned long)(hs_clock_monotonic_msec() - svc->act_ms);
-    if (ok)
-        hs_log(HS_LOG_NOTICE, "activation %s cause=%s result=ok age=%lums",
-               svc->name, hs_activation_word(svc->act), age);
-    else
-        hs_log(HS_LOG_NOTICE,
-               "activation %s cause=%s result=failed reason=\"%s\" age=%lums",
-               svc->name, hs_activation_word(svc->act), why, age);
+    o.kind = HS_OUTCOME_ACTIVATION;
+    o.job = 0;
+    o.verb[0] = '\0';
+    (void)snprintf(o.unit, sizeof(o.unit), "%s", svc->name);
+    (void)snprintf(o.cause, sizeof(o.cause), "%s",
+                   hs_activation_word(svc->act));
+    o.ok = ok;
+    (void)snprintf(o.why, sizeof(o.why), "%s", why);
+    o.age_ms = (unsigned long)(hs_clock_monotonic_msec() - svc->act_ms);
+    hs_supervisor_say_outcome(svc->sup, &o);
     svc->act = HS_ACT_NONE;
+}
+
+/*
+ * The one door an ending goes through: the log line and the ring entry are
+ * written here, from the same record, so `list-done` cannot say something the
+ * log did not say.
+ */
+void hs_supervisor_say_outcome(struct hs_supervisor *sup,
+                               const struct hs_outcome *o)
+{
+    if (!sup || !o)
+        return;
+    if (o->kind == HS_OUTCOME_JOB) {
+        if (o->ok)
+            hs_log(HS_LOG_NOTICE, "job %lu %s %s result=ok age=%lums", o->job,
+                   o->verb, o->unit, o->age_ms);
+        else
+            hs_log(HS_LOG_NOTICE,
+                   "job %lu %s %s result=failed reason=\"%s\" age=%lums",
+                   o->job, o->verb, o->unit, o->why, o->age_ms);
+    } else {
+        if (o->ok)
+            hs_log(HS_LOG_NOTICE, "activation %s cause=%s result=ok age=%lums",
+                   o->unit, o->cause, o->age_ms);
+        else
+            hs_log(HS_LOG_NOTICE,
+                   "activation %s cause=%s result=failed reason=\"%s\" "
+                   "age=%lums",
+                   o->unit, o->cause, o->why, o->age_ms);
+    }
+    /* The ring: a window, oldest overwritten first. Copying the record rather
+     * than its text keeps the fields the reader will print. */
+    sup->done[sup->done_head] = *o;
+    sup->done_head = (sup->done_head + 1) % HS_OUTCOME_KEEP;
+    if (sup->done_count < HS_OUTCOME_KEEP)
+        sup->done_count++;
+}
+
+size_t hs_supervisor_recent_outcomes(const struct hs_supervisor *sup,
+                                     struct hs_outcome *out, size_t want)
+{
+    size_t i;
+    size_t n;
+
+    if (!sup || !out || want == 0)
+        return 0;
+    if (want > HS_OUTCOME_KEEP)
+        want = HS_OUTCOME_KEEP;
+    if (want > sup->done_count)
+        want = sup->done_count;
+    /* Oldest first: the write head points one past the newest entry, so the
+     * newest kept entry is behind it and the oldest is `want` steps back. */
+    for (i = 0; i < want; i++) {
+        size_t slot = (sup->done_head + HS_OUTCOME_KEEP - want + i) %
+                      HS_OUTCOME_KEEP;
+
+        out[i] = sup->done[slot];
+    }
+    n = want;
+    return n;
 }
 
 int hs_supervisor_activate(struct hs_supervisor *sup, struct hs_service *svc,

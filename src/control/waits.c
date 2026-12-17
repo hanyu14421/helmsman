@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "internal.h"
@@ -154,6 +155,110 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
     }
 }
 
+/*
+ * The whole `list-done` answer: the optional count, the rows, the word.
+ *
+ * Refusing a count here rather than in the dispatcher keeps "what a count may
+ * be" beside the ring that decides how many exist: 16 is the ring's size and
+ * the only number the two places could disagree about.
+ */
+bool hs_ctl_list_done(struct hs_control *ctl, struct conn *c,
+                      const struct hs_ctl_request *req, char *reply,
+                      size_t cap)
+{
+    size_t want = HS_OUTCOME_KEEP;
+    size_t rows;
+    int n;
+
+    if (req->arg[0] != '\0') {
+        char *end = NULL;
+        unsigned long count;
+
+        errno = 0;
+        count = strtoul(req->arg, &end, 10);
+        if (errno != 0 || end == req->arg || (end && *end != '\0') ||
+            count == 0 || count > HS_OUTCOME_KEEP) {
+            /* The bound is the ring's own size, spelled from the constant: a
+             * hand-typed 16 here would be a second place to change it. */
+            char why[64];
+
+            (void)snprintf(why, sizeof(why),
+                           "list-done takes a count from 1 to %d",
+                           (int)HS_OUTCOME_KEEP);
+            n = hs_ctl_reply_failed(reply, cap, req->id, why);
+            return n <= 0 || hs_ctl_conn_send(ctl, c, reply, (size_t)n) >= 0;
+        }
+        want = (size_t)count;
+    }
+    rows = hs_ctl_send_done(ctl, c, req->id, want, reply, cap);
+    if (rows == (size_t)-1)
+        return false; /* the connection is gone, nothing left to answer */
+    n = hs_ctl_reply_done(reply, cap, req->id,
+                          rows == 0 ? "no outcomes" : "outcomes listed");
+    return n <= 0 || hs_ctl_conn_send(ctl, c, reply, (size_t)n) >= 0;
+}
+
+/*
+ * `list-done`: what ended, one line each, oldest first.
+ *
+ * The rows are the log's own sentences in the shape `list-jobs` uses -- `JOB
+ * id=17 verb=start unit=data.service result=ok age=120ms`, and `ACTIVATION
+ * unit=data.service cause=gate result=...` for a start the machine began. One
+ * record is filed by `hs_supervisor_say_outcome()` and printed here, so the
+ * view cannot claim an ending the log never had. The count is a window onto
+ * the ring, not a filter: there is no history before the ring's 16.
+ */
+size_t hs_ctl_send_done(struct hs_control *ctl, struct conn *c, unsigned long id,
+                        size_t want, char *reply, size_t cap)
+{
+    struct hs_outcome done[HS_OUTCOME_KEEP];
+    char line[HS_CTL_LINE_MAX];
+    char esc[HS_CTL_LINE_MAX * 2];
+    size_t rows = 0;
+    size_t n_done;
+    size_t i;
+
+    n_done = hs_supervisor_recent_outcomes(ctl->sup, done, want);
+    for (i = 0; i < n_done; i++) {
+        const struct hs_outcome *o = &done[i];
+        int n;
+
+        if (o->kind == HS_OUTCOME_JOB) {
+            if (o->ok)
+                n = snprintf(line, sizeof(line),
+                             "JOB id=%lu verb=%s unit=%s result=ok age=%lums\n",
+                             o->job, o->verb, o->unit, o->age_ms);
+            else
+                n = snprintf(line, sizeof(line),
+                             "JOB id=%lu verb=%s unit=%s result=failed "
+                             "reason=\"%s\" age=%lums\n",
+                             o->job, o->verb, o->unit, o->why, o->age_ms);
+        } else {
+            if (o->ok)
+                n = snprintf(line, sizeof(line),
+                             "ACTIVATION unit=%s cause=%s result=ok "
+                             "age=%lums\n",
+                             o->unit, o->cause, o->age_ms);
+            else
+                n = snprintf(line, sizeof(line),
+                             "ACTIVATION unit=%s cause=%s result=failed "
+                             "reason=\"%s\" age=%lums\n",
+                             o->unit, o->cause, o->why, o->age_ms);
+        }
+        if (n < 0 || (size_t)n >= sizeof(line))
+            return rows; /* one row too long, not the rest of them */
+        if (hs_ctl_escape(esc, sizeof(esc), line, (size_t)n) == 0)
+            return rows;
+        n = hs_ctl_reply_data(reply, cap, id, esc);
+        if (n <= 0)
+            return rows;
+        if (hs_ctl_conn_send(ctl, c, reply, (size_t)n) < 0)
+            return (size_t)-1; /* the connection is gone */
+        rows++;
+    }
+    return rows;
+}
+
 /* Answer a job, say in the log what became of it, then forget it.
  *
  * The answer and the record are two different things. The record is written
@@ -169,18 +274,22 @@ void hs_ctl_job_end(struct hs_control *ctl, struct hs_job *j, bool ok,
     char reply[HS_CTL_LINE_MAX];
     struct conn *listener = j->listener;
     unsigned long proto = j->proto_id;
-    unsigned long age =
-        (unsigned long)(hs_clock_monotonic_msec() - j->held_ms);
+    struct hs_outcome o;
     int n;
 
     j->used = false;
     j->listener = NULL;
-    if (ok)
-        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=ok age=%lums", j->id,
-               job_verb(j->verb), j->unit, age);
-    else
-        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=failed reason=\"%s\" "
-               "age=%lums", j->id, job_verb(j->verb), j->unit, text, age);
+    /* The record, then the answer: the log line and the ring entry are the
+     * same sentence, written by the one function that knows how to say it. */
+    o.kind = HS_OUTCOME_JOB;
+    o.job = j->id;
+    (void)snprintf(o.verb, sizeof(o.verb), "%s", job_verb(j->verb));
+    (void)snprintf(o.unit, sizeof(o.unit), "%s", j->unit);
+    o.cause[0] = '\0';
+    o.ok = ok;
+    (void)snprintf(o.why, sizeof(o.why), "%s", text ? text : "");
+    o.age_ms = (unsigned long)(hs_clock_monotonic_msec() - j->held_ms);
+    hs_supervisor_say_outcome(ctl->sup, &o);
     if (!listener)
         return;
     n = ok ? hs_ctl_reply_done(reply, sizeof(reply), proto, text)

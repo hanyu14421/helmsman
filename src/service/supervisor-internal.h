@@ -141,6 +141,12 @@ struct hs_supervisor {
      * the log, never something a client holds -- request numbers are, and
      * those are spent rather than wrapped. */
     unsigned long next_park;
+    /* The last HS_OUTCOME_KEEP finishes, oldest overwritten first. A window
+     * onto the log, not a second history: `list-done` reads it, and nothing on
+     * the way to a decision reads it at all. */
+    struct hs_outcome done[HS_OUTCOME_KEEP];
+    size_t done_head;  /* where the next record goes */
+    size_t done_count; /* how many of the slots are filled */
     bool shutting_down;
     /* A scan is reading the directory: files are being loaded one at a time,
      * so any link pass now would judge a half-built table. "x requires y",

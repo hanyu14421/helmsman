@@ -282,6 +282,67 @@ MUTATIONS = [
         """            ok = hs_service_outcome(svc, why, sizeof(why)) && false;""",
         "activation.sh",
     ),
+    (
+        # A finish said but not filed: the log has the sentence and the view
+        # does not, which is the whole defect `list-done` was added to remove.
+        "finish-filed-nowhere",
+        "src/service/outcome.c",
+        """    sup->done[sup->done_head] = *o;
+    sup->done_head = (sup->done_head + 1) % HS_OUTCOME_KEEP;
+    if (sup->done_count < HS_OUTCOME_KEEP)
+        sup->done_count++;""",
+        """    (void)sup;""",
+        "list-done.sh",
+    ),
+    (
+        # The count parsed and then ignored: `list-done 1` prints the whole
+        # ring, and a reader asking for the newest ending gets a screenful.
+        "done-count-parsed-not-honoured",
+        "src/control/waits.c",
+        """        want = (size_t)count;""",
+        """        want = HS_OUTCOME_KEEP;""",
+        "list-done.sh",
+    ),
+    (
+        # Newest first: the answer reads backwards, so the row a reader takes
+        # for the oldest is the last thing that happened.
+        "done-rows-newest-first",
+        "src/service/outcome.c",
+        """        size_t slot = (sup->done_head + HS_OUTCOME_KEEP - want + i) %
+                      HS_OUTCOME_KEEP;""",
+        """        size_t slot = (sup->done_head + HS_OUTCOME_KEEP - 1 - i) %
+                      HS_OUTCOME_KEEP;""",
+        "list-done.sh",
+    ),
+    (
+        # The write head that never wraps: the ring silently becomes an array
+        # walked off its end, and the seventeenth finish lands in the
+        # supervisor's next field.
+        "ring-head-never-wraps",
+        "src/service/outcome.c",
+        """    sup->done_head = (sup->done_head + 1) % HS_OUTCOME_KEEP;""",
+        """    sup->done_head = sup->done_head + 1;""",
+        "list-done.sh",
+    ),
+    (
+        # No bound on the count: 0 answers `no outcomes` and 17 is quietly
+        # clamped to the ring, so a typo looks like a smaller question.
+        "done-count-unbounded",
+        "src/control/waits.c",
+        """            count == 0 || count > HS_OUTCOME_KEEP) {""",
+        """            false) {""",
+        "list-done.sh",
+    ),
+    (
+        # A client's finish filed as the machine's: the row grows a `cause=`
+        # and loses its verb, which is the view claiming a start nobody asked
+        # for on behalf of a request somebody did.
+        "a-request-filed-as-an-activation",
+        "src/control/waits.c",
+        """    o.kind = HS_OUTCOME_JOB;""",
+        """    o.kind = HS_OUTCOME_ACTIVATION;""",
+        "list-done.sh",
+    ),
 ]
 
 
