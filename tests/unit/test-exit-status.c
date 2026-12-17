@@ -260,16 +260,16 @@ static void restart_policy_honours_the_set(void)
 
     rt.state = HS_SVC_STOPPED;
     rt.reason = HS_STOP_SIGNALED;
-    rt.restart_prevented = true;
+    rt.last.prevented = true;
     HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
 
-    rt.restart_prevented = false;
+    rt.last.prevented = false;
     HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NOW);
 
     /* A start clears it, so the next generation is judged on its own end. */
-    rt.restart_prevented = true;
+    rt.last.prevented = true;
     HS_EQ_I64(hs_state_apply(&rt, HS_EV_START, NULL), 0);
-    HS_CHECK(!rt.restart_prevented);
+    HS_CHECK(!rt.last.prevented);
 }
 
 /* The force flag's three edges: it turns a clean end into a restart under
@@ -289,7 +289,7 @@ static void restart_forced_decision(void)
     /* Clean, and not named: on-failure leaves it stopped. */
     HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
 
-    rt.restart_forced = true;
+    rt.last.forced = true;
     HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NOW);
 
     /* `Restart=no` is the unit's last word: a forced status does not turn a
@@ -300,12 +300,12 @@ static void restart_forced_decision(void)
     /* Named by both sets: the prevent set wins, so a contradictory file
      * stops rather than restarting. */
     cfg.restart = HS_RESTART_ON_FAILURE;
-    rt.restart_prevented = true;
+    rt.last.prevented = true;
     HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
 
     /* The give-up limit still applies: a forced status that recurs on every
      * run is a crash loop, whatever the unit called it. */
-    rt.restart_prevented = false;
+    rt.last.prevented = false;
     cfg.restart_limit = 3;
     rt.restarts = 3;
     HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_GIVE_UP);
@@ -314,7 +314,7 @@ static void restart_forced_decision(void)
     rt.restarts = 0;
     cfg.restart_limit = -1;
     HS_EQ_I64(hs_state_apply(&rt, HS_EV_START, NULL), 0);
-    HS_CHECK(!rt.restart_forced);
+    HS_CHECK(!rt.last.forced);
     hs_service_config_free(&cfg);
 }
 

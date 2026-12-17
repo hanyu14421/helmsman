@@ -759,20 +759,22 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 记录的第二个问题是**谁来读它**。原因和重启策略是两个不同的问题：原因回答"它怎么没的"，策略回答"要不要再起来"。早先只有前者，`Restart=on-failure` 于是把"收到 SIGTERM 后 exit 3"当成一次崩溃直接拉起来——`stop` 在 `RestartSec` 之后变成了一次 `restart`，管理器停不下来了。现在 `hs_supervisor_stop()` 置 `stop_requested`（只有一次真正的启动才会清它），`after_stop()` 在决定重启之前先问这一位：这次停止是有人要求的，那就到此为止。记录保持真实（仍然显示 failed），策略不再和请求争辩。停止期间由外部 `start` 排队的服务不受影响——`start_pending` 本来就是一个来自外面的请求，它有自己的标志位。
 
-与此相关，`SIGKILL` 有两种来路，记录里必须分开：
+与此相关，`SIGKILL` 有两种来路，记录里必须分开。这里**只有一个字段**：`rt.stop_cause`，一个五值枚举（`none` / `request` / `dep-failed` / `watchdog` / `escalated` / `killed`），而不是过去那三个布尔（`watchdog_fired`、`stop_escalated`、`stop_overdue`）。三个布尔能拼出八种组合，其中五种不存在，但没有一行代码能证明哪五种不存在；一个枚举的每一个值都必须有人写下它是什么意思。
 
-- `stop_escalated`：这个 `SIGKILL` 是我们发的（超时升级，或强制关机直接动手）；
-- `stop_overdue`：这个 `SIGKILL` 是因为**它的预算用完了**才发的。
+- `escalated`：`TimeoutStopSec=` 用完了，我们才发的 `SIGKILL`；
+- `killed`：没有预算到期，我们**决定**动手（强制关机、立即下电）。
 
-只有 `stop_overdue` 记 `timed-out`。强制关机也发 `SIGKILL`，但它不是"超时"，记 `stop-requested`——否则每次正常下电都会在状态里留下一个超时单元，`systemctl` 式的 `status` 从此不可信。
+只有 `escalated` 记 `timed-out`。`killed` 记 `stop-requested`——否则每次正常下电都会在状态里留下一个超时单元，`status` 从此不可信。这条区分正是把三个布尔合成一个枚举时最容易丢掉的东西，`tests/integration/power.sh` 第 4 节（"立即信号"）就是它的看门人：那次回归把 `killed` 误记成 `timed-out`，管理器于是以一个失败码退出。
+
+强度顺序是固定的，写成一行就够读：`watchdog` > `escalated` > `killed`/`request`/`dep-failed`。升级不覆盖 `watchdog`——watchdog 停止的 `SIGKILL` 是执行手段，不是第二个原因。
 
 "干净"的第三种来源是单元自己说的。`SuccessExitStatus=` 在默认集合（exit 0、`SIGTERM`、我们自己发的 `SIGKILL`）之上追加退出码与信号名；命中的非零状态在 reap 处就被改写成 `exit 0`，因为之后每个问题——算不算失败、`on-failure` 要不要重启、oneshot 算不算做完——问的都是同一件事，答案必须在**一个地方**给出。改写不是静默的：日志先写一行 `ended on status 3, named clean by SuccessExitStatus=`，记录里能看到原来的码。
 
-`RestartPreventExitStatus=` 走另一条路：它不改变记录（`exit 3` 仍然是失败），只置一个 `restart_prevented` 位，`hs_state_restart_decision()` 在读 `Restart=` 之前先看它。区别是语义上的——`SuccessExitStatus=` 说"这不是失败"，`RestartPreventExitStatus=` 说"这是失败，但别再起来了"，后者对应一次正常的、有意的自毁。
+`RestartPreventExitStatus=` 走另一条路：它不改变记录（`exit 3` 仍然是失败），只在**这次退出**上置一位（`hs_svc_status.prevented`，跟着 status 走，不挂在单元上），`hs_state_restart_decision()` 在读 `Restart=` 之前先看它。区别是语义上的——`SuccessExitStatus=` 说"这不是失败"，`RestartPreventExitStatus=` 说"这是失败，但别再起来了"，后者对应一次正常的、有意的自毁。
 
 两个集合都存成位图（退出码 0..255，信号 1..64），所以 `RestartPreventExitStatus=3` 的重启判定是一次移位。信号可以写 `SIGSEGV` 或 `SEGV`，实时信号可以写 `RTMIN+3`——用偏移而不是数字，因为 glibc 与 musl 的 `SIGRTMIN` 不是同一个数。
 
-`RestartForceExitStatus=` 是同一个位图的第三份拷贝，方向相反：它置 `restart_forced` 位，在 `hs_state_restart_decision()` 里把这次结束**读成失败**，于是 `Restart=on-failure` 会把它拉回来。典型用途是"用 `exit 0` 报错"的服务——它只有这一个状态码可用。三条边界是刻意的：`Restart=no` 仍然赢（一个会推翻 `never` 的管理器，从此不能从文件读出行为），`RestartLimit=` 仍然生效（每次都出现的强制状态就是崩溃循环），两套集合都点名同一个状态时 **prevent 赢**（写矛盾文件的单元应该停下，而不是起来）。两个位都在 reap 处、从原始 wait status 读出，因此 `SuccessExitStatus=` 把状态改写成 `exit 0` 之后依然算数——问的是"单元说了什么"，不是"记录现在读起来像什么"。
+`RestartForceExitStatus=` 是同一个位图的第三份拷贝，方向相反：它置同一次退出的 `forced` 位，在 `hs_state_restart_decision()` 里把这次结束**读成失败**，于是 `Restart=on-failure` 会把它拉回来。典型用途是"用 `exit 0` 报错"的服务——它只有这一个状态码可用。三条边界是刻意的：`Restart=no` 仍然赢（一个会推翻 `never` 的管理器，从此不能从文件读出行为），`RestartLimit=` 仍然生效（每次都出现的强制状态就是崩溃循环），两套集合都点名同一个状态时 **prevent 赢**（写矛盾文件的单元应该停下，而不是起来）。两个位都在 reap 处、从原始 wait status 读出，因此 `SuccessExitStatus=` 把状态改写成 `exit 0` 之后依然算数——问的是"单元说了什么"，不是"记录现在读起来像什么"。
 
 `KillSignal=` 决定停止第一步发哪个信号（默认 `SIGTERM`）。它不是"更礼貌的 SIGKILL"：升级到 `SIGKILL` 的那一步永远不可配置，否则一个写错的值就能让 `stop` 变成一次无限等待。信号名与前面两个集合共用同一个解析器，`SIGQUIT` 与 `QUIT`、`RTMIN+3` 都可以。`stop_event()` 认的信号也换成它——被单元自己选定的停止信号杀死，仍然是"停止按它说的做到了"，记录里不该出现 `terminated-by-signal`。`KillSignal=SIGKILL` 与 `SIGSTOP` 合法但各给一条 WARN：前者让进程没有收尾机会，后者根本不会退出，每次停止都要走完 `TimeoutStopSec=`。
 

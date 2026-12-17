@@ -92,7 +92,7 @@ static void expiry_keeps_the_handle_for_clearing(void)
     f.svc.watchdog_last_ms = hs_clock_monotonic_msec() - 1000;
     hs_service_watchdog_expire(f.loop, &f.svc);
     HS_EQ_I64((long long)f.svc.rt.state, HS_SVC_STOPPING);
-    HS_EQ_I64(f.svc.rt.watchdog_fired, true);
+    HS_EQ_I64(f.svc.rt.stop_cause, HS_STOP_CAUSE_WATCHDOG);
     /* The point of the fix: the handle is still known, so cleanup can free it
      * instead of leaving an orphan on the loop's list. */
     HS_REQUIRE(f.svc.watchdog != NULL);

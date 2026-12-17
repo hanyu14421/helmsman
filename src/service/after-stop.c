@@ -38,7 +38,7 @@ static void on_restart_timer(struct hs_loop *loop, void *user)
      * that would otherwise contradict it. */
     hs_log(HS_LOG_NOTICE, "service %s: restarting (attempt %u)%s", svc->name,
            svc->rt.restarts,
-           svc->rt.restart_forced ? ", forced by RestartForceExitStatus=" : "");
+           svc->rt.last.forced ? ", forced by RestartForceExitStatus=" : "");
     (void)hs_supervisor_start_with_deps(svc->sup, svc);
 }
 

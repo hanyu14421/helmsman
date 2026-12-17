@@ -110,9 +110,12 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
         }
         /* The SIGKILL about to go out is ours: the record it produces is a
          * stop, not a crash. Without this the reap sees a SIGKILL nobody
-         * admits to sending and files the unit as failed on the way down. */
-        if (svc->pid > 0 && svc->rt.state == HS_SVC_STOPPING)
-            svc->rt.stop_escalated = true;
+         * admits to sending and files the unit as failed on the way down.
+         * KILLED, not ESCALATED: no deadline passed, we decided. A watchdog
+         * stop keeps its cause -- the kill is how it was carried out. */
+        if (svc->pid > 0 && svc->rt.state == HS_SVC_STOPPING &&
+            svc->rt.stop_cause != HS_STOP_CAUSE_WATCHDOG)
+            svc->rt.stop_cause = HS_STOP_CAUSE_KILLED;
         if (svc->pid > 0 &&
             hs_service_send_stop_signal(svc, SIGKILL, true) != 0)
             hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",

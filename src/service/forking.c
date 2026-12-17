@@ -530,7 +530,7 @@ static void on_retry(struct hs_loop *loop, void *user)
  */
 bool hs_forking_launcher_exit(struct hs_service *svc, int status)
 {
-    struct hs_svc_status st = { -1, 0 };
+    struct hs_svc_status st = { .exit_code = -1 };
 
     if (!svc || svc->cfg.type != HS_SVC_TYPE_FORKING)
         return false;

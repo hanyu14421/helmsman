@@ -34,7 +34,7 @@
  * KillSignal= names another -- because being ended by it is doing what the
  * stop asked. So is death by SIGKILL
  * after we escalated, because we sent that one too -- and the state machine
- * turns the escalation into timed-out on its own (rt.stop_escalated). Anything
+ * turns the escalation into timed-out on its own (rt.stop_cause). Anything
  * else -- a nonzero exit, a SIGSEGV, a SIGKILL from somewhere that is not us
  * -- is an exit with its own reason, however convenient the timing.
  */
@@ -53,7 +53,9 @@ static enum hs_svc_event stop_event(const struct hs_service *svc, int status)
          * be: death by it is doing what the stop asked. */
         if (WTERMSIG(status) == svc->cfg.kill_signal)
             return HS_EV_STOPPED;
-        if (WTERMSIG(status) == SIGKILL && svc->rt.stop_escalated)
+        if (WTERMSIG(status) == SIGKILL &&
+            (svc->rt.stop_cause == HS_STOP_CAUSE_ESCALATED ||
+             svc->rt.stop_cause == HS_STOP_CAUSE_KILLED))
             return HS_EV_STOPPED;
     }
     return HS_EV_EXIT;
@@ -74,7 +76,7 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
         int status = 0;
         pid_t pid = waitpid(-1, &status, WNOHANG);
         struct hs_service *svc;
-        struct hs_svc_status st = { -1, 0 };
+        struct hs_svc_status st = { .exit_code = -1 };
         enum hs_svc_event ev;
 
         if (pid <= 0)
@@ -118,14 +120,12 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
          * into "exited 0" for the rest of the machine, because every later
          * question -- failed? restart on failure? oneshot done? -- is the
          * same question. */
-        svc->rt.restart_prevented =
-            hs_unit_status_prevents_restart(&svc->cfg, status);
+        st.prevented = hs_unit_status_prevents_restart(&svc->cfg, status);
         /* Both sets are read here, from the raw status, and both survive the
          * clean rewrite below: SuccessExitStatus= may turn the end into
          * "exited 0", but the two restart sets are about what the unit asked
          * for, not about what the exit now reads as. */
-        svc->rt.restart_forced = hs_unit_status_forces_restart(&svc->cfg,
-                                                               status);
+        st.forced = hs_unit_status_forces_restart(&svc->cfg, status);
         if (hs_unit_status_is_declared_clean(&svc->cfg, status)) {
             hs_log(HS_LOG_NOTICE,
                    "service %s: ended on status %d, named clean by "
@@ -201,7 +201,7 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
             st.term_signal == 0) {
             /* Done, and meant to stay done: the unit is up with no process.
              * A failure never takes this road -- hs_oneshot_done() checks. */
-            struct hs_svc_status ok = { 0, 0 };
+            struct hs_svc_status ok = { 0 };
 
             if (hs_oneshot_done(svc, &ok) == 0)
                 continue;

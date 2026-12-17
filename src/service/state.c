@@ -14,6 +14,7 @@ void hs_svc_runtime_init(struct hs_svc_runtime *rt)
     memset(rt, 0, sizeof(*rt));
     rt->state = HS_SVC_STOPPED;
     rt->reason = HS_STOP_UNKNOWN;
+    rt->stop_cause = HS_STOP_CAUSE_NONE;
     rt->last.exit_code = -1;
 }
 
@@ -92,9 +93,7 @@ static void enter_stopped(struct hs_svc_runtime *rt, enum hs_stop_reason reason,
 {
     rt->state = HS_SVC_STOPPED;
     rt->reason = reason;
-    rt->stop_escalated = false;
-    rt->stop_overdue = false;
-    rt->watchdog_fired = false;
+    rt->stop_cause = HS_STOP_CAUSE_NONE;
     if (status)
         rt->last = *status;
     else {
@@ -111,12 +110,11 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
         switch (ev) {
         case HS_EV_START:
             rt->state = HS_SVC_STARTING;
-            rt->stop_escalated = false;
-            rt->stop_overdue = false;
+            rt->stop_cause = HS_STOP_CAUSE_NONE;
             rt->last.exit_code = -1;
             rt->last.term_signal = 0;
-            rt->restart_prevented = false;
-            rt->restart_forced = false;
+            rt->last.prevented = false;
+            rt->last.forced = false;
             return 0;
         case HS_EV_STOP:
             return 0; /* stopping what is already stopped is not an error */
@@ -198,15 +196,17 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             return 0;
         case HS_EV_WATCHDOG:
             /* Not a stop request: the unit is being ended because it stopped
-             * answering. The flag survives to the exit so the reason is
+             * answering. The cause survives to the exit so the reason is
              * recorded as the watchdog's, not as a signal's. */
-            rt->watchdog_fired = true;
+            rt->stop_cause = HS_STOP_CAUSE_WATCHDOG;
             rt->state = HS_SVC_STOPPING;
             return 0;
         case HS_EV_STOP:
+            rt->stop_cause = HS_STOP_CAUSE_REQUEST;
             rt->state = HS_SVC_STOPPING;
             return 0;
         case HS_EV_DEP_FAILED:
+            rt->stop_cause = HS_STOP_CAUSE_DEPFAILED;
             rt->state = HS_SVC_STOPPING;
             return 0;
         case HS_EV_START:
@@ -229,9 +229,14 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
     case HS_SVC_STOPPING:
         switch (ev) {
         case HS_EV_STOPPED:
-            enter_stopped(rt, rt->watchdog_fired ? HS_STOP_WATCHDOG
-                          : rt->stop_overdue     ? HS_STOP_TIMEDOUT
-                                                 : HS_STOP_TERMREQUEST,
+            /* One cause, one sentence. The step from "we asked" to "the
+             * deadline passed" to "the watchdog did it" is a strength order,
+             * and the strongest one that applies is the reason recorded. */
+            enter_stopped(rt, rt->stop_cause == HS_STOP_CAUSE_WATCHDOG
+                                  ? HS_STOP_WATCHDOG
+                              : rt->stop_cause == HS_STOP_CAUSE_ESCALATED
+                                  ? HS_STOP_TIMEDOUT
+                                  : HS_STOP_TERMREQUEST,
                           status);
             return 0;
         case HS_EV_EXIT:
@@ -239,16 +244,17 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
              * would have had otherwise, plus the stop request is satisfied.
              * A watchdog kill is the exception: the signal is ours, and the
              * reason has to say why we sent it. */
-            enter_stopped(rt, rt->watchdog_fired ? HS_STOP_WATCHDOG
-                                                 : reason_from_status(status),
+            enter_stopped(rt, rt->stop_cause == HS_STOP_CAUSE_WATCHDOG
+                                  ? HS_STOP_WATCHDOG
+                                  : reason_from_status(status),
                           status);
             return 0;
         case HS_EV_STOP_TIMEOUT:
-            /* SIGKILL goes out and the stop is overdue: both facts are kept,
-             * because a kill ordered by hand (a forced shutdown) must not be
-             * recorded as a unit that timed out. */
-            rt->stop_escalated = true;
-            rt->stop_overdue = true;
+            /* SIGKILL goes out and the stop is overdue: one cause, not two
+             * flags. A watchdog stop keeps its cause -- the escalation is how
+             * the watchdog's stop was carried out, not a second reason. */
+            if (rt->stop_cause != HS_STOP_CAUSE_WATCHDOG)
+                rt->stop_cause = HS_STOP_CAUSE_ESCALATED;
             return 0;
         case HS_EV_STOP:
             return 0; /* already stopping */
@@ -309,14 +315,14 @@ enum hs_restart_action hs_state_restart_decision(const struct hs_svc_runtime *rt
         return HS_RESTART_NONE;
     /* The unit named this end as final: coming back would undo what it just
      * did, and "on-failure" must not read a chosen end as a crash. */
-    if (rt->restart_prevented)
+    if (rt->last.prevented)
         return HS_RESTART_NONE;
     failed = hs_state_is_failed(rt);
     /* RestartForceExitStatus= says this end is not a resting place even when
      * it reads clean. It is not a stronger Restart=: `no` still means no, and
      * the give-up limit still applies, because a status that recurs on every
      * run is a crash loop whatever the unit called it. */
-    if (rt->restart_forced)
+    if (rt->last.forced)
         failed = true;
 
     if (cfg->restart == HS_RESTART_NO)

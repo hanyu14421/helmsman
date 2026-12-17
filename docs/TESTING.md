@@ -342,9 +342,12 @@ socket 上读什么由 `test-announce` 的 `mount-words` 钉住（见"状态事�
   运行"）与 `stop-request-still-restarts`（`stop` 之后 `Restart=always` 照样把
   单元拉起来，正好是契约里禁掉的那件事）。两条都被注释写着、被代码做着、
   没有被任何断言看着。加列之后 12/12。
-- 矩阵现在每格六条断言：答案、去向、reason、`watchdog_fired`、`stop_escalated`、
-  `stop_overdue`；另有 `preset` 列给"要先置位才成立"的格（`stop_overdue` 已经
-  置上时的 `stopped` 是 timed-out，不是 term-request）。断言数 135 → 354。
+- 矩阵每格四条断言：答案、去向、reason、`stop_cause`。三个布尔合成一个枚举后，
+  一格只比较一个 cause；`preset`/`flags` 两列仍然存在，但里面的位现在是
+  "这一格要置哪个 cause"，`cause_of()` 负责翻译，测试因此比三个布尔时期短，
+  断言反而更严：`started + STOP` 和 `started + DEP_FAILED` 这两格过去
+  只能断言"没有 flag"，现在能断言 cause 分别是 `request` 与 `dep-failed`。
+  断言数 135 → 354，格数 44 → 45（多的一格是 `killed` 与 `escalated` 的分界）。
 - 同一张表里允许同一个 `(状态, 事件)` 出现多行：`exit 3` 与 `exit SIGKILL` 是
   同一格的两个答案，契约对两个都有效。
 

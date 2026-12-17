@@ -140,7 +140,7 @@ void hs_start_post_exit(struct hs_service *svc, int status)
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         int code = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
         int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
-        struct hs_svc_status st = { code, sig };
+        struct hs_svc_status st = { .exit_code = code, .term_signal = sig };
 
         hs_log(HS_LOG_ERR, "service %s: RunAfter failed (%s%d)",
                svc->name, sig ? "signal " : "status ", sig ? sig : code);

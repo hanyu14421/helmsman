@@ -26,6 +26,13 @@
 #define F_WATCHDOG 1u
 #define F_ESCALATED 2u
 #define F_OVERDUE 4u
+/* The two causes the machine only learned to keep when the three booleans
+ * became one field: a stop the caller asked for, and one a failed requirement
+ * asked for. Before, a cell ending in "stopping" from those two events could
+ * assert nothing about why. */
+#define F_REQUEST 8u
+#define F_DEPFAILED 16u
+#define F_KILLED 32u
 
 struct cell {
     enum hs_svc_state from;
@@ -38,9 +45,9 @@ struct cell {
     unsigned flags;
 };
 
-static const struct hs_svc_status exit_ok = { 0, 0 };
-static const struct hs_svc_status exit_bad = { 3, 0 };
-static const struct hs_svc_status exit_signal = { -1, SIGKILL };
+static const struct hs_svc_status exit_ok = { 0 };
+static const struct hs_svc_status exit_bad = { .exit_code = 3 };
+static const struct hs_svc_status exit_signal = { .exit_code = -1, .term_signal = SIGKILL };
 
 static const struct cell matrix[] = {
     /* stopped: only start and a failed requirement may arrive, and the second
@@ -110,7 +117,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STARTED, HS_EV_EXIT, 0, HS_SVC_STOPPED,
       HS_STOP_TERMSIGNAL, &exit_signal, 0, 0 },
     { HS_SVC_STARTED, HS_EV_STOP, 0, HS_SVC_STOPPING,
-      HS_STOP_UNKNOWN, NULL, 0, 0 },
+      HS_STOP_UNKNOWN, NULL, 0, F_REQUEST },
     { HS_SVC_STARTED, HS_EV_STOPPED, -EPERM, HS_SVC_STARTED,
       HS_STOP_UNKNOWN, &exit_signal, 0, 0 },
     { HS_SVC_STARTED, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STARTED,
@@ -118,7 +125,7 @@ static const struct cell matrix[] = {
     { HS_SVC_STARTED, HS_EV_STOP_TIMEOUT, -EPERM, HS_SVC_STARTED,
       HS_STOP_UNKNOWN, NULL, 0, 0 },
     { HS_SVC_STARTED, HS_EV_DEP_FAILED, 0, HS_SVC_STOPPING,
-      HS_STOP_UNKNOWN, NULL, 0, 0 },
+      HS_STOP_UNKNOWN, NULL, 0, F_DEPFAILED },
     { HS_SVC_STARTED, HS_EV_WATCHDOG, 0, HS_SVC_STOPPING,
       HS_STOP_UNKNOWN, NULL, 0, F_WATCHDOG },
 
@@ -143,6 +150,10 @@ static const struct cell matrix[] = {
       HS_STOP_TERMREQUEST, &exit_signal, 0, 0 },
     { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED,
       HS_STOP_TIMEDOUT, &exit_signal, F_OVERDUE, 0 },
+    /* A kill the manager ordered is not a timeout: same dead process, and the
+     * reason has to say who decided. */
+    { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED,
+      HS_STOP_TERMREQUEST, &exit_signal, F_KILLED, 0 },
     { HS_SVC_STOPPING, HS_EV_STOPPED, 0, HS_SVC_STOPPED,
       HS_STOP_WATCHDOG, &exit_signal, F_WATCHDOG | F_OVERDUE, 0 },
     { HS_SVC_STOPPING, HS_EV_START_TIMEOUT, -EPERM, HS_SVC_STOPPING,
@@ -155,6 +166,45 @@ static const struct cell matrix[] = {
       HS_STOP_UNKNOWN, NULL, 0, 0 },
 };
 
+/* The three preset bits name the three answers a stop can have; the runtime
+ * keeps one cause instead of three booleans, so a cell is translated once
+ * here instead of being asserted three times. Strongest wins, the same order
+ * the machine uses: a watchdog stop keeps its cause even after the escalation
+ * that carried it out. */
+static enum hs_stop_cause cause_of(unsigned bits)
+{
+    if (bits & F_WATCHDOG)
+        return HS_STOP_CAUSE_WATCHDOG;
+    if (bits & (F_ESCALATED | F_OVERDUE))
+        return HS_STOP_CAUSE_ESCALATED;
+    if (bits & F_KILLED)
+        return HS_STOP_CAUSE_KILLED;
+    if (bits & F_REQUEST)
+        return HS_STOP_CAUSE_REQUEST;
+    if (bits & F_DEPFAILED)
+        return HS_STOP_CAUSE_DEPFAILED;
+    return HS_STOP_CAUSE_NONE;
+}
+
+static const char *cause_name(enum hs_stop_cause c)
+{
+    switch (c) {
+    case HS_STOP_CAUSE_NONE:
+        return "none";
+    case HS_STOP_CAUSE_REQUEST:
+        return "request";
+    case HS_STOP_CAUSE_DEPFAILED:
+        return "dep-failed";
+    case HS_STOP_CAUSE_WATCHDOG:
+        return "watchdog";
+    case HS_STOP_CAUSE_ESCALATED:
+        return "escalated";
+    case HS_STOP_CAUSE_KILLED:
+        return "killed";
+    }
+    return "?";
+}
+
 static void test_matrix(void)
 {
     size_t i;
@@ -166,9 +216,7 @@ static void test_matrix(void)
 
         hs_svc_runtime_init(&rt);
         rt.state = c->from;
-        rt.watchdog_fired = (c->preset & F_WATCHDOG) != 0;
-        rt.stop_escalated = (c->preset & F_ESCALATED) != 0;
-        rt.stop_overdue = (c->preset & F_OVERDUE) != 0;
+        rt.stop_cause = cause_of(c->preset);
 
         rc = hs_state_apply(&rt, c->ev, c->status);
 
@@ -183,30 +231,20 @@ static void test_matrix(void)
                      hs_state_name(c->from), (int)c->ev,
                      hs_stop_reason_name(rt.reason),
                      hs_stop_reason_name(c->reason));
-        HS_CHECK_MSG(rt.watchdog_fired == ((c->flags & F_WATCHDOG) != 0),
-                     "cell %zu: from=%s ev=%d watchdog_fired=%d, want %d", i,
+        HS_CHECK_MSG(rt.stop_cause == cause_of(c->flags),
+                     "cell %zu: from=%s ev=%d cause=%s, want %s", i,
                      hs_state_name(c->from), (int)c->ev,
-                     (int)rt.watchdog_fired,
-                     (int)((c->flags & F_WATCHDOG) != 0));
-        HS_CHECK_MSG(rt.stop_escalated == ((c->flags & F_ESCALATED) != 0),
-                     "cell %zu: from=%s ev=%d stop_escalated=%d, want %d", i,
-                     hs_state_name(c->from), (int)c->ev,
-                     (int)rt.stop_escalated,
-                     (int)((c->flags & F_ESCALATED) != 0));
-        HS_CHECK_MSG(rt.stop_overdue == ((c->flags & F_OVERDUE) != 0),
-                     "cell %zu: from=%s ev=%d stop_overdue=%d, want %d", i,
-                     hs_state_name(c->from), (int)c->ev,
-                     (int)rt.stop_overdue,
-                     (int)((c->flags & F_OVERDUE) != 0));
+                     cause_name(rt.stop_cause), cause_name(cause_of(c->flags)));
     }
 }
 
 static void test_reasons(void)
 {
     struct hs_svc_runtime rt;
-    const struct hs_svc_status clean = { 0, 0 };
-    const struct hs_svc_status bad = { 3, 0 };
-    const struct hs_svc_status killed = { -1, SIGKILL };
+    const struct hs_svc_status clean = { 0 };
+    const struct hs_svc_status bad = { .exit_code = 3 };
+    const struct hs_svc_status killed = { .exit_code = -1,
+                                        .term_signal = SIGKILL };
 
     /* exit 0 is a normal stop, not a failure */
     hs_svc_runtime_init(&rt);
@@ -239,13 +277,13 @@ static void test_reasons(void)
     (void)hs_state_apply(&rt, HS_EV_START, NULL);
     (void)hs_state_apply(&rt, HS_EV_STARTED, NULL);
     HS_EQ_I64(hs_state_apply(&rt, HS_EV_WATCHDOG, NULL), 0);
-    HS_CHECK(rt.watchdog_fired);
+    HS_EQ_I64(rt.stop_cause, HS_STOP_CAUSE_WATCHDOG);
     HS_EQ_I64(rt.state, HS_SVC_STOPPING);
     (void)hs_state_apply(&rt, HS_EV_EXIT, &killed);
     HS_EQ_I64(rt.reason, HS_STOP_WATCHDOG);
     HS_CHECK(hs_state_is_failed(&rt));
     HS_EQ_STR(hs_stop_reason_name(rt.reason), "watchdog");
-    HS_CHECK(!rt.watchdog_fired);
+    HS_EQ_I64(rt.stop_cause, HS_STOP_CAUSE_NONE);
 
     /* exec failure */
     hs_svc_runtime_init(&rt);
@@ -267,7 +305,7 @@ static void test_reasons(void)
     /* A failed preparation that exited has a number, and `status` shows it:
      * exec-failed without the code is a sentence with the reason cut off. */
     {
-        struct hs_svc_status pre = { 3, 0 };
+        struct hs_svc_status pre = { .exit_code = 3 };
 
         hs_svc_runtime_init(&rt);
         (void)hs_state_apply(&rt, HS_EV_START, NULL);
@@ -283,7 +321,7 @@ static void test_reasons(void)
     (void)hs_state_apply(&rt, HS_EV_STARTED, NULL);
     (void)hs_state_apply(&rt, HS_EV_STOP, NULL);
     HS_EQ_I64(hs_state_apply(&rt, HS_EV_STOP_TIMEOUT, NULL), 0);
-    HS_CHECK(rt.stop_escalated);
+    HS_EQ_I64(rt.stop_cause, HS_STOP_CAUSE_ESCALATED);
     (void)hs_state_apply(&rt, HS_EV_STOPPED, &killed);
     HS_EQ_I64(rt.reason, HS_STOP_TIMEDOUT);
     HS_CHECK(hs_state_is_failed(&rt));
@@ -324,17 +362,15 @@ static void test_reasons(void)
     (void)hs_state_apply(&rt, HS_EV_STOP, NULL);
     (void)hs_state_apply(&rt, HS_EV_STOP_TIMEOUT, NULL);
     (void)hs_state_apply(&rt, HS_EV_STOPPED, &killed);
-    HS_CHECK(!rt.stop_escalated);
-    HS_CHECK(!rt.stop_overdue);
-    HS_CHECK(!rt.watchdog_fired);
+    HS_EQ_I64(rt.stop_cause, HS_STOP_CAUSE_NONE);
 }
 
 static void test_restart_decisions(void)
 {
     struct hs_service_config cfg;
     struct hs_svc_runtime rt;
-    const struct hs_svc_status bad = { 1, 0 };
-    const struct hs_svc_status clean = { 0, 0 };
+    const struct hs_svc_status bad = { .exit_code = 1 };
+    const struct hs_svc_status clean = { 0 };
 
     hs_service_config_init(&cfg);
     cfg.restart = HS_RESTART_NO;
@@ -405,7 +441,7 @@ static void test_restart_decisions(void)
         (void)hs_state_apply(&rt, HS_EV_START, NULL);
         (void)hs_state_apply(&rt, HS_EV_STARTED, NULL);
         (void)hs_state_apply(&rt, HS_EV_EXIT, &bad);
-        rt.restart_prevented = true;
+        rt.last.prevented = true;
         HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
     }
 
@@ -420,7 +456,7 @@ static void test_illegal_leaves_state_untouched(void)
     hs_svc_runtime_init(&rt);
     rt.state = HS_SVC_STARTED;
     rt.reason = HS_STOP_NORMAL;
-    rt.stop_overdue = true;
+    rt.stop_cause = HS_STOP_CAUSE_ESCALATED;
     before = rt;
 
     /* A repeated READY=1 is inert but legal now (-EALREADY), so the case that
@@ -429,9 +465,7 @@ static void test_illegal_leaves_state_untouched(void)
     HS_CHECK(rt.state == before.state);
     HS_CHECK(rt.reason == before.reason);
     HS_EQ_I64(rt.last.exit_code, before.last.exit_code);
-    HS_CHECK(rt.stop_overdue == before.stop_overdue);
-    HS_CHECK(rt.watchdog_fired == before.watchdog_fired);
-    HS_CHECK(rt.stop_escalated == before.stop_escalated);
+    HS_CHECK(rt.stop_cause == before.stop_cause);
 }
 
 /* The four states under the name each kind publishes them by. A .mount unit is

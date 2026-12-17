@@ -60,6 +60,33 @@ enum hs_svc_event {
 struct hs_svc_status {
     int exit_code;   /* -1 when not an exit */
     int term_signal; /* 0 when not signalled */
+    /* What this end said about coming back, read from the raw status by
+     * RestartPreventExitStatus= / RestartForceExitStatus=. They live here, on
+     * the end, not on the unit: they are a property of one exit and they are
+     * answered once. Keeping them on the runtime made a unit remember a
+     * verdict about a process that no longer exists. */
+    bool prevented;
+    bool forced;
+};
+
+/* Why a unit is stopping. One answer, kept while it stops, because the exit
+ * that ends the stop has to be recorded with it: a watchdog kill and a
+ * requested stop produce the same SIGABRT, and only this field can tell them
+ * apart. It replaces what used to be three booleans (a watchdog flag, an
+ * "overdue" flag and an "escalated" flag) whose combinations nobody could
+ * enumerate. Stronger causes survive weaker ones: an escalation does not
+ * overwrite the watchdog that caused it. */
+enum hs_stop_cause {
+    HS_STOP_CAUSE_NONE = 0,   /* not stopping */
+    HS_STOP_CAUSE_REQUEST,    /* a stop was asked for */
+    HS_STOP_CAUSE_DEPFAILED,  /* a requirement failed */
+    HS_STOP_CAUSE_WATCHDOG,   /* the unit stopped answering */
+    HS_STOP_CAUSE_ESCALATED,  /* the stop deadline passed; SIGKILL is out */
+    /* We sent SIGKILL without a deadline passing: a forced shutdown. The
+     * process is just as dead, but calling that a timeout would be a lie the
+     * unit never told, and `status` would show a failure that the manager
+     * chose. Same field, one more answer. */
+    HS_STOP_CAUSE_KILLED,
 };
 
 /* Mutable part of a service; the config is separate and never changes. */
@@ -67,23 +94,7 @@ struct hs_svc_runtime {
     enum hs_svc_state state;
     enum hs_stop_reason reason;
     unsigned restarts;       /* consecutive restarts since last clean run */
-    bool stop_escalated;     /* SIGKILL already sent for the current stop */
-    bool stop_overdue;       /* the stop deadline passed, not just a kill */
-    /* The current stop was caused by the watchdog, not by a request: the exit
-     * that follows must be recorded as HS_STOP_WATCHDOG even though the
-     * status says SIGABRT. */
-    bool watchdog_fired;
-    /* The end this generation just had is named by RestartPreventExitStatus=:
-     * no restart, whatever the policy. Set where the status is read, cleared
-     * when the next generation starts. A oneshot that stays up under
-     * Stay= keeps the flag across the gap with no process behind it;
-     * that is harmless, because the only way out of that state is a stop and
-     * the restart decision answers NONE for a requested stop before it ever
-     * looks at this flag. */
-    bool restart_prevented;
-    /* The end this generation just had is named by RestartForceExitStatus=:
-     * restart even though it looks clean. Same lifetime as the flag above. */
-    bool restart_forced;
+    enum hs_stop_cause stop_cause;
     struct hs_svc_status last;
 };
 

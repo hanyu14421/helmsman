@@ -274,7 +274,8 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
         hs_service_after_stop(svc);
         return;
     }
-    if (!svc->rt.stop_escalated) {
+    if (svc->rt.stop_cause != HS_STOP_CAUSE_ESCALATED &&
+        svc->rt.stop_cause != HS_STOP_CAUSE_KILLED) {
         hs_log(HS_LOG_WARN, "service %s: ignored %s for %llu ms, killing",
                svc->name, hs_signal_name(svc->cfg.kill_signal),
                (unsigned long long)svc->cfg.stop_timeout_ms);

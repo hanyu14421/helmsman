@@ -57,7 +57,7 @@ int hs_exec_pre_step(struct hs_service *svc)
  * process does, or the start is over before it began. */
 void hs_exec_pre_exit(struct hs_service *svc, int status)
 {
-    struct hs_svc_status st = { -1, 0 };
+    struct hs_svc_status st = { .exit_code = -1 };
     int rc;
 
     svc->pre_pid = -1;
