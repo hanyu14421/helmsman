@@ -146,7 +146,19 @@ unit blocked.service \
     'AtBoot=false' \
     'Run=/bin/sleep 100'
 
-# 6. The restart policy, and a plain client start for the negative case.
+# 6. A start that is asked for while the target is still going down: the
+# socket's activation is queued behind the stop, and the queue is not an
+# outcome. RunStop= holds the window open long enough to look into.
+unit sconn.socket \
+    '[Socket]' \
+    "ListenStream=$wrk/sconn.sock"
+unit sconn.service \
+    '[Service]' \
+    'AtBoot=false' \
+    'Run=/bin/sleep 100' \
+    "RunStop=/bin/sh -c 'sleep 1'"
+
+# 7. The restart policy, and a plain client start for the negative case.
 unit flap.service \
     '[Service]' \
     'AtBoot=false' \
@@ -225,6 +237,32 @@ silent "activation blocked.service"
     fail "stop of up.service was refused"
 "$ctl" --socket="$wrk/c.sock" stop blocked.service >/dev/null 2>&1
 silent "activation blocked.service"
+
+# Queued behind a stop: silence for the length of the stop, then exactly one
+# line when the queued start actually happens. A line written at the queueing
+# would report a start that has not begun -- and would say `ok` about it,
+# because a unit that is merely stopped is not a failed one.
+"$ctl" --socket="$wrk/c.sock" start sconn.service >/dev/null 2>&1 ||
+    fail "start of sconn.service was refused"
+wait_log "service sconn.service: started"
+"$ctl" --socket="$wrk/c.sock" stop sconn.service >/dev/null 2>&1 &
+stopper=$!
+sleep 0.2
+python3 -c 'import socket,sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(3)
+s.connect(sys.argv[1])' "$wrk/sconn.sock" || fail "could not connect to sconn.sock"
+sleep 0.3
+silent "activation sconn.service"
+wait_log "activation sconn.service cause=socket result=ok age="
+# Two lines are expected, not a duplicate: the connection was never accepted
+# (the activation was refused while the unit was going down), so the
+# level-triggered socket fires again once the service is back. The first line
+# carries the age of the queued request; the second is the re-fire.
+grep -F "activation sconn.service cause=socket result=ok age=" "$wrk/mgr.log" |
+    head -1 | grep -qE 'age=[0-9]{3,}ms$' ||
+    fail "the first socket line does not carry the queueing age"
+wait "$stopper"
 
 # The negative case with nothing else in the way.
 "$ctl" --socket="$wrk/c.sock" start plain.service >/dev/null 2>&1 ||
