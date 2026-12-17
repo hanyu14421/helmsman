@@ -17,6 +17,7 @@
 #include "helmsman/supervise.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -33,11 +34,14 @@ struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
             continue;
         /* The number is handed out here, where the request is accepted: a job
          * quoted in a log line has to exist before the line is written, and the
-         * hold is the first moment it does. Wrapping is harmless (two live jobs
-         * still carry different numbers: the table holds this many at once) but
-         * zero is skipped, because `id=0` reads like "no job". */
-        if (++ctl->next_job == 0)
-            ctl->next_job = 1;
+         * hold is the first moment it does. Zero is never handed out, because
+         * `id=0` reads like "no job", and a number is never handed out twice:
+         * a client may still be holding one to `cancel` with later, and a
+         * reused number would cancel somebody else's request. So the space is
+         * spent, not wrapped: at 2^64 requests the request is refused. */
+        if (ctl->next_job == ULONG_MAX)
+            return NULL;
+        ctl->waits[i].job = ++ctl->next_job;
         ctl->waits[i].used = true;
         ctl->waits[i].c = c;
         ctl->waits[i].id = id;

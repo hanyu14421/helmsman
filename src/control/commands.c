@@ -324,7 +324,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START,
                                   held && held->start_pending))
                 n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                        "too many waits in flight");
+                                        "no room for another job");
             break;
         }
         if (src != 0 && src != -EINPROGRESS) {
@@ -361,7 +361,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
 
             if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, want, false))
                 n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                        "too many waits in flight");
+                                        "no room for another job");
             break;
         }
         if (req.verb == HS_CTL_RESTART) {
@@ -372,7 +372,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                                       HS_CTL_WAIT_START,
                                       svc->start_pending))
                     n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                            "too many waits in flight");
+                                            "no room for another job");
                 break;
             }
             if (drc != 0) {

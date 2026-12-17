@@ -71,6 +71,18 @@ Run=/bin/sh -c 'trap "exit 0" TERM; while :; do :; done'
 TimeoutStopSec=5s
 UNIT
 
+# A stop whose cleanup command takes its time: the main process is gone in a
+# millisecond, and what is still running is the RunStop= child. That is the
+# window where the stop is *joined* rather than performed, and where a park
+# used to survive the join.
+cat >"$units/cleaner.service" <<UNIT
+[Service]
+Ready=spawn
+Run=/bin/sh -c 'while :; do :; done'
+RunStop=/bin/sh -c 'sleep 1.5'
+TimeoutStopSec=10s
+UNIT
+
 # A stop that takes its time, so a start can arrive while the unit is still
 # going down and the queue behind the stop can be watched from outside.
 cat >"$units/patient.service" <<UNIT
@@ -233,5 +245,43 @@ fi
 "$ctl" --socket="$ctl_sock" list-jobs >"$wrk/jobs" 2>&1 || fail "list-jobs failed"
 grep -qx "no jobs" "$wrk/jobs" ||
     fail "a job outlived its answer: $(cat "$wrk/jobs")"
+
+
+# d. the park is withdrawn even when the stop only *joins* a RunStop= that is
+#    already running. The join returns early -- there is no second command to
+#    spawn -- and if that early return came before the park was cleared, the
+#    cleanup would finish and `after_stop()` would run the start nobody wanted
+#    any more: the client was told its request was cancelled, and the unit came
+#    up anyway.
+"$ctl" --socket="$ctl_sock" start cleaner.service >/dev/null 2>&1 ||
+    fail "starting cleaner failed"
+wait_state "cleaner.service=started"
+"$ctl" --socket="$ctl_sock" stop cleaner.service >/dev/null 2>&1 ||
+    fail "stopping cleaner failed"
+# Into the RunStop= window: the main process is signalled and gone, the cleanup
+# child is what is running now. Waited for from the outside, because `stop_pid`
+# is the manager's business.
+sleep 0.3
+"$ctl" --socket="$ctl_sock" start cleaner.service >"$wrk/d-start" 2>&1 & d_start=$!
+sleep 0.1
+"$ctl" --socket="$ctl_sock" list-jobs >"$wrk/jobs" 2>&1 || fail "list-jobs failed"
+job=$(sed -n 's/^JOB id=\([0-9]*\) verb=start unit=cleaner.service phase=queued.*/\1/p' \
+    "$wrk/jobs" | head -1)
+[ -n "$job" ] || fail "no queued start behind a running cleanup: $(cat "$wrk/jobs")"
+# The stop is joined here, not performed: this is the request behind the park.
+"$ctl" --socket="$ctl_sock" stop cleaner.service >/dev/null 2>&1 || true
+"$ctl" --socket="$ctl_sock" cancel "$job" >"$wrk/d-cancel" 2>&1 ||
+    fail "cancel behind a running cleanup failed: $(cat "$wrk/d-cancel")"
+if await "$d_start" "a job cancelled behind a running cleanup"; then
+    fail "a start withdrawn behind a cleanup was answered ok: $(cat "$wrk/d-start")"
+fi
+grep -q "the request was cancelled" "$wrk/d-start" ||
+    fail "a start withdrawn behind a cleanup said '$(cat "$wrk/d-start")'"
+wait_state "cleaner.service=stopped"
+sleep 0.4
+"$ctl" --socket="$ctl_sock" list >"$wrk/list" 2>&1 || fail "list failed"
+if grep -q "cleaner.service=started" "$wrk/list"; then
+    fail "a stop started the unit it withdrew the start for: $(cat "$wrk/list")"
+fi
 
 echo "stop-restart: ok"

@@ -117,6 +117,21 @@ MUTATIONS = [
             svc->stop_requested && !hs_state_is_failed(&svc->rt)) {""",
         "mount-async.sh",
     ),
+    (
+        # The early return for a RunStop= that is already running comes before
+        # the park is withdrawn: the client is told its request was cancelled,
+        # the cleanup finishes, and `after_stop()` runs the start nobody wants
+        # any more. A stop that starts the unit.
+        "park-survives-a-join",
+        "src/service/supervise.c",
+        """    svc->start_pending = false;
+    svc->waiting_deps = false;""",
+        """    if (svc->stop_pid > 0)
+        return 0;
+    svc->start_pending = false;
+    svc->waiting_deps = false;""",
+        "stop-restart.sh",
+    ),
 ]
 
 

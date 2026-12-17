@@ -521,6 +521,24 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 
     if (!sup || !svc)
         return -EINVAL;
+    /* Withdraw the start nobody has attempted yet, before deciding whether a
+     * stop command has to run. The two are separate: a RunStop= that is
+     * already in flight means `stop_pid > 0`, and this request only joins it --
+     * but the park (`start_pending`) is this request's business, and a join
+     * that returned above this clearing would leave it behind, so that
+     * `after_stop()` runs the parked start and the stop starts the unit. That
+     * is the same lie as answering `ok` for a request that never ran, one
+     * layer lower. */
+    svc->start_pending = false;
+    svc->waiting_deps = false;
+    svc->waiting_conflicts = false;
+    /* A generation that was asked to come up by a trigger and never got to
+     * run was not that unit's failure and must not keep the flag that says
+     * "my end does not fire my own". Clearing it here is what makes a start
+     * cancelled mid-queue leave nothing behind. */
+    svc->triggered = false;
+    hs_supervisor_disarm_restart(svc);
+    svc->stop_requested = true;
     /* An RunStop= is already the stop. A second request -- a client, then a
      * shutdown pass -- must join it, not spawn a second command and forget the
      * first one's pid: that pid would be reaped as somebody else's child, and
@@ -533,16 +551,6 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         svc->stop_started_ms = hs_clock_monotonic_msec();
     /* Hard dependents go down first: they must not outlive what they need. */
     hs_supervisor_stop_dependents(sup, svc);
-    svc->start_pending = false;
-    svc->waiting_deps = false;
-    svc->waiting_conflicts = false;
-    /* A generation that was asked to come up by a trigger and never got to
-     * run was not that unit's failure and must not keep the flag that says
-     * "my end does not fire my own". Clearing it here is what makes a start
-     * cancelled mid-queue leave nothing behind. */
-    svc->triggered = false;
-    hs_supervisor_disarm_restart(svc);
-    svc->stop_requested = true;
     if (svc->start_post_pid > 0) {
         /* A start-up command is still running and the unit is coming down:
          * end it, and let its exit decide nothing. */
