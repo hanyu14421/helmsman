@@ -160,11 +160,21 @@ grep -q "no such unit" "$wrk/out" ||
 # EACCES as "no units" comes up with no units and no complaint, and only the
 # operator knows why.
 chmod 000 "$units"
-ctl_do reload &&
-    fail "a reload over an unreadable directory reported success"
-grep -q "cannot scan unit directories" "$wrk/mgr.log" ||
-    fail "the unreadable directory was not reported: $(cat "$wrk/out")"
-chmod 755 "$units"
-ctl_do reload || fail "reload after restoring permissions failed"
+# Root (and anyone with CAP_DAC_OVERRIDE, which is how the container jobs run)
+# can read a 000 directory, so there is nothing here to report: the cell would
+# be asserting a permission the uid does not have. Say so and move on -- a
+# silent pass would be a cell that stopped testing anything.
+if ls "$units" >/dev/null 2>&1; then
+    echo "mask-lifecycle: this uid reads a 000 directory; the scan-error cell"
+    echo "mask-lifecycle: cannot be set up here, skipped (root?)" >&2
+    chmod 755 "$units"
+else
+    ctl_do reload &&
+        fail "a reload over an unreadable directory reported success"
+    grep -q "cannot scan unit directories" "$wrk/mgr.log" ||
+        fail "the unreadable directory was not reported: $(cat "$wrk/out")"
+    chmod 755 "$units"
+    ctl_do reload || fail "reload after restoring permissions failed"
+fi
 
 echo "mask-lifecycle: ok"
