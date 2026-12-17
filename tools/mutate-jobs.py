@@ -43,8 +43,8 @@ MUTATIONS = [
         # all, and `list-jobs` answers `no jobs` while a start is parked.
         "job-number-never-handed-out",
         "src/control/waits.c",
-        "        ctl->waits[i].job = ctl->next_job;",
-        "        ctl->waits[i].job = 0;",
+        "        ctl->jobs[i].id = ++ctl->next_job;",
+        "        ctl->jobs[i].id = 0;",
         "stop-restart.sh",
     ),
     (
@@ -53,7 +53,7 @@ MUTATIONS = [
         # claim that an attempt exists when none does.
         "queued-phase-read-as-running",
         "src/control/waits.c",
-        "        if (w->queued && svc && svc->park.used) {",
+        "        if (j->queued && svc && svc->park.used) {",
         "        if (false) {",
         "stop-restart.sh",
     ),
@@ -73,9 +73,9 @@ MUTATIONS = [
         # afterwards says otherwise.
         "cancel-leaves-the-park",
         "src/control/waits.c",
-        """        (void)snprintf(unit, sizeof(unit), "%s", w->unit);
+        """        (void)snprintf(unit, sizeof(unit), "%s", j->unit);
         (void)hs_supervisor_stop(svc->sup, svc);""",
-        """        (void)snprintf(unit, sizeof(unit), "%s", w->unit);
+        """        (void)snprintf(unit, sizeof(unit), "%s", j->unit);
         (void)0;""",
         "stop-restart.sh",
     ),
@@ -85,10 +85,10 @@ MUTATIONS = [
         # nothing in the manager will ever speak to them again.
         "cancel-answers-one-waiter",
         "src/control/waits.c",
-        """            if (!o->used || o->want != HS_CTL_WAIT_START || !o->queued ||
+        """            if (!o->used || o->want != HS_JOB_START || !o->queued ||
                 strcmp(o->unit, unit) != 0)""",
-        """            if (!o->used || o->want != HS_CTL_WAIT_START || !o->queued ||
-                o->job != job)""",
+        """            if (!o->used || o->want != HS_JOB_START || !o->queued ||
+                o->id != job)""",
         "stop-restart.sh",
     ),
     (
@@ -98,7 +98,7 @@ MUTATIONS = [
         # writing `stop`.
         "cancel-forgets-the-mark",
         "src/control/waits.c",
-        """    w->cancelled = true;
+        """    j->cancelled = true;
     (void)hs_supervisor_stop(svc->sup, svc);""",
         """    (void)0;
     (void)hs_supervisor_stop(svc->sup, svc);""",
@@ -113,7 +113,7 @@ MUTATIONS = [
         "src/control/waits.c",
         """        if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
             !hs_state_is_failed(&svc->rt)) {""",
-        """        if (w->queued && svc->rt.state == HS_SVC_STOPPED &&
+        """        if (j->queued && svc->rt.state == HS_SVC_STOPPED &&
             svc->stop_requested && !hs_state_is_failed(&svc->rt)) {""",
         "mount-async.sh",
     ),
@@ -138,9 +138,50 @@ MUTATIONS = [
         # pointer to the thing being waited on.
         "park-number-per-request",
         "src/control/waits.c",
-        """                         w->job, job_verb(w->verb), w->unit, svc->park.id,""",
-        """                         w->job, job_verb(w->verb), w->unit, w->job,""",
+        """                         j->id, job_verb(j->verb), j->unit, svc->park.id,""",
+        """                         j->id, job_verb(j->verb), j->unit, j->id,""",
         "stop-restart.sh",
+    ),
+    (
+        # A job that dies with its client: the manager has nothing left to say
+        # about an operation it is still running, and `list-jobs` shows an idle
+        # machine while a mount(2) sits in a helper child.
+        "detach-frees-the-job",
+        "src/control/waits.c",
+        """        j->listener = NULL;
+        hs_log(HS_LOG_INFO, "job %lu %s %s: the client left, the job goes on",""",
+        """        j->used = false;
+        j->listener = NULL;
+        hs_log(HS_LOG_INFO, "job %lu %s %s: the client left, the job goes on",""",
+        "mount-async.sh",
+    ),
+    (
+        # The outcome line is what a job has instead of a reply when nobody is
+        # listening; without it the only trace is the unit's own state.
+        "outcome-line-left-out",
+        "src/control/waits.c",
+        """    if (ok)
+        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=ok age=%lums", j->id,
+               job_verb(j->verb), j->unit, age);
+    else
+        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=failed reason=\\"%s\\" "
+               "age=%lums", j->id, job_verb(j->verb), j->unit, text, age);""",
+        """    (void)age;""",
+        "mount-async.sh",
+    ),
+    (
+        # A row that does not say nobody is listening: the operator cannot tell
+        # a job with a client from one whose answer is going nowhere.
+        "unattended-left-unsaid",
+        "src/control/waits.c",
+        """                         "JOB id=%lu verb=%s unit=%s phase=running "
+                         "age=%lums%s\\n",
+                         j->id, job_verb(j->verb), j->unit, age,
+                         j->listener ? "" : " unattended");""",
+        """                         "JOB id=%lu verb=%s unit=%s phase=running "
+                         "age=%lums\\n",
+                         j->id, job_verb(j->verb), j->unit, age);""",
+        "mount-async.sh",
     ),
 ]
 

@@ -16,7 +16,7 @@
 ## 1. 总原则
 
 1. **能力学 systemd，语义学 dinit，兼容性一个都不承诺。**
-   要它的 socket/timer 激活模型，要它的 unit 分类型；不要它的 target 体系、不要它的 job 对象、不要"能直接吃 systemd 的单元文件"这种承诺。
+   要它的 socket/timer 激活模型，要它的 unit 分类型；不要它的 target 体系、不要它的 job 状态机、不要"能直接吃 systemd 的单元文件"这种承诺。
 2. **不做限制与隔离，只做授权与归档。**
    capabilities 是给权限，cgroup 是给归位，都不是沙箱。
 3. **PID 1 必须小，且唯一不可重启。**
@@ -45,7 +45,7 @@
 | L3 资源生命周期 | `dirs.c`（Runtime 随代回收、State/Cache/Logs 不回收，`dirs_remove_pending` 管时机） | 已有 |
 | L3 故障传播 | `Gate=` 的 `dep_missing`/`deps_incomplete` → `HS_EV_DEP_FAILED`；`Bound=` 的停止边 | 已有 |
 | L4 事务规划 | 一次扫描 = 一个提交点（`sup->loading`：期间只 `link_deps()`，`hs_deps_notify()` 只在末尾一次） | 已有（不是对象） |
-| L4 Job 创建与调度 | 无 job 对象。请求 = `waiting_conflicts` / `waiting_deps` / 停车位里的一个词（`hs_service_wait()`），调度 = 状态机 + 门控自己。停车位是唯一被对象化的东西：`struct hs_park`，一次 `stop` 换一次 `start`，带号码，因为两个客户端会等同一个（`src/service/park.c`） | 语义已有，job 对象不做 |
+| L4 Job 创建与调度 | job 是一张**自己的表**：`struct hs_job`（`src/control/waits.c`），有号码、有寿命、有结局，寿命不随连接结束（`listener` 可为空）。但 `phase` 仍读单元，没有 job 自己的状态机；调度仍是状态机 + 门控。停车位是同一族的对象：`struct hs_park`，一次 `stop` 换一次 `start`，带号码（`src/service/park.c`） | 语义已有，job 状态机不做 |
 | L4 Job 仲裁 | 状态机的事件表：`STARTING` 收到 `STOP` 就是取消，`STOPPING` 收到 `START` 就是排队（`-EBUSY` + `start_pending`） | 已有 |
 | L4 Job 合并与替换 | 幂等：`HS_EV_START` 在 `STARTED`/`STARTING` 上返回 `-EALREADY`，不产生第二个请求 | 已有 |
 | L4 取消与回滚 | `cancel <id>`：排队的取消撤掉单元上的停车位（等它的客户端一起收到 `the request was cancelled`），已经试过的就是一次 `stop`；已经起来的代不能回滚 | 已有；回滚不做 |
@@ -59,7 +59,7 @@
 
 ### 这张图上我们不采纳的两件事
 
-1. **job 对象 / job 队列表**。图里要求"依赖图、事务图、Job 队列三张图不能合并"。我们只有依赖图（`deps.c`）一张；事务图与 Job 队列的**信息**已经全部存在于依赖图 + 四态机 + 一个 `hs_service_wait()` 词里 —— 把同一份信息再抄成两张图，是三个真相源，不是三个模型。**采纳 job 的语义（有结果、可取消、可合并、要仲裁），不采纳 job 的对象**：`list-jobs` 因此存在，但它打印的是等待表本身（§9.1.1），不是第二张表；请求的号码（`id=`）有了，`phase` 则是读出来的两个词，不存在 job 自己的状态机。
+1. **job 对象 / job 队列表**。图里要求"依赖图、事务图、Job 队列三张图不能合并"。我们只有依赖图（`deps.c`）一张；事务图与 Job 队列的**信息**已经全部存在于依赖图 + 四态机 + 一个 `hs_service_wait()` 词里 —— 把同一份信息再抄成两张图，是三个真相源，不是三个模型。**采纳 job 的语义（有结果、可取消、可合并、要仲裁），采纳 job 作为记录，不采纳 job 作为机器**：`list-jobs` 打印的就是这张表（§9.1.1），表有号码、有结局、寿命独立于连接，但 `phase` 读自单元——job 不会跟单元吵架，因为系统里没有第二个能说话的东西。
 2. **回滚（Rollback）**。启动到一半失败，能做的只有"把这次请求拉起来的东西停掉"，做不到把现场恢复成没动过 —— 已经跑过的 `RunBefore=`、已经建过的 runtime 目录、已经绑过的端口都留了痕。所以这一格写成取消 + 收尾，不写回滚，也不假装有事务原子性。
 
 ### 三条不变量（谁违反谁就是 bug）
@@ -83,7 +83,7 @@
 | cgroup 资源限制（CPU/内存/IO 配额） | 我们只用 cgroup 做归位和收尸 |
 | `.automount` / autofs | 要监听内核消息、维护超时卸载、处理挂载点占用竞态，复杂度远超收益 |
 | systemd target 体系、`isolate` | 用 internal 服务（无进程的状态节点）代替 |
-| job 对象、job 自己的状态机、`--no-block` | 用"请求 id + 事件 + 目标状态"代替，见 §9；`list-jobs` 是等待表的视图，`cancel <id>` 取消的是表里的一行，不是对象 |
+| job 自己的状态机、合并/替换作为独立操作、`--no-block` | 用"请求 id + 事件 + 目标状态"代替，见 §9；`list-jobs` 打印 job 表（有号码、有寿命、有结局），但状态仍只有单元那一份 |
 | `LoadCredential=` / `$CREDENTIALS_DIRECTORY` | 沙箱家族 |
 | journal 二进制日志格式 | 我们走文本日志，不假装兼容 |
 | D-Bus 协议实现 | 归 logind 仓库，本仓库只留一个极薄的激活客户端 |
@@ -388,7 +388,7 @@ static inline bool is_failure(stopped_reason_t r) {
 - `Requires=` / `Wants=` / `BindsTo=` / `PartOf=` / `After=` / `Before=` 六把键，其实只描述两种关系：**闸门**（谁能拦住启动）与**停止边**（谁跟着谁停），外加一条纯粹的排序。六把键的九种组合里，有三种组合没有名字（"闸门但不等"、"停止边但不排"），两种名字在两边指两件事（`Requires=` 在 systemd 里不排序，在这里排序）。
 - `Exec*` 的五个键名把"生命周期位置"写进了键名（Pre/Post），而机器里只有两个时刻：进程存在之前、之后。
 
-**我们的机器只有这些东西**：四个状态（`stopped` / `starting` / `started` / `stopping`）、六类事件（start 请求、spawn 成功、ready、exit、stop 请求、deadline），没有 job 对象、没有第五个状态、没有 target。所以键的数量应该等于关系的数量，键的名字应该等于机器里的词。
+**我们的机器只有这些东西**：四个状态（`stopped` / `starting` / `started` / `stopping`）、六类事件（start 请求、spawn 成功、ready、exit、stop 请求、deadline），没有 job 队列、没有第五个状态、没有 target。所以键的数量应该等于关系的数量，键的名字应该等于机器里的词。
 
 | 旧拼写 | 新拼写 | 机器里的那句话 |
 |---|---|---|
@@ -449,7 +449,7 @@ old.service:2: error: renamed: write Ready=<spawn|exec|notify|exit|pid|none> (th
 - **所有启动意图走同一道闸门**：手动 `start`、`.socket` 的连接、`.timer` 的到期、`Restart=` 的再来一次、`start_pending` 的补上、以及闸门自己去拉起一个 `Gate=` 目标，全部落进 `hs_supervisor_start_with_deps()`。底层的 `hs_supervisor_start()` 因此只是"按此刻的依赖结论执行一代进程"，不再是任何外部意图的入口——否则同一个服务会因为"谁叫它起来"而拿到不同的依赖保证，而这种差别只有出问题时才看得见。
 - **闸门递归**：拉起一个 `Gate=` 目标本身也过闸门，它的 `Gate=` 同样要满足，否则 A 会架在一个自己都没落地的东西上。递归终止靠环检测（见下条）与 `-EAGAIN` 停靠：目标在等它自己的依赖时，本服务也只置 `waiting_deps`，等 `hs_deps_notify()` 一起唤醒。
 - **启动边上的环是加载期结论**：`link_deps()` 末尾用三色 DFS 走一遍硬边与里程碑边，成环时把环上一次边写成 `a -> b` 记一条 ERR，并把环上的服务标 `dep_missing`——它们和"点名了一个不存在的目标"是同一种不可满足，`start` 因此返回 `-HS_EDEPFAILED`、记 `dependency-failed`，递归也就没有下一步可走。
-- **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 对象、没有转换队列。
+- **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 队列、没有转换队列。
 - **一次通知跑一层，跑完为止**：`hs_deps_notify()` 每轮遍历所有 `waiting_deps` 的单元，闸门放行就启动、返回 `-HS_EDEPFAILED` 就 `mark_failed`、其余算"还在等"；只要有任意一处动了就再来一轮，上限 `count`。`tests/integration/gate-stress.sh` 把这条循环的性质摊开成四格：十二条 `Gate=` + `Order=after ` 的链按序各起一次（重复唤醒会在这里变成两行 `started`）；一个失败的根让八个依赖方全部记 `not started, a requirement failed` 且一个都不跑；十六个等待者共用一个 `AtBoot=false` 的依赖，依赖只起一次、每个等待者只跑一次；`Order=after ` 与 `Gate=` 交错的三个单元在 hold 释放后不重复启动。`tools/mutate-round7.py` 的 `dep-failure-not-propagated` 与 `ordering-hold-ignored` 打的正是这两条边。
 - **`Ask=` 也是走闸门，只是不等结果**：`hs_deps_gate()` 对被 `Ask=` 指向的单元调 `hs_supervisor_start_with_deps()`，返回值照样丢掉。绕开闸门（直接 `hs_supervisor_start()`）会让一个自身 `Gate=` 缺失的单元以 `started` 出现，而它下面什么都没有——之后每一条 `Gate=`/`Follow=` 结论都建立在这个假状态上。代价是闸门可以被重入：加载期环检测只覆盖硬边与里程碑，`A Ask= B`、`B Ask= A` 是合法图。所以每条服务带一个 `gating` 位，闸门发现自己已经在被判定时返回 `-EAGAIN`（"上面那一帧正在回答"），环就此收敛；`tests/integration/wants-gate.sh` 两个场景各断言一次——缺依赖的不许起来、互相 `Ask=` 的必须都起来且管理器还在应答。
 - **`GatePath=` 是路径的翻译，不是第二种依赖**：`/srv/data/main` 逐级往上试 `srv-data-main.mount`、`srv-data.mount`、`srv.mount`（打开一个路径要走过它的每一级父目录），命中哪个就把它**追加到同一条 `req` 数组**，于是闸门、失败传播、`HS_DEPS_MAX` 上限、去重全都复用 `Gate=` 的那一套，没有第二条路径。单元名用 `hs_unit_name_escape()`——和 `.mount` 文件名是同一个函数，所以 `GatePath=/mnt/my data` 找的就是 `mnt-my%20data.mount`（两份转义会在第一次反查时就分叉，见 §10.5）。**没有单元挂这个路径就跳过**，不报错、不置 `dep_missing`：fstab 没管到的路径很常见，为此拒载整张图是把便利键变成陷阱；相对路径给一条 WARN 后同样跳过（它点在挂载点上没有意义）。`/` 没有单元名，不进链。
@@ -619,7 +619,7 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - 可取消：`cancel <id>`（§9.1.1）；每个请求带超时，超时由管理器清理，不依赖客户端存活
 - 权限：socket 文件权限 + 可选 `group=`，不引 polkit
 
-**没有 job 对象，但还在等的请求有身份。** 每个服务只有一个目标状态，重复请求只是再次设置同一个目标：已在运行时回"已在运行"，正在启动时回"正在启动"。而"管理器还欠谁一个答复"是另一件事，也是唯一一件事会被 `list-jobs` 打印出来——一条等待表项在收命令时拿到一个号码，答完话就消失。这**不是** job 对象：没有 job 自己的状态机，`phase` 是从"请求走到哪一步 + 单元当前状态"读出来的，所以不存在"job 说 running、单元说 stopped"这种要仲裁的组合。
+**job 有身份，但没有自己的状态机。** 每个服务只有一个目标状态，重复请求只是再次设置同一个目标：已在运行时回"已在运行"，正在启动时回"正在启动"。而"管理器还欠谁一个答复"是另一件事，也是 `list-jobs` 打印的那张表：一个 job 在收命令时拿到号码，**寿命属于管理器而不是连接**——客户端断了，job 继续跑；操作结束时它写一行结局（`job 17 start data.service result=ok age=120ms`），有人听就再答一次。这**不是** job 状态机：`phase` 仍从"请求走到哪一步 + 单元当前状态"读出来，所以不存在"job 说 running、单元说 stopped"这种要仲裁的组合。
 
 ### 9.1.1 落地结论（M3 第一块）
 
@@ -642,12 +642,13 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - **`start` 失败时回的是这个单元自己的词**：`FAILED <id> <reason>` 里，只有 `rt.reason` 真的是 `dep-failed` 才说 `dependency failed`；单元自己失败时给的是 `status` 会打印的同一个词——`.mount` 是 `mount(2)` 的 errno 名（`badopt`、`eperm`），进程类是停止原因（`exec-failed`）。两种失败指向两份不同的文件：拿依赖的词说一个被 `mount(2)` 拒掉的挂载，读者会去改一个原本没问题的依赖。
 
 - **停机窗口里的 `start` 是排队，不是 ok**：单元还在 `stopping` 时到达的 `start` 记进 `start_pending`，由 `after_stop()` 在停机结束后自己跑。它的应答从 `hs_ctl_on_state_word()` 来（状态词的旁听者），不是从落定回调来——请求不是在“一次操作结束”时结束的，而是在“排队的那次启动落地”时结束。所以：落地成 `started` → `DONE ok`；失败 → 那个单元自己的词；排队期间又来了一次 `stop`，启动被取消 → `FAILED the start was cancelled by a stop`。**`queued` 不是这条规则的判据**：一个已经交给 helper 的尝试被 `stop` 截断，落定的形状与排队那半一模一样——单元不是 `failed`（拒绝本身就是 `stop` 要的），什么也没挂上——如果这时答 `ok`，就是替一次没成功的尝试许诺。所以判据是"请求要启动、单元却下去了"：`stopped`/`unmounted` + `stop_requested` + 不是失败 → `the start was cancelled by a stop`，无论它排过队还是已经在飞（`mount-async.sh` 第 5 格两个客户端里，start 那一半拿的就是这句话，而不再是 `ok`；变异 `attempted-start-reads-as-ok` 把它改回"只有排队的才算取消"，那一格立刻红）。单元**自己**的失败是另一个答案，由 `hs_ctl_start_ok()` 先判，`enoent` 仍然是 `enoent`。
-- **`list-jobs` 打印的是还没答的请求，一行一个**：`JOB id=17 verb=start unit=data.service phase=queued park=4 why="waiting for a stop to finish" age=120ms`，走 `DATA` 流，`DONE` 只回摘要（`jobs listed` / `no jobs`；没有行时没有 `DATA`，那句话就落在 stdout 上，与 `list` 的 `none` 同一个位置）。**`phase` 只有两个词**：`queued`（单元还没尝试这次启动，例如排在停机后面）与 `running`（已经交给状态机或系统调用，答复在别人手里）。`why=` 只在 `queued` 出现，词就是 `hs_service_wait()` 那一句，与 `status` 的 `wait="…"` 逐字相同——两个动词不许各说各话。`age=` 是这次等待已经多久，所以 `status` 说"为什么没起来"、`list-jobs` 说"欠谁多久了"，分工不重叠。**`park=` 是"这个请求在等什么"的指针**：一次 `stop` 换一次 `start`，那份意图记在单元上（`src/service/park.c` 的 `struct hs_park`），所以同一个停车位上的两个客户端打印**同一个** `park=`。这不是修辞：它让"取消其中一个就取消了共用的东西"变成外面看得见的断言（`stop-restart.sh` 第三格比较两行的 `park=`），而不是一句代码注释；也让日志里 `park 4: …` 和行里的 `park=4` 指同一个东西。**答完就消失**：`list-jobs` 不记录历史，历史是日志与将来的结局行；一个空表说的是 `no jobs`（没人被欠）而不是 `none`（什么都没装）。
+- **`list-jobs` 打印的是还没答的请求，一行一个**：`JOB id=17 verb=start unit=data.service phase=queued park=4 why="waiting for a stop to finish" age=120ms`，走 `DATA` 流，`DONE` 只回摘要（`jobs listed` / `no jobs`；没有行时没有 `DATA`，那句话就落在 stdout 上，与 `list` 的 `none` 同一个位置）。**`phase` 只有两个词**：`queued`（单元还没尝试这次启动，例如排在停机后面）与 `running`（已经交给状态机或系统调用，答复在别人手里）。`why=` 只在 `queued` 出现，词就是 `hs_service_wait()` 那一句，与 `status` 的 `wait="…"` 逐字相同——两个动词不许各说各话。`age=` 是这次等待已经多久，所以 `status` 说"为什么没起来"、`list-jobs` 说"欠谁多久了"，分工不重叠。**`park=` 是"这个请求在等什么"的指针**：一次 `stop` 换一次 `start`，那份意图记在单元上（`src/service/park.c` 的 `struct hs_park`），所以同一个停车位上的两个客户端打印**同一个** `park=`。这不是修辞：它让"取消其中一个就取消了共用的东西"变成外面看得见的断言（`stop-restart.sh` 第三格比较两行的 `park=`），而不是一句代码注释；也让日志里 `park 4: …` 和行里的 `park=4` 指同一个东西。**操作结束才消失，连接关掉不消失**：`list-jobs` 不记录历史，历史是日志里的结局行；行尾一个 `unattended` 表示没人听这个答复（job 照跑，结局只落日志）；一个空表说的是 `no jobs`（没人被欠）而不是 `none`（什么都没装）。
 - **等待行里只放"请求自己的事实"**：`verb`（要的是什么）、`queued`（这次启动还没被尝试过）、`cancelled`（客户端撤了它）。`phase`、`why=`、`age=` 都不是存的：前两个从单元读，第三个从 `held_ms` 算。两个布尔摆在一起容易被读成一个隐式状态机，所以边界写在这里：它们**不互斥**——一个排在停机后面、随后被客户端取消的启动，既是 `queued` 又是 `cancelled`（取消也要在"排在后面"和"已经在飞"两种情况下说得对），所以不能合成一个枚举。等哪天出现第三个请求事实，那才是把这三个字段收敛成"枚举 + 位"的时候；在那之前加枚举只会把两件正交的事硬塞进一格。
+- **脱落不是取消，结局行不是答复**：客户端断开只让它名下 job 的 `listener` 变空，日志一句 `job 17 start x.mount: the client left, the job goes on`，操作继续；能取消的只有 `cancel` 与 `stop` 两条路。所以每个 job 结束时先写结局行再考虑答复：`job <id> <verb> <unit> result=ok age=Nms` 或 `result=failed reason="…" age=Nms`（`HS_LOG_NOTICE`）。理由不是礼貌而是可观测：无人看管的操作如果只在那个可能已经不在的 socket 上留话，它在系统里的唯一痕迹就剩单元状态——那正是这一层要消灭的隐式。变异 `detach-frees-the-job`（跟着客户端一起死）、`outcome-line-left-out`（不写结局）、`unattended-left-unsaid`（不承认没人听）各钉一面。
 - **`cancel <id>` 取消的是请求，不是单元**：号码来自 `list-jobs`，应答 `DONE job <n> cancelled`。**排队中的启动没有"试过"这回事，而停车位是单元上的一份状态**（`start_pending`：一次 `stop` 换一次 `start`），所以取消它不是把一个请求撕下来，而是撤掉那份状态——同一单元上排着队的**每个**客户端都收到 `FAILED the request was cancelled`。只答一个、把另一个留在"没人会跑的启动"上等，是把一个客户端挂死；这也是变异 `cancel-answers-one-waiter` 抓的点（活口的样子更难看：另一个客户端等到的是一句 `the start was cancelled by a stop`——对，但说的不是它自己的请求）。已经试过的那一半（`running`，或者 `restart` 已经进了它的启动半程）没有可撤的东西，取消就是发一次 `stop` 并给这行打一个 `cancelled` 标记：它最后的答复因此说的是"这个请求被取消了"，而不是"单元后来怎么样了"——没有这个标记，被取消的 `restart` 会在停机半程结束后照样把单元拉起来，取消反倒成了它所取消的那个动作。`stop` 本身不接受取消：撤掉一次 `stop` 是"再启动一次"，那是新请求、新号码。`cancel-leaves-the-park`（只答不撤）与 `cancel-answers-one-waiter`（只答一个）各钉一半。
 - **停车位有名字（`struct hs_park`），因为它会被几个请求共用**：`start_pending` 那个布尔说的是实话，但说不出口——两个客户端在等同一件事，日志点不到它，`list-jobs` 也只能猜两行是不是同一件事。现在它带号码、带建立时刻，`list-jobs` 打印 `park=`，日志打 `park 4: …`。名字的用处只有一个：让"一个单元一个车位"可以被**断言**，而不是被相信。
 - **撤掉停车位与"要不要再发一次停止命令"是两件事**：`hs_supervisor_stop()` 在 `RunStop=` 已经在跑（`stop_pid > 0`）时提前返回——它只是加入那一次停机，不该再 spawn 一个清理子进程。但"加入"不等于"什么都不做"：清 `start_pending` / `waiting_deps` / `waiting_conflicts` / `triggered`、解除重启定时器、置 `stop_requested`，全部排在那个提前返回**之前**。排在后面就会留下一个停车位，`after_stop()` 照着它把单元拉起来——客户端收到的是"请求已取消"，单元却起来了，这正是"替一次没跑过的启动许诺"在更下面一层的复刻。`stop-restart.sh` 第四格就是这一格：`RunStop=/bin/sh -c 'sleep 1.5'` 还在跑时排队一个 `start`，再 `cancel`，落定后单元必须是 `stopped`（变异 `park-survives-a-join` 把提前返回挪回清车位之前，那一格立刻红）。
-- **请求号码是花掉的，不是回绕的**：号码到 `ULONG_MAX` 就拒绝新请求（`wait` 表满与号码耗尽回同一句话 `no room for another job`）。一个客户端可能还拿着旧号码来 `cancel`，号码重用就意味着取消别人的请求；2^64 次请求在真实机器上到不了，但"承诺过唯一"就得是唯一。
+- **请求号码是花掉的，不是回绕的**：号码到 `ULONG_MAX` 就拒绝新请求（job 表满与号码耗尽回同一句话 `no room for another job`）。一个客户端可能还拿着旧号码来 `cancel`，号码重用就意味着取消别人的请求；2^64 次请求在真实机器上到不了，但"承诺过唯一"就得是唯一。
 - **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
 - **运行时加载与卸载（`load` / `unload`）**：`load` 只登记定义，绝不启动——启动是另一个动词，`load` + `start` 必须可以分别重试。`load` 走的是与启动期完全相同的 `hs_unit_load()`，所以控制面不会接受文件加载器拒绝的东西。每次加载/卸载后整张依赖图重算：迟到的单元可以补上别人缺的 `Gate=`。重算会把"由于依赖缺失判定的失败"复位——那是对图的一个结论，不是事实；文件补上之后依赖方必须能复活（`test-loading` 的 `missing-requirement-revives` 就是钉这个）。`unload` 只接受静止的服务（`stopped`、无 pid、无待重启/待启动/等待依赖/定时器），且没有任何别的单元还在 `Gate=`/`Reach=`/`Ask=` 里命名它，否则回 `still active` / `still required by another unit`，不做"顺手停掉"的惊喜。
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
