@@ -383,9 +383,9 @@ static int run_units(struct runtime *rt, bool once, bool serve_control)
     (void)hs_supervisor_link_deps(rt->sup);
     n = hs_supervisor_service_count(rt->sup);
     /* Every unit this pass will ask for is "on its way" from the first start
-     * on, so `After=` holds even when the unit to wait for comes later in the
+     * on, so `Order=after ` holds even when the unit to wait for comes later in the
      * table. Without this the boot order would be whatever the directory scan
-     * produced, and After= would only be true when it happened to agree with
+     * produced, and Order=after  would only be true when it happened to agree with
      * it. */
     for (i = 0; i < n; i++) {
         struct hs_service *svc = hs_supervisor_service_at(rt->sup, i);
@@ -414,7 +414,7 @@ static int run_units(struct runtime *rt, bool once, bool serve_control)
     }
     hs_deps_notify(rt->sup);
     if (!started_any)
-        hs_log(HS_LOG_WARN, "no AutoStart service among %zu unit(s)", n);
+        hs_log(HS_LOG_WARN, "no AtBoot= service among %zu unit(s)", n);
     if (once) {
         /* "Settled" is checked after every state change, and everything we
          * care about happened before this call, so check it now too. */

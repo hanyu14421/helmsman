@@ -158,8 +158,8 @@ static void test_bad_names(void)
  * diagnostic carries a line number instead of surfacing as a failed start. */
 static void test_loader_refuses_the_root(void)
 {
-    static const char text[] = "[Service]\nType=simple\n"
-                               "ExecStart=/bin/true\nRuntimeDirectory=.\n";
+    static const char text[] = "[Service]\nReady=spawn\n"
+                               "Run=/bin/true\nRuntimeDirectory=.\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
@@ -372,7 +372,7 @@ static void test_maybe_waits_for_the_cleanup(void)
     hs_dirs_maybe_teardown(&svc);
     HS_CHECK(access(probe, F_OK) == 0);
 
-    /* The stop is final, but ExecStopPost= is still running. */
+    /* The stop is final, but RunStopPost= is still running. */
     svc.dirs_remove_pending = true;
     svc.stop_post_pid = 4321;
     hs_dirs_maybe_teardown(&svc);

@@ -8,7 +8,7 @@
  * without touching the file a package installed.
  *
  * `enable` does not edit the unit. It creates a link in `<something>.wants/`,
- * and the boot loader reads that directory as a Wants= entry. Enable's effect
+ * and the boot loader reads that directory as a Ask= entry. Enable's effect
  * therefore lives in exactly one place, and a human can verify it with `ls`.
  */
 #ifndef HELMSMAN_INSTALL_H
@@ -53,7 +53,7 @@ bool hs_unit_masked_path(const char *path);
 int hs_unit_scan(const struct hs_unit_dirs *dirs, struct hs_strvec *out);
 
 /* Names linked in `<dir>/<name>.wants/`, from both directories. These are the
- * enable links the loader turns into Wants= entries. Sorted. */
+ * enable links the loader turns into Ask= entries. Sorted. */
 int hs_unit_wants_links(const struct hs_unit_dirs *dirs, const char *name,
                         struct hs_strvec *out);
 

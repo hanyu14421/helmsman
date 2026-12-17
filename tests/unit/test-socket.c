@@ -102,14 +102,14 @@ static void kind_rules(void)
     hs_service_config_free(&cfg);
 
     /* Nor does it run a program. */
-    load_socket("[Service]\nExecStart=/bin/true\n", HS_UNIT_SOCKET, &cfg,
+    load_socket("[Service]\nRun=/bin/true\n", HS_UNIT_SOCKET, &cfg,
                 &diags);
     hs_unit_check_kind(&cfg, &diags);
     HS_REQUIRE(has_error(&diags, "runs nothing"));
     hs_service_config_free(&cfg);
 
     /* And the reverse: a service does not own a listening address. */
-    load_socket("[Service]\nExecStart=/bin/true\n"
+    load_socket("[Service]\nRun=/bin/true\n"
                 "[Socket]\nListenStream=127.0.0.1:0\n",
                 HS_UNIT_SERVICE, &cfg, &diags);
     hs_unit_check_kind(&cfg, &diags);
@@ -292,7 +292,7 @@ static void nothing_to_do(void)
 
     svc = hs_service_create(sup, "plain.service");
     HS_REQUIRE(svc != NULL);
-    load_socket("[Service]\nType=internal\n", HS_UNIT_SERVICE, &cfg, &diags);
+    load_socket("[Service]\nReady=none\n", HS_UNIT_SERVICE, &cfg, &diags);
     hs_service_config_free(&svc->cfg);
     svc->cfg = cfg;
     HS_REQUIRE(!hs_socket_unit_stop(svc));

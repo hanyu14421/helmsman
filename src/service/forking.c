@@ -1,5 +1,5 @@
 /*
- * Type=forking: the unit is a daemon the program handed off to.
+ * Ready=pid: the unit is a daemon the program handed off to.
  *
  * Every other type names its process by the fork that made it -- the child the
  * manager spawned is the unit. A forking program does the opposite: the process
@@ -424,7 +424,7 @@ static void look(struct hs_service *svc)
          * code: say why the start cannot be decided rather than waiting out a
          * budget on a path that does not exist. */
         fail_start(svc,
-                   "Type=forking has no PIDFile=: there is no way to name the "
+                   "Ready=pid has no PIDFile=: there is no way to name the "
                    "daemon this start produced");
         return;
     }
@@ -498,7 +498,7 @@ static void look(struct hs_service *svc)
         (void)snprintf(detail, sizeof(detail),
                        "PIDFile= %s names pid %ld, but this start's own start "
                        "time could not be read: the pid cannot be bound to this "
-                       "generation, and Type=forking needs /proc to say which "
+                       "generation, and Ready=pid needs /proc to say which "
                        "process a number is",
                        svc->cfg.pid_file, (long)pid);
         fail_start(svc, detail);

@@ -16,7 +16,7 @@
 #
 # The last block is the one that is easy to leave untested: a warning only
 # exists if somebody sees it. A repeated single-value key and the cross-key
-# verdicts (`Type=internal` past an `ExecStart=`) have to reach both readers --
+# verdicts (`Ready=none` past an `Run=`) have to reach both readers --
 # the reply of `load` and the manager's log during a boot scan.
 #
 # Usage: tests/integration/semantics.sh <helmsman> <helmsmanctl>
@@ -129,40 +129,40 @@ start_manager
 # 1. A one-shot that restarts itself is an infinite loop, and the loop was real:
 # twelve runs of a finished job in 1.2 s, with RestartLimit= -1 the default.
 # systemd refuses this pair at load time; so do we now.
-unit once.service '[Service]' 'Type=oneshot' 'ExecStart=/bin/true' \
+unit once.service '[Service]' 'Ready=exit' 'Run=/bin/true' \
     'Restart=always'
-out=$(refuse "1 oneshot+always" once.service "Restart=always on Type=oneshot")
+out=$(refuse "1 oneshot+always" once.service "Restart=always on Ready=exit")
 case $out in
 *on-failure*) ;;
 *) fail "1: the hint does not name the alternative: $out" ;;
 esac
 # The alternative it names has to be the one that works: a hint that is not
 # true is a second bug wearing the first one's clothes.
-unit retry.service '[Service]' 'Type=oneshot' 'ExecStart=/bin/false' \
-    'Restart=on-failure' 'RestartLimit=2' 'AutoStart=no'
+unit retry.service '[Service]' 'Ready=exit' 'Run=/bin/false' \
+    'Restart=on-failure' 'RestartLimit=2' 'AtBoot=no'
 accept "1 retry" retry.service >/dev/null
 
 # 2. A leading '-' is systemd's "ignore this failure". Passing it through hands
 # the program a literal "-/bin/false", which is why the old behaviour was two
-# bugs: refused with a message about absolute paths on ExecStart=, and
-# accepted-then-ENOENT on ExecStartPre=.
-unit dash.service '[Service]' 'ExecStart=-/bin/false'
-out=$(refuse "2 dash ExecStart" dash.service "ExecStart starts with '-'")
+# bugs: refused with a message about absolute paths on Run=, and
+# accepted-then-ENOENT on RunBefore=.
+unit dash.service '[Service]' 'Run=-/bin/false'
+out=$(refuse "2 dash Run" dash.service "Run starts with '-'")
 case $out in
 *absolute*) fail "2: it reported the wrong reason too: $out" ;;
 esac
 # The three list keys never reach check_command(), so each one needs its own
 # case: a fix made in the wrong place stays invisible otherwise.
-for key in ExecStartPre ExecStartPost ExecStopPost; do
-    unit "l$key.service" '[Service]' "$key=-/bin/false" 'ExecStart=/bin/true'
+for key in RunBefore RunAfter RunStopPost; do
+    unit "l$key.service" '[Service]' "$key=-/bin/false" 'Run=/bin/true'
     refuse "2 dash $key" "l$key.service" "$key starts with '-'" >/dev/null
 done
 
 # 3. '%%' buys one percent in systemd and two here. It is a warning rather than
 # a refusal because "${dir%%:*}" is a shell idiom, so the case that matters is
 # the one a warning is worth nothing without: what the program receives.
-unit pct2.service '[Service]' 'Type=oneshot' 'AutoStart=no' \
-    'ExecStart=/bin/echo 100%%' "StandardOutput=file:$wrk/pct2"
+unit pct2.service '[Service]' 'Ready=exit' 'AtBoot=no' \
+    'Run=/bin/echo 100%%' "StandardOutput=file:$wrk/pct2"
 out=$(accept "3 %%" pct2.service)
 case $out in
 *warning:*) ;;
@@ -175,19 +175,19 @@ wait_file "3" "$wrk/pct2"
 # The three list keys are checked by a second entry point, so one of them has
 # to be in the matrix or a warning that only reaches the scalar path is a
 # warning half the units never see.
-unit pct2pre.service '[Service]' 'Type=oneshot' 'AutoStart=no' \
-    'ExecStartPre=/bin/echo 100%%' 'ExecStart=/bin/true'
+unit pct2pre.service '[Service]' 'Ready=exit' 'AtBoot=no' \
+    'RunBefore=/bin/echo 100%%' 'Run=/bin/true'
 out=$(accept "3 %% pre" pct2pre.service)
 case $out in
 *warning:*) ;;
-*) fail "3: no warning on ExecStartPre: $out" ;;
+*) fail "3: no warning on RunBefore: $out" ;;
 esac
 
 # 4. A single '%x' is a warning, not a refusal -- printf formats and `date +%Y`
 # are ordinary arguments -- and the warning has to be true: the program gets
 # the text, not an expansion.
-unit pct.service '[Service]' 'Type=oneshot' 'AutoStart=no' \
-    'ExecStart=/bin/echo %Y' "StandardOutput=file:$wrk/pct"
+unit pct.service '[Service]' 'Ready=exit' 'AtBoot=no' \
+    'Run=/bin/echo %Y' "StandardOutput=file:$wrk/pct"
 out=$(accept "4 %" pct.service)
 case $out in
 *warning:*) ;;
@@ -201,8 +201,8 @@ wait_file "4" "$wrk/pct"
 # 5. The same for '$': the dollar sign reaches the program and the warning says
 # so. Environment= is the key that substitutes, which is why the message points
 # there.
-unit dollar.service '[Service]' 'Type=oneshot' 'AutoStart=no' \
-    'ExecStart=/bin/echo $HOME' "StandardOutput=file:$wrk/var"
+unit dollar.service '[Service]' 'Ready=exit' 'AtBoot=no' \
+    'Run=/bin/echo $HOME' "StandardOutput=file:$wrk/var"
 out=$(accept "5 dollar" dollar.service)
 case $out in
 *warning:*) ;;
@@ -215,8 +215,8 @@ wait_file "5" "$wrk/var"
 
 # 6. A repeated single-value key loads, keeps the last value, and says so in the
 # reply -- naming the key, since "key repeated" without a name costs a bisect.
-unit dup.service '[Service]' 'Type=simple' 'AutoStart=no' \
-    'ExecStart=/bin/false' 'Restart=no' 'Restart=always' 'RestartSec=1s'
+unit dup.service '[Service]' 'Ready=spawn' 'AtBoot=no' \
+    'Run=/bin/false' 'Restart=no' 'Restart=always' 'RestartSec=1s'
 out=$(accept "6 duplicate" dup.service)
 case $out in
 *warning:*) ;;
@@ -243,8 +243,8 @@ case $("$ctl" --socket="$wrk/c.sock" status dup.service 2>/dev/null) in
 *restarts=0*) fail "6: Restart=no won; the last value did not" ;;
 esac
 # The other order, so "it restarted" cannot be explained by the first value.
-unit dupno.service '[Service]' 'Type=simple' 'AutoStart=no' \
-    'ExecStart=/bin/false' 'Restart=always' 'Restart=no'
+unit dupno.service '[Service]' 'Ready=spawn' 'AtBoot=no' \
+    'Run=/bin/false' 'Restart=always' 'Restart=no'
 accept "6 last wins" dupno.service >/dev/null
 "$ctl" --socket="$wrk/c.sock" start dupno.service >/dev/null || fail "6: start"
 wait_state dupno.service failed
@@ -257,10 +257,10 @@ esac
 # 7. A ring the link pass finds is in the reply, not only in the log. The log
 # line is written once, and a `load` that answers "loaded a.service" sends the
 # operator looking for the reason of the `dependency failed` that follows.
-unit a.service '[Unit]' 'Requires=b.service' '[Service]' 'AutoStart=no' \
-    'ExecStart=/bin/true'
-unit b.service '[Unit]' 'Requires=a.service' '[Service]' 'AutoStart=no' \
-    'ExecStart=/bin/true'
+unit a.service '[Unit]' 'Gate=b.service' '[Service]' 'AtBoot=no' \
+    'Run=/bin/true'
+unit b.service '[Unit]' 'Gate=a.service' '[Service]' 'AtBoot=no' \
+    'Run=/bin/true'
 # Either half may be the one that closes the ring -- loading a may pull b in
 # from the same directory -- so the ring has to appear in one of the two
 # replies, and it has to spell its members.
@@ -290,16 +290,16 @@ esac
 
 # 8. Warnings reach the log during a boot scan, including the ones that have no
 # line of their own -- and those must not claim "line 0".
-unit w.service '[Service]' 'Type=simple' 'ExecStart=/bin/sleep 30' \
+unit w.service '[Service]' 'Ready=spawn' 'Run=/bin/sleep 30' \
     'Restart=no' 'Restart=always'
-unit m.service '[Service]' 'Type=internal' 'ExecStart=/bin/true'
+unit m.service '[Service]' 'Ready=none' 'Run=/bin/true'
 kill "$mgr" 2>/dev/null || true
 wait "$mgr" 2>/dev/null || true
 mgr=""
 start_manager
 grep -q "unit w\.service:5: key repeated" "$wrk/mgr.log" ||
     fail "8: the repeated-key warning is not in the log"
-grep -q "unit m\.service: Type=internal ignores ExecStart" "$wrk/mgr.log" ||
+grep -q "unit m\.service: Ready=none ignores Run" "$wrk/mgr.log" ||
     fail "8: the cross-key warning is not in the log"
 if grep -q "[: ]0: " "$wrk/mgr.log"; then
     fail "8: a diagnostic claimed line 0"

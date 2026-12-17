@@ -3,7 +3,7 @@
  * directories a unit needs to exist before its first process does.
  *
  * Four roots, two rules. Runtime is the manager's own scratch space: made
- * before ExecStartPre= so even the preparation step can use it, and removed
+ * before RunBefore= so even the preparation step can use it, and removed
  * when the unit finally stops -- a runtime directory that outlives its service
  * is a stale socket file with a directory around it. State, cache and logs are
  * the service's memory: made the same way, never removed by us, because the
@@ -300,7 +300,7 @@ static int prepare_one(struct hs_strvec *names, const char *root,
     }
 }
 
-/* Make the directories this unit asked for. Runs before ExecStartPre=: a
+/* Make the directories this unit asked for. Runs before RunBefore=: a
  * preparation step that could not write to $RUNTIME_DIRECTORY would be a
  * different world from the one the service will run in. */
 int hs_dirs_prepare(struct hs_supervisor *sup, struct hs_service *svc)
@@ -470,7 +470,7 @@ void hs_dirs_teardown(struct hs_service *svc)
 }
 
 /* The one place that decides whether the teardown is owed: called after
- * ExecStopPost= is spent, and again when a stop turns out to have no cleanup
+ * RunStopPost= is spent, and again when a stop turns out to have no cleanup
  * to wait for. */
 void hs_dirs_maybe_teardown(struct hs_service *svc)
 {

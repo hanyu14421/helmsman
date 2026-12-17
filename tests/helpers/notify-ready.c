@@ -1,5 +1,5 @@
 /*
- * A Type=notify service that can be told what to do.
+ * A Ready=notify service that can be told what to do.
  *
  * Usage: notify-ready [delay-ms] [status-text]
  *

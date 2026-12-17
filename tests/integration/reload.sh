@@ -1,5 +1,5 @@
 #!/bin/sh
-# ExecReload=: asking a running service to read its configuration again.
+# RunReload=: asking a running service to read its configuration again.
 #
 # Three things must stay true: the process is the same process afterwards, an
 # exit of the reload command is a message and not a state change, and asking a
@@ -43,33 +43,33 @@ units=$wrk/units
 mkdir -p "$units"
 cat >"$units/web.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecReload=/bin/sh -c 'echo ok >$wrk/reloaded'
+Ready=spawn
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunReload=/bin/sh -c 'echo ok >$wrk/reloaded'
 UNIT
 cat >"$units/badreload.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecReload=/bin/sh -c 'exit 3'
+Ready=spawn
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunReload=/bin/sh -c 'exit 3'
 UNIT
 cat >"$units/slowreload.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecReload=/bin/sh -c 'exec sleep 5'
+Ready=spawn
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunReload=/bin/sh -c 'exec sleep 5'
 UNIT
 cat >"$units/noreload.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+Ready=spawn
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
 UNIT
 cat >"$units/never.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecReload=/bin/true
+Ready=spawn
+AtBoot=no
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunReload=/bin/true
 UNIT
 
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/ctl.sock" \
@@ -91,7 +91,7 @@ wait_state web.service started
 n=0
 while [ ! -e "$wrk/reloaded" ]; do
     n=$((n + 1))
-    [ "$n" -lt 100 ] || fail "1: ExecReload did not run"
+    [ "$n" -lt 100 ] || fail "1: RunReload did not run"
     sleep 0.1
 done
 wait_state web.service started
@@ -104,12 +104,12 @@ wait_state badreload.service started
     fail "2: reload of a failing command should still be accepted"
 sleep 0.5
 wait_state badreload.service started
-grep -q "ExecReload exited (3)" "$wrk/mgr.log" ||
+grep -q "RunReload exited (3)" "$wrk/mgr.log" ||
     fail "2: the failing reload was not logged"
 
-# 3: a unit with no ExecReload= says so.
+# 3: a unit with no RunReload= says so.
 if "$ctl" --socket="$wrk/ctl.sock" reload noreload.service >/dev/null 2>&1; then
-    fail "3: reload of a unit without ExecReload= succeeded"
+    fail "3: reload of a unit without RunReload= succeeded"
 fi
 
 # 4: a unit that is not running has nothing to reload.
@@ -138,7 +138,7 @@ sleep 0.3
 "$rt" "$mgr" 14 || fail "7: could not send the immediate poweroff signal"
 wait "$mgr" 2>/dev/null || true
 mgr=""
-grep -q "ExecReload killed by signal" "$wrk/mgr.log" &&
+grep -q "RunReload killed by signal" "$wrk/mgr.log" &&
     fail "7: a reload we killed ourselves was reported as a failure"
 
 echo "--- all passed" >&2

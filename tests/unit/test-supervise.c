@@ -119,7 +119,7 @@ static void test_internal_lifecycle(void)
     fixture_close(&f);
 }
 
-/* A unit can be back in Stopped while its ExecStartPre= child has not been
+/* A unit can be back in Stopped while its RunBefore= child has not been
  * reaped: the state is settled, the world is not. A manager that took Stopped
  * for "nothing of mine is running" would exit with its own child alive. */
 static void test_idle_counts_preparation(void)
@@ -372,7 +372,7 @@ static bool send_from_test(const char *path, const char *line)
 }
 
 /*
- * Type=notify: the service is STARTING until the program itself says READY=1
+ * Ready=notify: the service is STARTING until the program itself says READY=1
  * on the channel it was given. A READY that comes from any other pid is
  * refused -- otherwise anything on the machine could declare a service up.
  */

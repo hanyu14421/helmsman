@@ -158,8 +158,8 @@ struct hs_service *hs_supervisor_instantiate(struct hs_supervisor *sup,
     hs_log(HS_LOG_INFO, "template %s: %s for one connection", tmpl_name, name);
     /* The cloned config may name requirements, and until this call nothing had
      * ever turned those names into edges: the instance was started with
-     * hs_supervisor_start() and ran whether or not its Requires= was up, and a
-     * BindsTo= target could die without taking it along. A template's
+     * hs_supervisor_start() and ran whether or not its Gate= was up, and a
+     * Bound= target could die without taking it along. A template's
      * dependencies are the instance's dependencies -- one link pass over the
      * table, then the same gate every other unit goes through. */
     (void)hs_supervisor_link_deps(sup);

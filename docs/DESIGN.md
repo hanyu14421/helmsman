@@ -174,7 +174,7 @@ main/daemon ─► ipc(srv) ┘        │                        ▲
 | `timer` | 否 | disarmed/armed/triggered/failed | 时间触发对应 service |
 | `mount` | 否（走 syscall） | unmounted/mounting/mounted/failed | 含 `is_swap` 标记 |
 
-另有 **internal 服务**（`service` 的一个类型，无进程、只有状态），用来当屏障节点，例如 `local-fs`：所有本地挂载完成后它变为 started，其它服务 `Wants=` 它即可。
+另有 **internal 服务**（`service` 的一个类型，无进程、只有状态），用来当屏障节点，例如 `local-fs`：所有本地挂载完成后它变为 started，其它服务 `Ask=` 它即可。
 
 ### 5.2 字段表驱动
 
@@ -195,15 +195,15 @@ struct hs_field {
 
 **INI 方言，按已实现的行为写，不按愿望写**：
 
-- 节只有 `[Unit]` / `[Service]` / `[Socket]` / `[Timer]` / `[Install]`，**大小写敏感**。写成 `[service]` 是**错误**，不是警告：节是命名空间，名字写错就等于把整节丢掉的键一起丢掉（`After=`、`Requires=`、`Restart=`），而单元照样能启动。`helmsman-check` 对这种文件必须给非零退出码，否则"检查通过"和"意思被丢了一半"会同时成立。诊断会补一句 `did you mean [Service]?`，行号指向段头那一行
+- 节只有 `[Unit]` / `[Service]` / `[Socket]` / `[Timer]` / `[Install]`，**大小写敏感**。写成 `[service]` 是**错误**，不是警告：节是命名空间，名字写错就等于把整节丢掉的键一起丢掉（`Order=after `、`Gate=`、`Restart=`），而单元照样能启动。`helmsman-check` 对这种文件必须给非零退出码，否则"检查通过"和"意思被丢了一半"会同时成立。诊断会补一句 `did you mean [Service]?`，行号指向段头那一行
 - `[X-...]` 是**声明过的不认识**：整节静默忽略，不产生任何诊断。单元带自己的注记（`[X-Trace]`、`[X-Owner]`）必须能被加载，和"拼错了"要分得开——前缀就是那个分界线
-- 键名大小写敏感，所以 `type=` 与 `Type=` 是两件事：前者是未知键，报错并提示最近的键名（编辑距离 ≤ 2）
+- 键名大小写敏感，所以 `ready=` 与 `Ready=` 是两件事：前者是未知键，报错并提示最近的键名（编辑距离 ≤ 2）
 - 值是 `=` 之后的整行，去掉首尾空白。**不展开变量、没有续行**：行尾的 `\` 是字面反斜杠，不是"下一行接着来"
-- 注释只认行首的 `#` 和 `;`；`ExecStart=/bin/foo # x` 里 `#` 是参数
+- 注释只认行首的 `#` 和 `;`；`Run=/bin/foo # x` 里 `#` 是参数
 - 列表键重复出现 = 追加；单值键重复 = 后者生效，并给一条 `key repeated, the last value wins` 警告
 - **空值就是清空**：`Key=` 把单值键变回未设置、把列表键清空。这是唯一能让单元"取消"自己前面几行的写法
 - 值里出现 NUL 字节直接拒绝；行长度没有硬上限
-- `ExecStart` 的切分规则（`src/unit/cmdline.c`）：
+- `Run` 的切分规则（`src/unit/cmdline.c`）：
   - `"..."` 分组，内部只认 `\"` 与 `\\` 两个转义
   - `'...'` 分组，内部**没有任何转义**（`\` 就是反斜杠）
   - 引号可以从半个词中间开始：`ab"cd ef"gh` 是一个参数 `abcd efgh`
@@ -211,10 +211,10 @@ struct hs_field {
   - 空引号 `""` 是一个长度为 0 的参数，`argv[0]` 为空则拒绝
   - 引号未闭合 = 加载期错误，报"the command line ends inside \"...\""，不是等到第一次启动
   - 切分结果放在 `cfg->cmd`（一块内存 + NULL 结尾的 `argv`），子进程直接 `execv`，不在 fork 之后重新解析
-  - **`ExecStartPre=` 是一个列表键，每行一条命令**，按书写顺序执行；切分推迟到每次 spawn（`hs_cmdline_split` 在子进程 fork 之前），因为准备命令短命、不值得在加载期占一份 argv
-  - **`ExecStop=` 走同一个函数、同一套规则**，结果放 `cfg->cmd_stop`。两把键一条规则，不是两份实现：写 `ExecStop=` 的人能用 `ExecStart=` 能用的每一种引号，检查器报的也是同一句话
+  - **`RunBefore=` 是一个列表键，每行一条命令**，按书写顺序执行；切分推迟到每次 spawn（`hs_cmdline_split` 在子进程 fork 之前），因为准备命令短命、不值得在加载期占一份 argv
+  - **`RunStop=` 走同一个函数、同一套规则**，结果放 `cfg->cmd_stop`。两把键一条规则，不是两份实现：写 `RunStop=` 的人能用 `Run=` 能用的每一种引号，检查器报的也是同一句话
 
-**明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值、引号内的变量展开与管道。`Type=` 目前只认 `simple` / `oneshot` / `internal` / `notify` / `forking`；`exec` / `dbus` 是路线图，不是现状。
+**明确不做**：行尾注释、行尾 `\` 续行、`%` 说明符、`+`/`-` 前缀赋值、引号内的变量展开与管道。`Ready=` 目前只认 `spawn` / `exec` / `exit` / `none` / `notify` / `pid`；`dbus` 是路线图，不是现状。
 
 ### 5.3 未知键
 
@@ -241,7 +241,7 @@ struct hs_unit_dirs { const char *etc; const char *lib; };
 
 - **链接目标**：单元在 `/etc` 里用相对目标 `../<unit>`（整棵树拷走仍然对）；在 `/usr/lib` 里用绝对路径（`/etc` 里的链接不该指向一个"相对于它自己"的位置去猜）。和 systemd 的做法一致。
 - **`WantedBy=` 的值原样当目录名**，`W` 后面只加 `.wants`：`WantedBy=local-fs.service` 建 `local-fs.service.wants`。代码里没有任何一处给名字补 `.service` 后缀（读取端 `hs_unit_wants_links()` 用同一份拼法），所以不存在"写的时候加、读的时候不加"的错位。
-- **启用链接在加载期变成 `Wants=`**（`src/service/units.c`）：扫描目录后，对每个单元读它自己的 `<unit>.wants/`，把里面存在的单元名追加进 `cfg.wants`。链接指向一个还没加载的单元时打一行警告，不替它编一个单元出来。
+- **启用链接在加载期变成 `Ask=`**（`src/service/units.c`）：扫描目录后，对每个单元读它自己的 `<unit>.wants/`，把里面存在的单元名追加进 `cfg.wants`。链接指向一个还没加载的单元时打一行警告，不替它编一个单元出来。
 
 **mask 在加载期的含义**：`<etc>/<unit>` 是指向 `/dev/null` 的符号链接 = 运维明确关掉了它。扫描时记为 masked 并**跳过**，而不是当成坏文件报语法错——把明确关掉的东西读成"文件坏了"，是把运维的决定变成噪音。
 
@@ -277,9 +277,9 @@ static inline bool is_failure(stopped_reason_t r) {
 
 好处：转换矩阵只有 4 个状态 × 11 个事件，可穷举测试；`failed` 永远不需要"往哪儿转"。
 
-**`exec-failed` 只说它真说的那件事**：`fork`/`exec` 失败，或者 `ExecStartPre=`/`ExecStartPost=` 那条命令自己失败。启动路上"进程还不存在"的失败有自己的词 `start-failed`：`RuntimeDirectory=` 建不出来、socket 的 `bind(2)` 被拒、`mount(2)` 拒绝挂载。这三者都没有 `exec` 可失败，用 `exec-failed` 说它们，是拿一个从未发生的步骤给失败命名——`.mount` 尤其，它一生都没有进程。`hs_state_is_failed()` 把 `start-failed` 与 `exec-failed` 一样算失败（`Restart=on-failure` 因此也认它）；`status` 对 `.mount` 不打印这个词（它打印 `mount(2)` 的 errno 名），对 socket/timer 打印 `start-failed`。
+**`exec-failed` 只说它真说的那件事**：`fork`/`exec` 失败，或者 `RunBefore=`/`RunAfter=` 那条命令自己失败。启动路上"进程还不存在"的失败有自己的词 `start-failed`：`RuntimeDirectory=` 建不出来、socket 的 `bind(2)` 被拒、`mount(2)` 拒绝挂载。这三者都没有 `exec` 可失败，用 `exec-failed` 说它们，是拿一个从未发生的步骤给失败命名——`.mount` 尤其，它一生都没有进程。`hs_state_is_failed()` 把 `start-failed` 与 `exec-failed` 一样算失败（`Restart=on-failure` 因此也认它）；`status` 对 `.mount` 不打印这个词（它打印 `mount(2)` 的 errno 名），对 socket/timer 打印 `start-failed`。
 
-失败类原因**带着它的事实一起落下**：`exec-failed` 记住 `ExecStartPre=` 的真实退出码或信号（fork 都没成功时才是空的），`timed-out` 记住它是启动预算还是停止预算用完。原因词说"哪一类失败"，`rt.last` 说"哪一次"——只留前者等于把最有用的一半丢掉。
+失败类原因**带着它的事实一起落下**：`exec-failed` 记住 `RunBefore=` 的真实退出码或信号（fork 都没成功时才是空的），`timed-out` 记住它是启动预算还是停止预算用完。原因词说"哪一类失败"，`rt.last` 说"哪一次"——只留前者等于把最有用的一半丢掉。
 
 ### 6.2 状态不能就地修改
 
@@ -293,35 +293,34 @@ static inline bool is_failure(stopped_reason_t r) {
 
 按 kind 各自定义，不塞进同一个枚举。对外报告时统一格式。
 
-### 6.4 方言差异表：这 15 个键的含义不是 systemd 的
+### 6.4 方言差异表：这 14 个键的含义不是 systemd 的
 
-键名只有 systemd 一套拼写（§7.1），但**含义**不必是 systemd 的。一个名字在两种方言里指两件事时，跟着名字走的用户会踩空，而且踩空时什么都不会说：这正是第一次审计抓到的那一类——`Requires=` 在表里被写成"与 systemd 一致"，其实 systemd 会在目标被显式停止时停下本单元；`Wants=` 被写成"等 B 尝试过"，代码其实不等。文档可以自由发挥时，它就会发挥。
+这套语法不是 systemd 的（§7.1 讲为什么，§6.6 讲旧拼写怎么迁移）。但"不是 systemd 的"有两层：一层是**名字不同**，一层是**同名不同义**。两层都会让人踩空，第二层更坏——`KillMode=` 这个名字在两边都收 `process` 和 `control-group`，可默认值一边是 `process`、一边是 `control-group`，跟着名字走的用户不会收到任何提示，直到子进程在 stop 之后还活着。
 
 所以每个"含义不属于 systemd"的键，注解只写在 `src/unit/field.c` 的那一行里：`origin`（`systemd` / `dinit` / `own`）加一句 `diverges`。`helmsman-check --fields` 原样打印这两样（`[own]`、`[dinit]`、`[systemd]` 前缀），**下面这张表是那句注解的复述，不是第二个副本**。`tools/check-semantics-doc.py` 在 CI 里对拍两边的键集合与归属：多一个、少一个、归属不一致都是红的。想改语义就改 `field.c`，然后让这张表跟上；只改这张表，CI 会告诉你它已经过时。
 
 | 键 | 归属 | 与 systemd 之差 |
 |---|---|---|
-| [Unit] After | systemd | After= 参与启动闸门，所以一个 After= 环在加载期就是错误；systemd 会拆掉一条边继续走 |
-| [Unit] Before | systemd | 与 After= 同一条环规则：Before= 的环被拒绝，不是被拆开 |
-| [Unit] Requires | own | systemd 的 Requires= 在目标被显式停止时也停下本单元、并且不排序；这里隐含排序、不传播停止。dinit 的 depends-on 在这套词汇里是 BindsTo= |
-| [Unit] BindsTo | systemd | 它同时就是 dinit 的 depends-on：闸门、排序、停止边三者合一 |
-| [Unit] Wants | systemd | 不等：目标被请求启动，本单元立刻往下走；dinit 的 waits-for 会等那次启动尝试结束 |
+| [Unit] Order | own | systemd 拆成 `After=` 与 `Before=` 两个键；这里是一个关系读两个方向。`Order=after` 参与启动闸门，所以一条 `Order=after` 环在加载期就是错误，systemd 只拆掉一条边继续走 |
+| [Unit] Gate | own | systemd 的 `Requires=` 是同一个闸门，但在目标被显式停止时也停下本单元、且不排序；这里隐含排序、不传播停止，且闸门环在加载期拒绝。dinit 的 depends-on 在这套词汇里是 `Bound=` |
+| [Unit] Bound | systemd | 它同时就是 dinit 的 depends-on：闸门、排序、停止边三者合一 |
+| [Unit] Ask | systemd | 不等：目标被请求启动，本单元立刻往下走；dinit 的 waits-for 会等那次启动尝试结束 |
 | [Unit] Chain-to | dinit | 从控制面请求的停止不接续，dinit 在那里也沿链走；没人请求过的结束一定接续 |
-| [Unit] Depends-ms | own | dinit 同名同义；systemd 完全没有对应物 |
-| [Service] Type | own | internal 是自有类型（systemd 会用 target，而这里没有 target）；oneshot 拒绝 Restart=always |
-| [Service] ExecStart | own | 没有 shell 也没有展开：前导 `-` 拒绝；`%i`、`$VAR`、`%%` 警告并原样透传给程序（§6.5） |
-| [Service] KillMode | dinit | 默认 process（只打主进程），这是 dinit 的规则；systemd 默认 control-group，子进程会活下来 |
-| [Service] Restart | own | 只有 no、on-failure、always；没有 on-abnormal/on-watchdog，看门狗到点已经算失败；oneshot 不许 always |
-| [Service] StandardOutput | own | 值域是自有的（none/console/pipe/file:/append:），journal、tty、socket 直接拒绝，不悄悄映射成 none |
+| [Unit] Reach | own | dinit 的 depends-ms 同义；systemd 完全没有对应物 |
+| [Service] Ready | own | systemd 用六个 `Type=` 值回答同一个问题；它的 `internal` 这里叫 `none`（systemd 会用 target，而这里没有 target）。`Ready=exit` 拒绝 `Restart=always`，systemd 的 `Type=oneshot` 配上 `RemainAfterExit=` 则允许 |
+| [Service] Run | own | systemd 的 `ExecStart=` 背后有一个会展开的 shell；这里没有展开，前导 `-` 是错误而不是"忽略失败"（§6.5） |
+| [Service] KillMode | dinit | 默认 `process`（只打主进程），这是 dinit 的规则；systemd 默认 `control-group`，子进程会活下来 |
+| [Service] Restart | own | 只有 no、on-failure、always；没有 on-abnormal/on-watchdog，看门狗到点已经算失败；`Ready=exit` 不许 always |
+| [Service] StandardOutput | own | 值域是自有的（none/console/pipe/file:/append:），systemd 的 journal、tty、socket 直接拒绝，不悄悄映射成 none |
 | [Service] StandardInput | own | inherit 是自有的；tty 归 RunAsConsole=，data 与 socket 是这里不做的通道交接 |
-| [Service] AutoStart | own | 默认 yes：目录里的单元开机就起，不需要 enable；systemd 的启动由 target 与 enable 链接驱动 |
-| [Install] WantedBy | systemd | 名字必须是会被载入的单元：*.target 直接拒绝（没有 target），永远载入不了的名字让链接读不到 |
+| [Service] AtBoot | own | systemd 没有这个键：那边开机启动由 target 与 enable 链接驱动。这里目录里的单元开机就起，不需要 enable |
+| [Install] WantedBy | systemd | 名字必须是会被载入的单元：`*.target` 直接拒绝（没有 target），永远载入不了的名字让链接读不到 |
 
 ### 6.5 三种写不下去的拼法，以及"说了要有人听见"
 
 方言差异表说的是"含义不同"；这一节说的是"根本没有含义"。systemd 的 Exec 行上有三种东西，这里既不能解释也不能照抄——照抄的后果不是报错，而是**程序收到了它**：
 
-- **前导 `-`**（`ExecStart=-/bin/false`，"失败也当成功"）：没有 shell，每个 Exec 的退出状态都要记进 `rt.reason`，"忽略"这件事没有落脚点。所以它是 **ERROR**。`ExecStart=`/`ExecStop=`/`ExecReload=` 走 `check_command()`，`ExecStartPre=`/`ExecStartPost=`/`ExecStopPost=` 走 `hs_unit_check_lines()`：三条列表键从不到达前者，这正是旧行为里它们被"接受然后 exec 一个字面量 `-/bin/false`"的原因。前导 `-` 一旦成立就 return：同一行不再报"必须是绝对路径"——一个错误一条理由，三个错误教人不再读第二个。
+- **前导 `-`**（`Run=-/bin/false`，"失败也当成功"）：没有 shell，每个 Exec 的退出状态都要记进 `rt.reason`，"忽略"这件事没有落脚点。所以它是 **ERROR**。`Run=`/`RunStop=`/`RunReload=` 走 `check_command()`，`RunBefore=`/`RunAfter=`/`RunStopPost=` 走 `hs_unit_check_lines()`：三条列表键从不到达前者，这正是旧行为里它们被"接受然后 exec 一个字面量 `-/bin/false`"的原因。前导 `-` 一旦成立就 return：同一行不再报"必须是绝对路径"——一个错误一条理由，三个错误教人不再读第二个。
 - **`%%`**：systemd 里它是"一个百分号"，这里没有任何展开，于是程序收到两个。**WARN**，提示写单个 `%`。`%%%` 只报一次：那对 `%%` 才是错，第二个 `%` 是同一个错再看一遍。降成警告是因为 `${dir%%:*}`——shell 去掉后缀的写法——是 `%%` 最常见的合法出身：把它当错误拒掉，就是拒掉一份正确的单元。
 - **单个 `%x` 与 `$x`**：**WARN**，不是 ERROR。`date +%Y`、`printf %s`、`awk '{print $1}'` 里这些都是普通参数，按错误拒掉会拒掉一批本来正确的单元。警告说的是实话：systemd 会展开，这里原样传给程序。`$` 只在后面跟着 `{`、`_`、`$` 或字母时才算（`$1`、行尾的 `$` 是文本），`awk` 的字段引用因此会被提醒一次——这是"愿意提醒"的代价，写在提示里，不靠读者猜。
 
@@ -335,9 +334,51 @@ static inline bool is_failure(stopped_reason_t r) {
 | 开机扫描成功但有 WARN | `log_warnings()`（`src/service/loading.c`） | `unit x:4: key repeated, the last value wins` |
 | 链接期发现依赖环 | `hs_supervisor_cycle()` 存下的名字 | `ctl load` 的同一行末尾追加 `(dependency cycle: a.service -> b.service)`；`ctl start` 失败时 `dependency failed` 后面同样带上环 |
 
-跨键判决（"Restart=always on Type=oneshot"）是在文件读完以后下的，没有哪一行属于它。所以回复与日志都**不打印 `line 0:`**：假装它有行号，比不打印更坏。错误回复同时带上 hint——hint 才是"那改用什么"的地方，让操作员为此再去跑第二个工具是没必要的。
+跨键判决（"Restart=always on Ready=exit"）是在文件读完以后下的，没有哪一行属于它。所以回复与日志都**不打印 `line 0:`**：假装它有行号，比不打印更坏。错误回复同时带上 hint——hint 才是"那改用什么"的地方，让操作员为此再去跑第二个工具是没必要的。
 
 这一节的每一条都有两层测试：`tests/unit/test-dialect.c` 钉住矩阵本身（`%%%`、行尾 `%`、`$1`、`${A}`、`-` 在中间、NULL 行、空列表），`tests/integration/semantics.sh` 钉住它对操作员的样子（被拒的单元不留在表里、拒绝文案点名键与拼法、按 hint 改完真的能载入、`%Y` 与 `$HOME` 原样到程序手里、重复键"后者生效"由重启计数证明）。哪条规则被删掉，`tools/mutate-semantics.py` 里对应的一次变异会让**指名的那一格**先失败——CI 也跑它，因为变异存活意味着存在一条没人会读到的警告；变异不编译不算抓住。
+
+### 6.6 为什么换方言，以及旧拼写怎么迁移
+
+§6.4 说的是"同名不同义"，这一节说的是**名字本身**。前两节的方言仍然是 systemd 的拼写：`Type=`、`RemainAfterExit=`、`Requires=` / `Wants=` / `BindsTo=` / `PartOf=` / `After=` / `Before=`、`Exec*`。它们能用，但它们不是从这台机器的状态机里长出来的，代价是每次读单元文件都要先把 systemd 的模型摘掉。
+
+**问题不在词，在于词描述的模型不一样。** systemd 的键是按"它怎么实现"起的名字：
+
+- `Type=` 这个名字说的是"类型"，可它真正回答的是"什么时候算 `started`"。六个值里有三个（`simple` / `exec` / `oneshot`）的区别只是"谁在什么时候说这句话"，而 `internal` 根本不是类型，是"没有进程"。
+- `Requires=` / `Wants=` / `BindsTo=` / `PartOf=` / `After=` / `Before=` 六把键，其实只描述两种关系：**闸门**（谁能拦住启动）与**停止边**（谁跟着谁停），外加一条纯粹的排序。六把键的九种组合里，有三种组合没有名字（"闸门但不等"、"停止边但不排"），两种名字在两边指两件事（`Requires=` 在 systemd 里不排序，在这里排序）。
+- `Exec*` 的五个键名把"生命周期位置"写进了键名（Pre/Post），而机器里只有两个时刻：进程存在之前、之后。
+
+**我们的机器只有这些东西**：四个状态（`stopped` / `starting` / `started` / `stopping`）、六类事件（start 请求、spawn 成功、ready、exit、stop 请求、deadline），没有 job 对象、没有第五个状态、没有 target。所以键的数量应该等于关系的数量，键的名字应该等于机器里的词。
+
+| 旧拼写 | 新拼写 | 机器里的那句话 |
+|---|---|---|
+| `Type=simple\|exec\|notify\|oneshot\|forking\|internal` | `Ready=spawn\|exec\|notify\|exit\|pid\|none` | "started 这个词在这一行是什么意思" |
+| `RemainAfterExit=` | `Stay=` | "没有进程了，还算 started 吗" |
+| `Requires=` | `Gate=` | "谁能拦住我离开 starting" |
+| `BindsTo=` | `Bound=` | "闸门 + 跟着它停" |
+| `PartOf=` | `Follow=` | "只跟着它停，不拦我" |
+| `Wants=` | `Ask=` | "请求它启动，不等" |
+| `Depends-ms=` | `Reach=` | "它达到过一次 started 就够" |
+| `RequiresMountsFor=` | `GatePath=` | "闸门的主语是一个路径" |
+| `After=` / `Before=` | `Order=after a, before b` | 一个关系读两个方向 |
+| `AutoStart=` | `AtBoot=` | "开机扫描要不要起我" |
+| `ExecStart` / `Pre` / `Post` / `ExecStop` / `ExecStopPost` / `ExecReload` | `Run` / `RunBefore` / `RunAfter` / `RunStop` / `RunStopPost` / `RunReload` | 同一个程序，两个时刻 |
+
+**不换的键**也在这一条线上：`Environment=` / `WorkingDirectory=` / `Restart=` / `RestartSec=` / `TimeoutStopSec=` / `StandardOutput=` / `StandardInput=` / `Limit*` / `*Directory=` / socket 与 timer 的两个段。它们描述的是**资源**（文件、环境、限制、地址、时钟），不是状态；资源的名字在 systemd 里没有撒谎，换掉只换来一百处 churn 和一次拼错的机会。这是这套方言的边界：**描述状态的词是我们的，描述资源的词是大家的。**
+
+**旧拼写不留别名。** 一个键有两套拼写就是两套文档、两套报错、两套测试，而写错的那一套会静默变成"未知键"。所以旧键在加载期就是错误，而且是有用的错误：
+
+```
+old.service:2: error: renamed: write Ready=<spawn|exec|notify|exit|pid|none> (this dialect renamed the key; `helmsman-check --migrate` rewrites a unit file)
+```
+
+`renamed:` 前缀来自 `src/unit/field.c` 末尾的 `hs_renames[]` 表——它和字段表放在一起，因为一条解释不了的改名就是不存在的改名。`ctl load` 也走同一条路径（错误回复带 message 与 hint），所以运行时与 `helmsman-check` 说的是同一句话。
+
+**迁移是另一半。** `helmsman-check --migrate FILE` 把旧键改写成新键并打印到 stdout：`Type=oneshot` 变 `Ready=exit`（值表在 `src/unit/migrate.c` 里，`oneshot` 不会变成 `spawn`——一次会改掉语义的迁移比拒绝更坏），`After=a b` 变 `Order=after a b`，`ExecStartPre` 变 `RunBefore`。两条它**故意不做**：不碰它不认识的键（未知还是未知，检查器照样会说），也不碰 `[Mount] Type=`——那是文件系统类型，四十年来都叫这个。
+
+**代价是真实的**：这一批之前，仓库里有 139 个集成脚本、约一千处单元文本用的是旧拼写；字段表改名之后它们全部重写，一次 `sed` 加一遍人工复核。这笔账只付一次，付完之后单元文件与状态机说的是同一种话。
+
+这一节的测试在三层：`tests/unit/test-migrate.c` 钉住行级改写（六个值、`Order=` 的方向、`[Mount] Type=` 不动、缓冲区不够就拒绝而不是截断），`tests/integration/migrate.sh` 钉住操作员看到的样子（旧文件被拒且点出 `--migrate`、迁移后的文件真的跑起来、`Stay=yes` 的单元迁移后仍然停在 `started`、`Order=after` 迁移后仍然排序），`tools/mutate-migrate.py` 让"值表改错"与"方向词丢掉"各死一次。
 
 ---
 
@@ -345,13 +386,13 @@ static inline bool is_failure(stopped_reason_t r) {
 
 | 关系 | 语义 |
 |---|---|
-| `Requires=` | 硬**启动闸门**：B 起不来则 A 起不来，且 B 先起（隐含排序）。**停 B 不停 A**——systemd 的 `Requires=` 会停，要那个语义写 `BindsTo=`（§6.4） |
-| `BindsTo=` | `Requires=` 的全部，外加：B 停了 A 也停 |
-| `PartOf=` | 只有反向停止：B 停 A 也停，但 A 不会因为 B 被启动；不建启动闸门 |
-| `Depends-ms=` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A。自有键，systemd 无对应 |
-| `Wants=` | 软依赖：A 请求 B 启动后**立刻继续**（不等那次尝试），B 失败不牵连 A |
-| `RequiresMountsFor=` | 写**路径**不写单元名：解析成 `Requires=`，指向挂载该路径（或其任一级父目录）的 `.mount` |
-| `After=` / `Before=` | 纯顺序，不建立依赖 |
+| `Gate=` | 硬**启动闸门**：B 起不来则 A 起不来，且 B 先起（隐含排序）。**停 B 不停 A**——systemd 的 `Gate=` 会停，要那个语义写 `Bound=`（§6.4） |
+| `Bound=` | `Gate=` 的全部，外加：B 停了 A 也停 |
+| `Follow=` | 只有反向停止：B 停 A 也停，但 A 不会因为 B 被启动；不建启动闸门 |
+| `Reach=` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A。自有键，systemd 无对应 |
+| `Ask=` | 软依赖：A 请求 B 启动后**立刻继续**（不等那次尝试），B 失败不牵连 A |
+| `GatePath=` | 写**路径**不写单元名：解析成 `Gate=`，指向挂载该路径（或其任一级父目录）的 `.mount` |
+| `Order=after ` / `Order=before ` | 纯顺序，不建立依赖 |
 
 - 拓扑排序**只认依赖边**，不认"激活边"（socket → service）。
 - 环检测在加载期做，含 `before`/`after` 边；报错要指出经过哪条边成环。
@@ -360,37 +401,37 @@ static inline bool is_failure(stopped_reason_t r) {
 
 ### 7.1 落地结论（M2）
 
-- **只有一套拼写，就是 systemd 的**：`Requires=` / `Wants=` / `After=` / `Before=` / `Type=` / `ExecStart=` / `Environment=` / `WorkingDirectory=` / `Restart=` / `RestartSec=` / `TimeoutStopSec=` / `StandardOutput=` / `StandardInput=`。不提供 dinit 拼法（`depends-on` / `waits-for` / `command` / `type=process`）的别名——两套拼写意味着两套文档、两套报错、两套测试，而写错的那一套只会静默变成"未知键"。
-- **真正自有的键**明确标注为自有：`Depends-ms=`、`RestartLimit=`、`AutoStart=`、`RunAsConsole=`、`ExportPasswdVars=`、`Type=internal`。它们在 `--fields` 的帮助文本里写明 "Our own key"。
+- **只有一套拼写，是我们自己的**（§6.6 讲为什么换）：状态机与依赖用本方言的词——`Ready=` / `Stay=` / `Gate=` / `Bound=` / `Follow=` / `Ask=` / `Reach=` / `GatePath=` / `Order=after … before …` / `AtBoot=` / `Run=` / `RunBefore=` / `RunAfter=` / `RunStop=` / `RunStopPost=` / `RunReload=`；与状态机无关的资源键（`Environment=` / `WorkingDirectory=` / `Restart=` / `RestartSec=` / `TimeoutStopSec=` / `StandardOutput=` / `StandardInput=` / `Limit*` / `*Directory=` / socket 与 timer 段）沿用 systemd 的拼写，因为它们描述的是**资源**，不是状态。**不提供别名**：systemd 与 dinit 的旧词不是被接受的拼法，是被拒绝的拼法——`Type=` 报 `renamed: write Ready=`，`helmsman-check --migrate` 负责改写。两套拼写意味着两套文档、两套报错、两套测试，而写错的那一套只会静默变成"未知键"。
+- **真正自有的键**明确标注为自有：`Reach=`、`RestartLimit=`、`AtBoot=`、`RunAsConsole=`、`ExportPasswdVars=`、`Ready=none`。它们在 `--fields` 的帮助文本里写明 "Our own key"。
 - **图在 `unit/graph.c`**，只认名字与边，不认识服务；Kahn 拓扑 + 环检测，成环时把剩余节点名字拼进诊断。自环直接拒绝。依赖名在**加载期**校验（非空、不以 `.`/`@` 开头、无 `/`），带行号。
-- **边方向永远是"from 必须先于 to"**：`Before=` 存成反向边；`Requires=` 同时是顺序边与依赖边。
+- **边方向永远是"from 必须先于 to"**：`Order=before ` 存成反向边；`Gate=` 同时是顺序边与依赖边。
 - **oneshot 完成即满足依赖**：oneshot 正常退出后落在 STOPPED，`reason == normal` 视作"已就绪"，不会被依赖方再拉起来一次。没有第五个状态，也没有 `ever_started` 标志。
-- **所有启动意图走同一道闸门**：手动 `start`、`.socket` 的连接、`.timer` 的到期、`Restart=` 的再来一次、`start_pending` 的补上、以及闸门自己去拉起一个 `Requires=` 目标，全部落进 `hs_supervisor_start_with_deps()`。底层的 `hs_supervisor_start()` 因此只是"按此刻的依赖结论执行一代进程"，不再是任何外部意图的入口——否则同一个服务会因为"谁叫它起来"而拿到不同的依赖保证，而这种差别只有出问题时才看得见。
-- **闸门递归**：拉起一个 `Requires=` 目标本身也过闸门，它的 `Requires=` 同样要满足，否则 A 会架在一个自己都没落地的东西上。递归终止靠环检测（见下条）与 `-EAGAIN` 停靠：目标在等它自己的依赖时，本服务也只置 `waiting_deps`，等 `hs_deps_notify()` 一起唤醒。
+- **所有启动意图走同一道闸门**：手动 `start`、`.socket` 的连接、`.timer` 的到期、`Restart=` 的再来一次、`start_pending` 的补上、以及闸门自己去拉起一个 `Gate=` 目标，全部落进 `hs_supervisor_start_with_deps()`。底层的 `hs_supervisor_start()` 因此只是"按此刻的依赖结论执行一代进程"，不再是任何外部意图的入口——否则同一个服务会因为"谁叫它起来"而拿到不同的依赖保证，而这种差别只有出问题时才看得见。
+- **闸门递归**：拉起一个 `Gate=` 目标本身也过闸门，它的 `Gate=` 同样要满足，否则 A 会架在一个自己都没落地的东西上。递归终止靠环检测（见下条）与 `-EAGAIN` 停靠：目标在等它自己的依赖时，本服务也只置 `waiting_deps`，等 `hs_deps_notify()` 一起唤醒。
 - **启动边上的环是加载期结论**：`link_deps()` 末尾用三色 DFS 走一遍硬边与里程碑边，成环时把环上一次边写成 `a -> b` 记一条 ERR，并把环上的服务标 `dep_missing`——它们和"点名了一个不存在的目标"是同一种不可满足，`start` 因此返回 `-HS_EDEPFAILED`、记 `dependency-failed`，递归也就没有下一步可走。
 - **oneshot 依赖的排队是"停靠"而非阻塞**：依赖未就绪时服务置 `waiting_deps`，每次状态变化调用 `hs_deps_notify()` 重跑闸门，轮数上限 = 服务数（图无环）。没有 job 对象、没有转换队列。
-- **一次通知跑一层，跑完为止**：`hs_deps_notify()` 每轮遍历所有 `waiting_deps` 的单元，闸门放行就启动、返回 `-HS_EDEPFAILED` 就 `mark_failed`、其余算"还在等"；只要有任意一处动了就再来一轮，上限 `count`。`tests/integration/gate-stress.sh` 把这条循环的性质摊开成四格：十二条 `Requires=` + `After=` 的链按序各起一次（重复唤醒会在这里变成两行 `started`）；一个失败的根让八个依赖方全部记 `not started, a requirement failed` 且一个都不跑；十六个等待者共用一个 `AutoStart=false` 的依赖，依赖只起一次、每个等待者只跑一次；`After=` 与 `Requires=` 交错的三个单元在 hold 释放后不重复启动。`tools/mutate-round7.py` 的 `dep-failure-not-propagated` 与 `ordering-hold-ignored` 打的正是这两条边。
-- **`Wants=` 也是走闸门，只是不等结果**：`hs_deps_gate()` 对被 `Wants=` 指向的单元调 `hs_supervisor_start_with_deps()`，返回值照样丢掉。绕开闸门（直接 `hs_supervisor_start()`）会让一个自身 `Requires=` 缺失的单元以 `started` 出现，而它下面什么都没有——之后每一条 `Requires=`/`PartOf=` 结论都建立在这个假状态上。代价是闸门可以被重入：加载期环检测只覆盖硬边与里程碑，`A Wants= B`、`B Wants= A` 是合法图。所以每条服务带一个 `gating` 位，闸门发现自己已经在被判定时返回 `-EAGAIN`（"上面那一帧正在回答"），环就此收敛；`tests/integration/wants-gate.sh` 两个场景各断言一次——缺依赖的不许起来、互相 `Wants=` 的必须都起来且管理器还在应答。
-- **`RequiresMountsFor=` 是路径的翻译，不是第二种依赖**：`/srv/data/main` 逐级往上试 `srv-data-main.mount`、`srv-data.mount`、`srv.mount`（打开一个路径要走过它的每一级父目录），命中哪个就把它**追加到同一条 `req` 数组**，于是闸门、失败传播、`HS_DEPS_MAX` 上限、去重全都复用 `Requires=` 的那一套，没有第二条路径。单元名用 `hs_unit_name_escape()`——和 `.mount` 文件名是同一个函数，所以 `RequiresMountsFor=/mnt/my data` 找的就是 `mnt-my%20data.mount`（两份转义会在第一次反查时就分叉，见 §10.5）。**没有单元挂这个路径就跳过**，不报错、不置 `dep_missing`：fstab 没管到的路径很常见，为此拒载整张图是把便利键变成陷阱；相对路径给一条 WARN 后同样跳过（它点在挂载点上没有意义）。`/` 没有单元名，不进链。
-- **依赖在同一次调用里失败，就在同一次调用里拒绝**：闸门会替调用方去拉起一个 `Requires=`/`Depends-ms=` 目标，而那次启动可能当场就以 `exec-failed` 结束（可执行文件不存在、`fork` 失败）。目标此时已经躺在终态失败上，不会再有任何事件把它唤醒——要等的那条通知的发送者就是正在等待它的人。所以 `wait_for()` 在启动返回后**重读一次**目标状态，failed 就立刻返回 `-HS_EDEPFAILED`，依赖方记 `dependency-failed` 而不是永久 `waiting_deps`。这条不是"多一次检查"，是没有它就有一个服务会静静地挂在永远不会动的依赖上。
-- **缺 `Requires=` 目标**不是加载错误（文件可能只是没装），但服务被标 `dep_missing`，`start` 返回 `-HS_EDEPFAILED` 并记 `dependency-failed`。缺 `Wants=` 只警告。
-- **停止边只有一套，就是 `BindsTo=` / `PartOf=`**，存在 `svc->rdep` 里：
+- **一次通知跑一层，跑完为止**：`hs_deps_notify()` 每轮遍历所有 `waiting_deps` 的单元，闸门放行就启动、返回 `-HS_EDEPFAILED` 就 `mark_failed`、其余算"还在等"；只要有任意一处动了就再来一轮，上限 `count`。`tests/integration/gate-stress.sh` 把这条循环的性质摊开成四格：十二条 `Gate=` + `Order=after ` 的链按序各起一次（重复唤醒会在这里变成两行 `started`）；一个失败的根让八个依赖方全部记 `not started, a requirement failed` 且一个都不跑；十六个等待者共用一个 `AtBoot=false` 的依赖，依赖只起一次、每个等待者只跑一次；`Order=after ` 与 `Gate=` 交错的三个单元在 hold 释放后不重复启动。`tools/mutate-round7.py` 的 `dep-failure-not-propagated` 与 `ordering-hold-ignored` 打的正是这两条边。
+- **`Ask=` 也是走闸门，只是不等结果**：`hs_deps_gate()` 对被 `Ask=` 指向的单元调 `hs_supervisor_start_with_deps()`，返回值照样丢掉。绕开闸门（直接 `hs_supervisor_start()`）会让一个自身 `Gate=` 缺失的单元以 `started` 出现，而它下面什么都没有——之后每一条 `Gate=`/`Follow=` 结论都建立在这个假状态上。代价是闸门可以被重入：加载期环检测只覆盖硬边与里程碑，`A Ask= B`、`B Ask= A` 是合法图。所以每条服务带一个 `gating` 位，闸门发现自己已经在被判定时返回 `-EAGAIN`（"上面那一帧正在回答"），环就此收敛；`tests/integration/wants-gate.sh` 两个场景各断言一次——缺依赖的不许起来、互相 `Ask=` 的必须都起来且管理器还在应答。
+- **`GatePath=` 是路径的翻译，不是第二种依赖**：`/srv/data/main` 逐级往上试 `srv-data-main.mount`、`srv-data.mount`、`srv.mount`（打开一个路径要走过它的每一级父目录），命中哪个就把它**追加到同一条 `req` 数组**，于是闸门、失败传播、`HS_DEPS_MAX` 上限、去重全都复用 `Gate=` 的那一套，没有第二条路径。单元名用 `hs_unit_name_escape()`——和 `.mount` 文件名是同一个函数，所以 `GatePath=/mnt/my data` 找的就是 `mnt-my%20data.mount`（两份转义会在第一次反查时就分叉，见 §10.5）。**没有单元挂这个路径就跳过**，不报错、不置 `dep_missing`：fstab 没管到的路径很常见，为此拒载整张图是把便利键变成陷阱；相对路径给一条 WARN 后同样跳过（它点在挂载点上没有意义）。`/` 没有单元名，不进链。
+- **依赖在同一次调用里失败，就在同一次调用里拒绝**：闸门会替调用方去拉起一个 `Gate=`/`Reach=` 目标，而那次启动可能当场就以 `exec-failed` 结束（可执行文件不存在、`fork` 失败）。目标此时已经躺在终态失败上，不会再有任何事件把它唤醒——要等的那条通知的发送者就是正在等待它的人。所以 `wait_for()` 在启动返回后**重读一次**目标状态，failed 就立刻返回 `-HS_EDEPFAILED`，依赖方记 `dependency-failed` 而不是永久 `waiting_deps`。这条不是"多一次检查"，是没有它就有一个服务会静静地挂在永远不会动的依赖上。
+- **缺 `Gate=` 目标**不是加载错误（文件可能只是没装），但服务被标 `dep_missing`，`start` 返回 `-HS_EDEPFAILED` 并记 `dependency-failed`。缺 `Ask=` 只警告。
+- **停止边只有一套，就是 `Bound=` / `Follow=`**，存在 `svc->rdep` 里：
   - 显式停 B：先停 B 的停止边对端（子在父之前，递归），再停 B。
   - **B 自己失败也是一次停止**，走同一套边、同一顺序，措辞不同（`%s failed` 而不是 `%s is going down`）。
-  - `Requires=` / `Depends-ms=` / `Wants=` **不是停止边**：B 停下或死掉，A 继续跑。`Requires=` 是启动闸门；想要"B 没了我也没"，写 `BindsTo=`。
+  - `Gate=` / `Reach=` / `Ask=` **不是停止边**：B 停下或死掉，A 继续跑。`Gate=` 是启动闸门；想要"B 没了我也没"，写 `Bound=`。
   - **重启在途的 B 不算停下**：退出后重启决策为"再来一次"时（`Restart=` 且未超限，含 `RestartSec=` 延迟窗）不传播，否则每一次崩溃重启都会把整棵子树拆掉，而且拆完不再回来。
   - 依赖失败被标 `dep_failed` 的服务自己也没起来，但它的停止边照样传播：一个"整体"没起来，它的"部分"没有存在的理由。
 - **没有 `target_state`，只有四个优先级**（见 §7.2）。
-- **`--once`**：启动全部 `AutoStart` 后，等所有服务进入 started/stopped 且无等待即退出，用于开发与集成测试。它与 `quit_when_idle` 的区别是"启动完成"而不是"全部停止"。
-- **"静止"包含还没回收的 `ExecStartPre=` 子进程**：`hs_supervisor_idle()` / `hs_supervisor_settled()` 除了 pid、`ExecStop=` 子进程、重启定时器与 `waiting_deps`，也看 `pre_pid`。状态可以先回到 `Stopped`，进程不行：把"状态已停"当成"我的子进程都没了"会让管理器在自己的孩子还活着的时候退出。
+- **`--once`**：启动全部 `AtBoot=` 后，等所有服务进入 started/stopped 且无等待即退出，用于开发与集成测试。它与 `quit_when_idle` 的区别是"启动完成"而不是"全部停止"。
+- **"静止"包含还没回收的 `RunBefore=` 子进程**：`hs_supervisor_idle()` / `hs_supervisor_settled()` 除了 pid、`RunStop=` 子进程、重启定时器与 `waiting_deps`，也看 `pre_pid`。状态可以先回到 `Stopped`，进程不行：把"状态已停"当成"我的子进程都没了"会让管理器在自己的孩子还活着的时候退出。
 
 ### 7.2 为什么没有 `target_state`，以及优先级
 
 dinit 区分当前状态与目标状态，每次状态变化后问一句"现在和目标一致吗"，不一致就朝目标再走一步。我们没有那个字段，取而代之的是四个明确的优先级——**每一个都只依赖局部信息**，所以不需要一个全局期望值来仲裁：
 
 1. **显式停止最硬**：`stop` 请求立即生效，清掉 `start_pending`，并让停止传播继续。谁想启动都得等它停完。
-2. **显式启动排在停止之后**：服务在 `STOPPING` 时收到 `start`，不打断停止，只置 `start_pending`，调用方拿到 `-EBUSY`（请求记住了，不是拒绝了）；停完立刻启动。停止中途打断会让 `ExecStop=` 和下一代进程同处一个停止事务里，`ExecStop=` 也就会对着一个它没见过的 pid 收尾。`test-restart` 的 `start_while_stopping_queues` 钉住这条：停止中 `start` 返回 `-EBUSY`、状态仍是 `STOPPING`、pid 没换，停止走完之后新的一代起来、`start_pending` 归零。
-3. **依赖释放与失败传播**：由停止边（`BindsTo=` / `PartOf=`）驱动，见 §7。它在"没有显式请求"时才起作用。
+2. **显式启动排在停止之后**：服务在 `STOPPING` 时收到 `start`，不打断停止，只置 `start_pending`，调用方拿到 `-EBUSY`（请求记住了，不是拒绝了）；停完立刻启动。停止中途打断会让 `RunStop=` 和下一代进程同处一个停止事务里，`RunStop=` 也就会对着一个它没见过的 pid 收尾。`test-restart` 的 `start_while_stopping_queues` 钉住这条：停止中 `start` 返回 `-EBUSY`、状态仍是 `STOPPING`、pid 没换，停止走完之后新的一代起来、`start_pending` 归零。
+3. **依赖释放与失败传播**：由停止边（`Bound=` / `Follow=`）驱动，见 §7。它在"没有显式请求"时才起作用。
 4. **重启策略最后**：`Restart=` 只在停止不是显式请求、也没有人排队启动时生效。判据是停止原因而不是"谁调的"：`hs_state_restart_decision()` 见到 `HS_STOP_TERMREQUEST`（我们请它停、它停了）直接返回"不重启"，与 systemd 的 `forbid_restart` 同一条规则。没有这条，`Restart=always` 会把一次 `stop` 变成 `RestartSec` 之后的一次 `restart`——服务停不下来，`--once` 永远不 settle。排队启动优先于重启延迟：`start_pending` 在 `after_stop()` 里先于 `RestartSec` 被消费，且只消费一次（残留的标志会让 `hs_supervisor_settled()` 永远为假）。`test-restart` 钉住这四条交界：三条并发 `start` 只产生一个后继（单位在启动时追加一行，最后数行数）、`start` 取消已武装的重启定时器、`start_pending` 不受 `RestartSec=5000` 影响、显式 `stop` 之后 `settled` 为真。
 
 这不是五个状态，也不是一个总会和事实走散的目标字段：状态机仍然是四态 + 派生 `failed`，期望值分散在"这次请求是谁发的"里。等 socket/timer 激活落地，需要仲裁的只有"多个激活源同时要求启动"——那时要加的是激活源的优先级，而不是 `target_state`。
@@ -410,7 +451,7 @@ dinit 区分当前状态与目标状态，每次状态变化后问一句"现在�
 
 **两个方向都要登记。** `link_conflicts()` 写两份：`x` 声明 `Conflicts=y`，`y` 的 `con` 数组里也出现 `x`，因为"不许共存"这句话从哪边读都一样。少写一份的后果是单向的：先起 `y` 再起 `x` 会按下去，反过来不会，而写配置文件的人以为自己写的是对称的。两个单元都没声明时没有边——不做一个全局"两两比较"的O(n²)扫描。
 
-**"不许共存"承诺的是窗口，不是状态。** `stopping` 也是一个进程还活着的状态：发出 SIGTERM 就返回，两个单元会一起活到对方真的停完——`TimeoutStopSec=` 默认 10 秒，`ExecStop=` 再长一点，这个窗口可以以分钟计，而它正好是有人在用同一份文件的时候。所以冲突方还开着时，`start` 不只按下去，还**等**：置 `waiting_conflicts`、返回 `-EAGAIN`（调用方看到 `waiting for conflicts`，和依赖等待是同一类"请求记住了"），对方停完的那一刻由 `hs_conflicts_wake()` 经 `hs_supervisor_start_with_deps()` 把全部闸门重新过一遍——第二个冲突、还没起来的依赖，都在这条路上重新回答，而不是在唤醒处再写一份规则。停机中的冲突方不去再发一次 stop：会重置它的停止预算，而它已经在路上。
+**"不许共存"承诺的是窗口，不是状态。** `stopping` 也是一个进程还活着的状态：发出 SIGTERM 就返回，两个单元会一起活到对方真的停完——`TimeoutStopSec=` 默认 10 秒，`RunStop=` 再长一点，这个窗口可以以分钟计，而它正好是有人在用同一份文件的时候。所以冲突方还开着时，`start` 不只按下去，还**等**：置 `waiting_conflicts`、返回 `-EAGAIN`（调用方看到 `waiting for conflicts`，和依赖等待是同一类"请求记住了"），对方停完的那一刻由 `hs_conflicts_wake()` 经 `hs_supervisor_start_with_deps()` 把全部闸门重新过一遍——第二个冲突、还没起来的依赖，都在这条路上重新回答，而不是在唤醒处再写一份规则。停机中的冲突方不去再发一次 stop：会重置它的停止预算，而它已经在路上。
 
 **等待可以被取消。** 排在队里的启动在 `stop` 到达时清掉 `waiting_conflicts`（`hs_supervisor_stop()` 里与 `start_pending` 同行），否则"对方停完就拉起"会把一个刚被叫停的单元拉起来。关机同样清掉：关机结束等待，不等待冲突。
 
@@ -456,7 +497,7 @@ dinit 的 `chain-to`：一个键、一条边、两个判决。**这一代结束�
 
 **代码落点。** `src/service/chain.c`：`hs_supervisor_resolve_chains()` 把 `Chain-to=` 解析成 `svc->chain`，自环/环在这里拒绝；由 `link_deps()` 在 `link_conflicts()` 之后调用——链图与依赖图是两张图，链不参与闸门，晚一步不影响任何启动顺序。这个文件是被 700 行门禁逼出来的（`deps.c` 加完就过线），顺手把 `unit_name_eq` / `find_service` 提升成公共的 `hs_unit_name_eq()` / `hs_service_find_by_name()`，免得链图复制一份后缀归一逻辑然后与依赖图漂移。
 
-**测试。** `tests/integration/chain.sh` 七格：①干净结束接续 ②失败同样接续（一个键两个判决）③请求的停止不接续 ④目标已在跑时 no-op ⑤环被拒且不转 ⑥自环被拒 ⑦尾巴接进环（`a→b→c→b`）也被拒，且 `a` 那条不在环上的边要留着。第④格断言的是"**没有**那条日志"而不是日志行数——`simple` 单元不打 `starting` 行，数行数会数出一个假的绿。第⑤⑦格用 `ExecStart` 往文件里追加行来数接续次数，不数日志。第⑤格把环上两个单元**各自手动启动一次**：只启动一个的话，"切了一条边"的实现在某种加载顺序下也全绿，那种绿是运气。第⑦格另加一条"`a` 的接续日志出现过"——它证明切的只是环，不是视野里所有的链。
+**测试。** `tests/integration/chain.sh` 七格：①干净结束接续 ②失败同样接续（一个键两个判决）③请求的停止不接续 ④目标已在跑时 no-op ⑤环被拒且不转 ⑥自环被拒 ⑦尾巴接进环（`a→b→c→b`）也被拒，且 `a` 那条不在环上的边要留着。第④格断言的是"**没有**那条日志"而不是日志行数——`simple` 单元不打 `starting` 行，数行数会数出一个假的绿。第⑤⑦格用 `Run` 往文件里追加行来数接续次数，不数日志。第⑤格把环上两个单元**各自手动启动一次**：只启动一个的话，"切了一条边"的实现在某种加载顺序下也全绿，那种绿是运气。第⑦格另加一条"`a` 的接续日志出现过"——它证明切的只是环，不是视野里所有的链。
 
 `tools/mutate-chain.py` 八条变异全部被抓：`chain-ignored`、`chain-only-on-success`、`chain-fires-on-requested-stop`、`chain-restarts-a-unit-that-is-up`、`chain-cycle-allowed`（不切）、`chain-ring-cut-one-edge-only`（只切闭合那条）、`chain-hare-moves-one-step`（龟兔同速，等于"任何链都是环"）、`chain-self-allowed`。
 
@@ -468,7 +509,7 @@ dinit 的 `chain-to`：一个键、一条边、两个判决。**这一代结束�
 
 dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去读"。systemd 的答案是相反的：`daemon-reload` 把整棵目录树清点一遍、建成内存里的图，之后所有引用都只查这张图。两种答案在"管理器启动之后有人往单元目录里放了一个文件"这件事上分叉——systemd 那边它不存在，dinit 那边它就是存在。
 
-**我们保留启动时的全量扫描，但补上"引用即读"。** `list`、`status`、`AutoStart=` 的语义都建立在"知道盘上有什么"上，把它换成"只知道读过的"要改的是三件事（清点、`list` 的答案、`AutoStart` 的枚举），那不是加载模型的问题，是另一个决定，单独做。这一节落地的只是：**一个名字被点名时，如果它还没加载，就去盘上找它、读它**，落点是 `hs_supervisor_pull_in()`，因为那是唯一知道单元目录的地方。
+**我们保留启动时的全量扫描，但补上"引用即读"。** `list`、`status`、`AtBoot=` 的语义都建立在"知道盘上有什么"上，把它换成"只知道读过的"要改的是三件事（清点、`list` 的答案、`AtBoot=` 的枚举），那不是加载模型的问题，是另一个决定，单独做。这一节落地的只是：**一个名字被点名时，如果它还没加载，就去盘上找它、读它**，落点是 `hs_supervisor_pull_in()`，因为那是唯一知道单元目录的地方。
 
 四个入口：`hs_supervisor_load_dirs()` / `hs_supervisor_reload_dirs()` 在扫描之后、`apply_wants_links()` 之前跑一次闭包；`ctl start <name>` 找不到单元时先读一次再报 "no such unit"；`ctl load <file>` 读进来的文件可能点名管理器从没见过的邻居，所以它也补一次闭包。
 
@@ -476,17 +517,17 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 
 **引用面覆盖全部九种点名**：`requires` / `binds_to` / `part_of` / `wants` / `conflicts` / `on_failure` / `on_success` / `after` / `before`。`after=` 与 `before=` 也读，因为一条顺序边指向一个不存在的单元，与该单元被拼错是同一件事的两面，而这一版没法区分——读一次之后，"不在盘上"才是真的不在。
 
-**模板也在闭包里，和"单元"同一级。** `foo@.service` 的 `Requires=` / `After=` 说的是每一个将来的实例，而实例是在 accept 时才克隆出来的——socket 启动的那一刻，实例还不存在，这一趟闭包是模板的引用还能被读到、而不用等一个连接来触发它的最后时刻。只走服务表的那一版会让 `worker@.service` 的依赖停在盘上：socket 起得来，实例也起得来，只是它的 `Requires=` 在克隆之后被判成"没有定义"。这个洞在其他任何测试里都看不见，因为把 `database.service` 放进目录、开机扫一遍就已经加载了——**要让这个缺陷显形，依赖的目标必须在扫描之后才出现在盘上**（`tests/integration/template-deps.sh` 的第 1 格就是这样摆的：先起管理器，再写文件，再 `ctl start worker.socket`）。实现上 `pull_in_cfg()` 收的是一份配置而不是一个服务，服务表与模板表各走一遍。
+**模板也在闭包里，和"单元"同一级。** `foo@.service` 的 `Gate=` / `Order=after ` 说的是每一个将来的实例，而实例是在 accept 时才克隆出来的——socket 启动的那一刻，实例还不存在，这一趟闭包是模板的引用还能被读到、而不用等一个连接来触发它的最后时刻。只走服务表的那一版会让 `worker@.service` 的依赖停在盘上：socket 起得来，实例也起得来，只是它的 `Gate=` 在克隆之后被判成"没有定义"。这个洞在其他任何测试里都看不见，因为把 `database.service` 放进目录、开机扫一遍就已经加载了——**要让这个缺陷显形，依赖的目标必须在扫描之后才出现在盘上**（`tests/integration/template-deps.sh` 的第 1 格就是这样摆的：先起管理器，再写文件，再 `ctl start worker.socket`）。实现上 `pull_in_cfg()` 收的是一份配置而不是一个服务，服务表与模板表各走一遍。
 
 **mask 比名字更权威。** 被引用的名字若解析到 `/dev/null` 软链，`pull_in()` 打一条 NOTICE `masked, not read by name` 然后返回 NULL，不加载。理由与 §7.3 拒绝触发器成环同源：**人能关掉的东西，配置里的一行字不能自己打开**。这条 NOTICE 同时是判据——掩码文件是空的，空文件与坏文件在"没加载"上收敛到同一个答案，只有那句 NOTICE 能说出是哪一个在说话；测试因此既要求这句在，也要求 `rejected while being loaded by name` **不在**（把 mask 当成一个坏文件是另一种错，两种错刚好都长着"没加载"的脸）。
 
-**`.wants/` 链接不做 pull-in。** 那条分支写了又删了，不是懒得测：链接本身就是盘上的一个名字，全量扫描已经把链接目录走过了，目标只可能"已在"或"不在盘上"；前者情形下 pull-in 不可达，后者情形下 `Wants=` 是软依赖，一条指向空处的愿望本来就该安静地不成立。管理器跑起来之后新出现的链接归 `reload` 管，那是另一条命令该回答的问题。
+**`.wants/` 链接不做 pull-in。** 那条分支写了又删了，不是懒得测：链接本身就是盘上的一个名字，全量扫描已经把链接目录走过了，目标只可能"已在"或"不在盘上"；前者情形下 pull-in 不可达，后者情形下 `Ask=` 是软依赖，一条指向空处的愿望本来就该安静地不成立。管理器跑起来之后新出现的链接归 `reload` 管，那是另一条命令该回答的问题。
 
-**加载期不连边，一次成图。** 扫描是一个文件一个文件读进来的，`hs_supervisor_load_file()` 每读成一 个就把边重算一遍——这在一张读到一半的表上等于给"还没轮到的人"判"不存在"：`x requires y` 而 y 只是排在列表后面，日志里就多一句 `requires y, which is not defined`，两千微秒后再被下一遍连边悄悄推翻。`struct hs_supervisor.loading` 把这两件事分开：扫描期间只加载（`load_dirs()` / `reload_dirs()` 各置一次，含闭包与 `Wants=` 软链），扫描结束清位、连一次边、再 `hs_deps_notify()`。运行时 `ctl load` / `ctl start` 不置位，仍旧一次加载一次连边，因为那里读进来的确实是"从没见过"的名字。判据在 `tests/integration/deps-stress.sh` 第 1 格：四个单元全在盘上时，日志里不许出现 `which is not defined`。
+**加载期不连边，一次成图。** 扫描是一个文件一个文件读进来的，`hs_supervisor_load_file()` 每读成一 个就把边重算一遍——这在一张读到一半的表上等于给"还没轮到的人"判"不存在"：`x requires y` 而 y 只是排在列表后面，日志里就多一句 `requires y, which is not defined`，两千微秒后再被下一遍连边悄悄推翻。`struct hs_supervisor.loading` 把这两件事分开：扫描期间只加载（`load_dirs()` / `reload_dirs()` 各置一次，含闭包与 `Ask=` 软链），扫描结束清位、连一次边、再 `hs_deps_notify()`。运行时 `ctl load` / `ctl start` 不置位，仍旧一次加载一次连边，因为那里读进来的确实是"从没见过"的名字。判据在 `tests/integration/deps-stress.sh` 第 1 格：四个单元全在盘上时，日志里不许出现 `which is not defined`。
 
-**`hs_deps_notify()` 的两份工作。** 它现在同时是"依赖等到齐"和"排序等到齐"的唤醒点，反复重扫等待中的单元直到某一趟没有推进。错的形状只有三种：启动两次、漏唤醒、把还能救的判死。`tests/integration/deps-stress.sh` 四格全部从单元内部断言（每个单元往同一个文件里写一次自己的名字，于是"启动了两次"是行数而不是一次采样）：①四层，`After=` 与 `Requires=` 交错，marker 里的相对顺序就是顺序；②启动期就失败的依赖（`ExecStartPre=/bin/false`，不是"起来之后再死"——那是另一个问题）连带上层全部 `failed`，且两个上层一次都没跑；③十二个等待者排同一个依赖，依赖只 `started` 一次、每个等待者恰好一次、且都在它之后；④`Requires=` 没有 `After=` 时，依赖已失败仍允许启动——`Requires=` 是要求，不是顺序，这一条钉住它，改它就得先改测试。
+**`hs_deps_notify()` 的两份工作。** 它现在同时是"依赖等到齐"和"排序等到齐"的唤醒点，反复重扫等待中的单元直到某一趟没有推进。错的形状只有三种：启动两次、漏唤醒、把还能救的判死。`tests/integration/deps-stress.sh` 四格全部从单元内部断言（每个单元往同一个文件里写一次自己的名字，于是"启动了两次"是行数而不是一次采样）：①四层，`Order=after ` 与 `Gate=` 交错，marker 里的相对顺序就是顺序；②启动期就失败的依赖（`RunBefore=/bin/false`，不是"起来之后再死"——那是另一个问题）连带上层全部 `failed`，且两个上层一次都没跑；③十二个等待者排同一个依赖，依赖只 `started` 一次、每个等待者恰好一次、且都在它之后；④`Gate=` 没有 `Order=after ` 时，依赖已失败仍允许启动——`Gate=` 是要求，不是顺序，这一条钉住它，改它就得先改测试。
 
-**测试与变异。** `tests/integration/pull-in.sh` 五格，全部在"启动时目录是空的、文件后放进去"的形态下测，因为那是"在盘上但没加载"唯一能存在的形状：①`ctl load` 一个别处的文件，把它 `Requires=` 的邻居从目录里读起来，且顺序是 dep 在前；②`ctl start` 直接按名字读一个 boot 之后才出现的文件；③三段链一次闭包全读出，且 `tail` 最先跑；④被 mask 的单元不被引用反激活，依赖它的单元启动失败且日志点名，mask 那条 NOTICE 在场、`rejected` 不在场；⑤既不在盘上也没加载的名字仍然是 "no such unit"（加载器不从字符串里造单元）。`tools/mutate-pull-in.py` 四条：`pull-in-never-reads`、`pull-in-ignores-the-mask`、`pull-in-one-round-only`、`start-does-not-pull-in`，四条全部被抓；`ci.yml` 的变异作业里同一步跑它们。`tests/integration/template-deps.sh` 三格管模板：依赖在扫描后才落盘，闭包必须按名字把它读起来；一个连接之后 database 先于实例运行；两个 `started` 各一次。`tests/integration/template-storm.sh` 两格量的是同一件事在并发下的形状——八个连接同时要同一个还没加载的依赖，它只被读一次、只被 `started` 一次、且排在任何实例之前；第二个连接要一个永远不会出现的依赖时，每个实例各得一条 `requires X, which is not defined`，监听器和管理器都活着。`tools/mutate-round7.py` 的 `template-refs-not-walked` 打的就是这个洞，判据是两个脚本的**与**（`template-deps.sh+template-storm.sh`）：只跑前者时变异体在它那一格就已经红，风暴那格单独也红（把模板表那行改成 `grew += 0` 后八条日志各说一次 `db.service` 没定义）。
+**测试与变异。** `tests/integration/pull-in.sh` 五格，全部在"启动时目录是空的、文件后放进去"的形态下测，因为那是"在盘上但没加载"唯一能存在的形状：①`ctl load` 一个别处的文件，把它 `Gate=` 的邻居从目录里读起来，且顺序是 dep 在前；②`ctl start` 直接按名字读一个 boot 之后才出现的文件；③三段链一次闭包全读出，且 `tail` 最先跑；④被 mask 的单元不被引用反激活，依赖它的单元启动失败且日志点名，mask 那条 NOTICE 在场、`rejected` 不在场；⑤既不在盘上也没加载的名字仍然是 "no such unit"（加载器不从字符串里造单元）。`tools/mutate-pull-in.py` 四条：`pull-in-never-reads`、`pull-in-ignores-the-mask`、`pull-in-one-round-only`、`start-does-not-pull-in`，四条全部被抓；`ci.yml` 的变异作业里同一步跑它们。`tests/integration/template-deps.sh` 三格管模板：依赖在扫描后才落盘，闭包必须按名字把它读起来；一个连接之后 database 先于实例运行；两个 `started` 各一次。`tests/integration/template-storm.sh` 两格量的是同一件事在并发下的形状——八个连接同时要同一个还没加载的依赖，它只被读一次、只被 `started` 一次、且排在任何实例之前；第二个连接要一个永远不会出现的依赖时，每个实例各得一条 `requires X, which is not defined`，监听器和管理器都活着。`tools/mutate-round7.py` 的 `template-refs-not-walked` 打的就是这个洞，判据是两个脚本的**与**（`template-deps.sh+template-storm.sh`）：只跑前者时变异体在它那一格就已经红，风暴那格单独也红（把模板表那行改成 `grew += 0` 后八条日志各说一次 `db.service` 没定义）。
 
 ---
 
@@ -503,19 +544,19 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 
 **死锁防护**：显式请求激活带调用链标识，同一链条上出现环即拒绝，不挂起等超时。
 
-**D-Bus 预留**（不实现）：`trigger` 抽象里留第三种来源；字段表登记 `BusName=` / `Type=dbus` 标为未实现，解析器认、检查器明确报"当前版本未支持"，避免静默忽略。
+**D-Bus 预留**（不实现）：`trigger` 抽象里留第三种来源；字段表登记 `BusName=` / `Ready=dbus` 标为未实现，解析器认、检查器明确报"当前版本未支持"，避免静默忽略。
 
 ---
 
 ### 8.0 落地的触发源（现状）
 
-已经能触发的：控制面 `start`/`restart`、`enable` 生成的 `Wants=` 边、开机扫描时 `AutoStart=yes` 的单元（第 3 条），socket 单元上的可读事件与 timer 单元的到期（第 1、2 条）。RT 信号入口（第 4 条）还没有代码。`WantedBy=` 的消费在 §5.4。
+已经能触发的：控制面 `start`/`restart`、`enable` 生成的 `Ask=` 边、开机扫描时 `AtBoot=yes` 的单元（第 3 条），socket 单元上的可读事件与 timer 单元的到期（第 1、2 条）。RT 信号入口（第 4 条）还没有代码。`WantedBy=` 的消费在 §5.4。
 
-`Wants=` 也走这条路，不是旁路：它和显式请求共用 `hs_supervisor_start_with_deps()`。`Wants=` 是软边，加载期的环检测只覆盖硬边与里程碑，所以 `A Wants= B` 配 `B Wants= A` 会无限递归——`hs_deps_gate()` 因此带一个 `gating` 位，发现自己已经在被判定中时返回 `-EAGAIN`。ARM 上少这一位会撞穿线程栈，而不是报一个错。
+`Ask=` 也走这条路，不是旁路：它和显式请求共用 `hs_supervisor_start_with_deps()`。`Ask=` 是软边，加载期的环检测只覆盖硬边与里程碑，所以 `A Ask= B` 配 `B Ask= A` 会无限递归——`hs_deps_gate()` 因此带一个 `gating` 位，发现自己已经在被判定中时返回 `-EAGAIN`。ARM 上少这一位会撞穿线程栈，而不是报一个错。
 
 ### 8.1 socket 激活失败：退避，然后放手
 
-监听 fd 上来了连接、目标服务却 `EXECFAILED`（ExecStart 不存在、路径不可执行）时，fd 仍然可读，于是每一次唤醒都会再拉起一次——审计里实测 **50ms 内 337 轮**，全是 fork/exec 失败。fd 不能丢（连接还在），只能限制"多久再试一次"。
+监听 fd 上来了连接、目标服务却 `EXECFAILED`（Run 不存在、路径不可执行）时，fd 仍然可读，于是每一次唤醒都会再拉起一次——审计里实测 **50ms 内 337 轮**，全是 fork/exec 失败。fd 不能丢（连接还在），只能限制"多久再试一次"。
 
 策略单独成模块 `src/service/socket-activate.c`：首次 `100ms`，每次翻倍，封顶 `5s`，第 `6` 次失败后放弃并在日志里留**一条** ERROR，之后这个监听不再自动拉起服务——连接留着，人可以 `helmsmanctl start` 手动再试。
 
@@ -552,7 +593,7 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - **`catlog` 的上限是一个环**：不给字节数时给 4096（够看一次崩溃），给了就按给的给，最多 32768（一个 32 KiB 的捕获环）——要更多不是错误，只是没有更多。应答边走边冲刷，所以 32 KiB 二进制（转义后 ~128 KiB）不需要一次性进队列。
 - **`DATA` 是长应答的分块**：`catlog` 的字节按 96 字节一块发出，每块一行 `DATA <id> <chunk>`，块内转义（`\\`、`\n`、`\r`、其余非可打印用一个 `\xNN`），最后仍以 `DONE <id> "<N> bytes, <M> dropped"` 收尾。转义让任意字节（包括二进制输出）都能塞进"一行一条"的格式，而不需要第二条线路、也不需要 base64。客户端看到 `DATA` 就说明这是一条流，收尾摘要打到 stderr，stdout 只留真正的日志字节。空日志也发一条空 `DATA`：客户端因此不必靠"有没有 `DATA`"猜命令类型。
 - **`reload` 只重读目录，不改运行中的服务**：扫 `--unit-dir`（以及 `/etc` + `/usr/lib` 的两层）→ 新文件登记（`N new`）、磁盘上已消失的静止单元卸载（`N removed`）、静止单元的配置整体替换（`N updated`，换配置不换服务对象，pid 与状态不受影响）、运行中的单元只计数（`N active`）并打一条 notice "restart them to apply changes"。解析失败的单元保留旧配置并计入 `N failed`——一次改坏的文件不该让一个正在跑的服务失去定义。活动单元不原地改配置：那是"热替换"，要处理部分成功、依赖重算、重启时机，不是一次文件重读该做的事。
-- **`Wants=` 链接的累积性（已知边界）**：`reload` 里的 `apply_wants_links()` 只加不减，`disable` 之后 reload 不会移除该 `Wants` 条目，要重启才彻底干净。给 `Wants` 标记来源（记住哪条链接来自哪个 `WantedBy=`）是修法，但那是下一轮的事。
+- **`Ask=` 链接的累积性（已知边界）**：`reload` 里的 `apply_wants_links()` 只加不减，`disable` 之后 reload 不会移除该 `Wants` 条目，要重启才彻底干净。给 `Wants` 标记来源（记住哪条链接来自哪个 `WantedBy=`）是修法，但那是下一轮的事。
 - **安装类动词（`enable` / `disable` / `mask` / `unmask`）只改磁盘**（§5.4）：`enable` 要先知道 `WantedBy=`，所以它要求单元已加载，没加载回 `no such unit (load it first)`；`disable` / `mask` / `unmask` 只认名字，允许 mask 一个"还没装上来"的单元名。`status` 的 payload 末尾带 `install=enabled|disabled|masked|unknown`，状态和磁盘对得上。
 - **第二字段是"行的余下部分"**：`signal` 与 `setenv` 需要两个字段，第二个字段从第一个字段之后一直取到行尾并去空白。这样 `setenv A=two words` 不需要任何引号方案，而 `signal` 校验该字段不含空白。缺字段、空字段、超长字段都是拒绝，不是猜测。
 - **信号只认表内的名字**：短名（`TERM`）、长名（`SIGTERM`）、小写与 1..64 的十进制都接受；`SEGV`/`BUS`/`FPE` 这类"事故型"信号不在表内，`0` 与 `64` 之外的值也不接受，所以打错一个字母得到的是拒绝，而不是把 0 号信号（存活探测）发给进程。
@@ -560,7 +601,7 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - **`setenv` 只影响之后启动的子进程**：管理器环境是最外层（DESIGN 9.4 的第一层），单元的 `Environment=` 在它之上，所以单元文件作者的决定不会被控制客户端覆盖。值可以含空格，空值是合法值；同名覆盖、表满（`HS_ENV_MAX`）报错、非法名（数字开头、含 `-`）报错。
 - **`start` 失败时回的是这个单元自己的词**：`FAILED <id> <reason>` 里，只有 `rt.reason` 真的是 `dep-failed` 才说 `dependency failed`；单元自己失败时给的是 `status` 会打印的同一个词——`.mount` 是 `mount(2)` 的 errno 名（`badopt`、`eperm`），进程类是停止原因（`exec-failed`）。两种失败指向两份不同的文件：拿依赖的词说一个被 `mount(2)` 拒掉的挂载，读者会去改一个原本没问题的依赖。
 - **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
-- **运行时加载与卸载（`load` / `unload`）**：`load` 只登记定义，绝不启动——启动是另一个动词，`load` + `start` 必须可以分别重试。`load` 走的是与启动期完全相同的 `hs_unit_load()`，所以控制面不会接受文件加载器拒绝的东西。每次加载/卸载后整张依赖图重算：迟到的单元可以补上别人缺的 `Requires=`。重算会把"由于依赖缺失判定的失败"复位——那是对图的一个结论，不是事实；文件补上之后依赖方必须能复活（`test-loading` 的 `missing-requirement-revives` 就是钉这个）。`unload` 只接受静止的服务（`stopped`、无 pid、无待重启/待启动/等待依赖/定时器），且没有任何别的单元还在 `Requires=`/`Depends-ms=`/`Wants=` 里命名它，否则回 `still active` / `still required by another unit`，不做"顺手停掉"的惊喜。
+- **运行时加载与卸载（`load` / `unload`）**：`load` 只登记定义，绝不启动——启动是另一个动词，`load` + `start` 必须可以分别重试。`load` 走的是与启动期完全相同的 `hs_unit_load()`，所以控制面不会接受文件加载器拒绝的东西。每次加载/卸载后整张依赖图重算：迟到的单元可以补上别人缺的 `Gate=`。重算会把"由于依赖缺失判定的失败"复位——那是对图的一个结论，不是事实；文件补上之后依赖方必须能复活（`test-loading` 的 `missing-requirement-revives` 就是钉这个）。`unload` 只接受静止的服务（`stopped`、无 pid、无待重启/待启动/等待依赖/定时器），且没有任何别的单元还在 `Gate=`/`Reach=`/`Ask=` 里命名它，否则回 `still active` / `still required by another unit`，不做"顺手停掉"的惊喜。
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
 - **连接 fd 必须 close-on-exec，且断开时显式 `hs_loop_del_fd()`。** 只有 `close()` 是不够的：服务的子进程会继承控制连接的 fd，引用计数不归零，epoll 里的注册不会消失，于是每个已断开的连接都留下一个水平触发的 `EPOLLHUP`，事件循环空转、后续命令全部超时。这个故障只在"控制面 + 真子进程"同时出现时才会暴露，集成测试里 `start` 之后的连续 `list` 是它的回归用例。
 - **连接上限 8，行上限 512 字节**。超长行回 `FAILED 0 line too long` 并断开，不无限缓冲。
@@ -595,7 +636,7 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 
 `sd_booted()` 依赖的 `/run/systemd/system` **默认不创建**，提供显式开关。
 
-- **通道属于单元的身份，不属于管理器。** `NOTIFY_SOCKET` 是管理器建的：`chmod 0600` 之后只有 root 能写，于是 `Type=notify` 配 `User=` 的单元永远发不出 `READY=1`——每条都被内核回 `EACCES`，服务卡在 STARTING 直到 `TimeoutStartSec=` 把它杀掉，而单元文件里没有任何一个键能修好这件事。现在 bind 之后按单元的 `User=`/`Group=` 用 `hs_cred_resolve()` 解析出 uid/gid，root 管理器下 `chown()` 给它们（只有一侧要降权时另一侧传 `-1`），最后仍然 `chmod 0600`。名字解析不了时不在这里报错——那是启动该报的错，通道此时保持 root 所有就是它诚实的中间状态。`tests/integration/notify-user.sh` 需要 root（没有 setuid 就没有第二个身份），非 root 跳过。
+- **通道属于单元的身份，不属于管理器。** `NOTIFY_SOCKET` 是管理器建的：`chmod 0600` 之后只有 root 能写，于是 `Ready=notify` 配 `User=` 的单元永远发不出 `READY=1`——每条都被内核回 `EACCES`，服务卡在 STARTING 直到 `TimeoutStartSec=` 把它杀掉，而单元文件里没有任何一个键能修好这件事。现在 bind 之后按单元的 `User=`/`Group=` 用 `hs_cred_resolve()` 解析出 uid/gid，root 管理器下 `chown()` 给它们（只有一侧要降权时另一侧传 `-1`），最后仍然 `chmod 0600`。名字解析不了时不在这里报错——那是启动该报的错，通道此时保持 root 所有就是它诚实的中间状态。`tests/integration/notify-user.sh` 需要 root（没有 setuid 就没有第二个身份），非 root 跳过。
 - **没有凭据就没有就绪。** 这个 socket 上设了 `SO_PASSCRED`，内核给每条消息附带发送者的 pid/uid/gid，所以"消息说自己就绪"和"内核说这条消息来自服务的 pid"是两件事。原先只拒绝"有凭据且 pid 不符"，`have_cred == false` 时照样解析——那条路正常不会走到（内核必附凭据），但它是唯一能绕过 pid 校验的路。现在没有凭据直接丢弃，非正 pid 也丢弃；判定单独成 `hs_notify_peer_ok()`，这样"哪种发送者算服务"可以脱离事件循环测（`test-notify`）。
 
 ### 9.3 事件订阅
@@ -624,7 +665,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 第 2 步必须早于第 4 步：``EnvironmentFile=` 里写 `SHELL=/bin/zsh` 就是要生效，不能被 passwd 派生的值盖掉。顺序反了会表现成"配了不生效"，且极难查。
 
-**实现位置**：`src/service/env-file.c` 的 `hs_env_file_apply()`，在 `hs_dirs_prepare()` 之后、`ExecStartPre=` 之前调用——所以文件里可以写 `$RUNTIME_DIRECTORY`，而 `ExecStartPre=` 看到的就是最终环境。读文件发生在**管理器里、fork 之前**：坏行是有文件名的日志（`/etc/conf:7: not a KEY=value line`），不是子进程还回来的一个 errno。值不加引号处理、不展开变量、不做 shell 语法：配置文件不该是一门语言。
+**实现位置**：`src/service/env-file.c` 的 `hs_env_file_apply()`，在 `hs_dirs_prepare()` 之后、`RunBefore=` 之前调用——所以文件里可以写 `$RUNTIME_DIRECTORY`，而 `RunBefore=` 看到的就是最终环境。读文件发生在**管理器里、fork 之前**：坏行是有文件名的日志（`/etc/conf:7: not a KEY=value line`），不是子进程还回来的一个 errno。值不加引号处理、不展开变量、不做 shell 语法：配置文件不该是一门语言。
 
 - `PATH` 不做任何处理。要改就在 `EnvironmentFile=` 或 `Environment=` 里改，显式写。
 - 变量替换（`$VAR` / `${VAR:-x}`）用的是**该服务自己的环境**（含 `EnvironmentFile=` 层叠）。
@@ -640,71 +681,71 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 - **`FD_CLOEXEC` 不是"设一下"**：`SOCK_CLOEXEC` 建 socket 是意图，`fcntl(fd, F_GETFD)` 确认它真的置上了，失败就关 fd 返回——一个漏进服务子进程的监听 fd，等于让服务能对管理器说话。
 - **`chmod(path, 0600)` 的失败是启动失败**，不是警告：权限没设上就是"别人也能下命令"，这件事不能带着继续跑。
 - **关闭路径与打开路径用同一条规则**：`hs_control_close()` 原先 `unlink(path)`，删除的是"名字"——运行期把那个路径换成别人的文件，退出时就会顺手删掉它。现在 `hs_control_open()` 在 `chmod` 成功后记下 `ctl->bound`（`bind()` 返回的那个 `lstat` 结果），关闭时走同一个 `discard_bound_socket(path, &bound)`，身份不匹配就不动。`tests/integration/control-cleanup.sh` 用一个替换成普通文件的控制 socket 验证：管理器退出后那个文件必须还在、内容不变。
-- **`Type=notify` 的通道同样两头都按身份**：bind 前要求"不存在，或属于本进程/即将接手该 socket 的那个身份"（否则 `User=` 单元二次启动会把自己上次的残留当成外来文件而拒绝启动），bind 后记下 `dev`/`ino`，关闭时只删身份匹配的那个。`tests/integration/notify-replacement.sh` 两条路径各钉一次：运行中换成普通文件 → 停止后必须存活；预置普通文件 → 启动必须失败且报 `refusing to replace it`。
+- **`Ready=notify` 的通道同样两头都按身份**：bind 前要求"不存在，或属于本进程/即将接手该 socket 的那个身份"（否则 `User=` 单元二次启动会把自己上次的残留当成外来文件而拒绝启动），bind 后记下 `dev`/`ino`，关闭时只删身份匹配的那个。`tests/integration/notify-replacement.sh` 两条路径各钉一次：运行中换成普通文件 → 停止后必须存活；预置普通文件 → 启动必须失败且报 `refusing to replace it`。
 - **`.socket` 单元同理**：监听路径上已有普通文件、符号链接或别人的 socket 时 `bind` 回 `-EEXIST`，不再先 `unlink`；每个监听器记住自己创建对象的 `dev`/`ino`，`close_all()` 只删身份仍然匹配的那个。
 - 抽象命名空间没有文件，上述校验整体跳过（`spec[0] != '/'`）。
 
 ## 10. 进程监督
 
-### 10.0 停止顺序（含 `ExecStop=`）
+### 10.0 停止顺序（含 `RunStop=`）
 
 `stop` 的完整顺序，写下来是因为每一步都有"不做会怎样"的理由：
 
 1. 先停硬依赖它的服务（`hs_supervisor_stop_dependents`），它们不能活得比依赖久
 2. 状态机 `STOPPED → STOPPING`（非法转移仍然报警，不静默折叠）
-3. **有 `ExecStop=` 就先跑它**，记在 `svc->stop_pid`；这段不占用主进程的 pid 格
-4. `ExecStop=` 退出（被 reap 到 `stop_pid` 匹配）→ 才给主进程 `SIGTERM`
-5. `TimeoutStopSec=` 到点：`ExecStop=` 还活着就 `SIGKILL` 它，并照样给主进程 `SIGTERM`；主进程还活着就 `SIGKILL`。预算是**从停止开始算的总量**，命令吃掉多少，主进程就只剩多少（`0` 表示不设上限，不是立刻）
+3. **有 `RunStop=` 就先跑它**，记在 `svc->stop_pid`；这段不占用主进程的 pid 格
+4. `RunStop=` 退出（被 reap 到 `stop_pid` 匹配）→ 才给主进程 `SIGTERM`
+5. `TimeoutStopSec=` 到点：`RunStop=` 还活着就 `SIGKILL` 它，并照样给主进程 `SIGTERM`；主进程还活着就 `SIGKILL`。预算是**从停止开始算的总量**，命令吃掉多少，主进程就只剩多少（`0` 表示不设上限，不是立刻）
 6. 主进程被 reap → `STOPPING → STOPPED`，然后才做重启判定
 
 三条"不做会怎样"：
 
-- **`ExecStop=` 的预算就是 `TimeoutStopSec=`**：一个挂住的关闭脚本不能把整台机器的关机卡住，也不能因为它是"我们自己写的"就给它无限时间。
-- **主进程在 `ExecStop=` 还没跑完时自己退出了**：停止照常完成，剩下的只是等那个子进程被 reap；如果重启策略要重启，**等它退出再重启**（`start_pending`），不把两代进程同时交给一个关闭脚本。
-- **`ExecStop=` 起不来**（exec 失败）：打一行警告，退回直接 `SIGTERM`。关闭流程不能因为"优雅的那一半"失败而完全不做。
+- **`RunStop=` 的预算就是 `TimeoutStopSec=`**：一个挂住的关闭脚本不能把整台机器的关机卡住，也不能因为它是"我们自己写的"就给它无限时间。
+- **主进程在 `RunStop=` 还没跑完时自己退出了**：停止照常完成，剩下的只是等那个子进程被 reap；如果重启策略要重启，**等它退出再重启**（`start_pending`），不把两代进程同时交给一个关闭脚本。
+- **`RunStop=` 起不来**（exec 失败）：打一行警告，退回直接 `SIGTERM`。关闭流程不能因为"优雅的那一半"失败而完全不做。
 
-`ExecStop=` 继承服务的 `Environment=`、`WorkingDirectory=` 和 `StandardOutput=`：它跑在服务跑过的那个世界里，不是跑在管理器的默认世界里。
+`RunStop=` 继承服务的 `Environment=`、`WorkingDirectory=` 和 `StandardOutput=`：它跑在服务跑过的那个世界里，不是跑在管理器的默认世界里。
 
-### 10.0.0 `ExecStopPost=`（在服务消失之后）
+### 10.0.0 `RunStopPost=`（在服务消失之后）
 
 唯一一个能看见"这一代怎么结束的"全部四种方式的钩子：正常退出、崩溃、被请求停止、以及根本没起来的启动失败。所以它是清理的位置：解锁、删 pid 文件、删 socket 文件、告诉外面一声。
 
 - **`after_stop()` 开头触发**，在依赖通知与重启决策之前：清理命令属于刚结束的那一代，不属于可能马上就来的下一代。`stop_post_ran` 保证一次结束只触发一遍——通向 `stopped` 的路径有好几条，命令只有一套。
 - **一条一条、按书写顺序**，`stop_post_done` 记进度；每一条都是独立的 PID 1 子进程，继承服务的 `Environment=`、`WorkingDirectory=`、`StandardOutput=`，没有继承描述符，没有就绪通道。
-- **退出不改状态**：单元已经 stopped，清理脚本失败是一条消息，不是判决。非零只记 `ExecStopPost exited (status N)`，然后照样跑下一条。
+- **退出不改状态**：单元已经 stopped，清理脚本失败是一条消息，不是判决。非零只记 `RunStopPost exited (status N)`，然后照样跑下一条。
 - **不等它，但也不假装它不存在**：重启可以已经在路上；`hs_supervisor_idle()` / `hs_supervisor_settled()` 把 `stop_post_pid` 算进"我这里还有东西在跑"，所以管理器不会在自己的清理命令还活着的时候退出。与 systemd 的差别是可见状态：systemd 在 `deactivating` 里等，我们状态已经 `stopped`——四态里没有第五个"还在收拾"，用 idle/settled 兜住同一件事。
 - **`start` 重置 `stop_post_ran`**：下一代的结束是下一代的尾巴。
-- **清理也受 `TimeoutStopSec=` 约束**：没有人等它，正是它必须有自己的撤回手段的理由。一条 `ExecStopPost=` 挂住会让 `settled` 永远为假——机器因为一个没人在等的脚本而无法下电。所以 `hs_stop_post_begin()` 在第一条命令出去时就把这只单元停止预算装上（`on_stop_post_deadline`），到点 `SIGKILL` 并置 `stop_post_abandoned`；正常跑完或放弃时由 `hs_stop_post_exit()` 清掉。systemd 用同一个 `TimeoutStopSec=` 覆盖 `deactivating`，我们用它覆盖"停止之后"。
-- **`hs_supervisor_stop()` 对 `stop_pid > 0` 幂等**：已经在跑 `ExecStop=` 时再收到一次停止（`STOPPING` 状态下事件返回 0、随后 `pid > 0` 继续往下走）会 spawn 第二个关闭脚本并覆盖 `svc->stop_pid`——第一个 pid 从此不属于任何单元，被 reap 成 `reaped unknown child`，两个脚本同时改同一批文件。关闭脚本是"关一次"的脚本，不是"关几次都行"的脚本。
+- **清理也受 `TimeoutStopSec=` 约束**：没有人等它，正是它必须有自己的撤回手段的理由。一条 `RunStopPost=` 挂住会让 `settled` 永远为假——机器因为一个没人在等的脚本而无法下电。所以 `hs_stop_post_begin()` 在第一条命令出去时就把这只单元停止预算装上（`on_stop_post_deadline`），到点 `SIGKILL` 并置 `stop_post_abandoned`；正常跑完或放弃时由 `hs_stop_post_exit()` 清掉。systemd 用同一个 `TimeoutStopSec=` 覆盖 `deactivating`，我们用它覆盖"停止之后"。
+- **`hs_supervisor_stop()` 对 `stop_pid > 0` 幂等**：已经在跑 `RunStop=` 时再收到一次停止（`STOPPING` 状态下事件返回 0、随后 `pid > 0` 继续往下走）会 spawn 第二个关闭脚本并覆盖 `svc->stop_pid`——第一个 pid 从此不属于任何单元，被 reap 成 `reaped unknown child`，两个脚本同时改同一批文件。关闭脚本是"关一次"的脚本，不是"关几次都行"的脚本。
 
-### 10.0.0.1 `ExecStartPost=`（在服务起来之后）
+### 10.0.0.1 `RunAfter=`（在服务起来之后）
 
-`ExecStopPost=` 的镜像，但它们的退出**故意不对称**：清理命令失败是一条消息，启动命令失败意味着这次启动没有发生。
+`RunStopPost=` 的镜像，但它们的退出**故意不对称**：清理命令失败是一条消息，启动命令失败意味着这次启动没有发生。
 
-- **挂点有三个，因为"起来"有三种含义**：`Type=simple` 在 fork 之后就算起来（`spawn_main()` 进 `STARTED` 之后）；`Type=notify` 在 `READY=1` 之后（`notify.c`）；`Type=oneshot` 在主进程成功退出之后（`on_reap()`，`STARTING` + 退出 0 且列表非空时先不 apply 事件）。
+- **挂点有三个，因为"起来"有三种含义**：`Ready=spawn` 在 fork 之后就算起来（`spawn_main()` 进 `STARTED` 之后）；`Ready=notify` 在 `READY=1` 之后（`notify.c`）；`Ready=exit` 在主进程成功退出之后（`on_reap()`，`STARTING` + 退出 0 且列表非空时先不 apply 事件）。
 - **oneshot 是门，不是尾巴**：单元停在 `STARTING`，主进程那个退出状态存进 `start_post_status`，列表跑完才 `apply(EXIT, &start_post_status)`。这样 `started`/`stopped` 的含义仍然是"启动时该做的事都做完了"，而不是"主进程退出了、启动命令还在后台跑"。等待期间 `start` 会看到 `STARTING`，依赖门控也照常等它。
-- **oneshot 的启动命令失败**：`START_FAILED` 带真实退出码，单元进 `failed`，`ExecStart=` 的退出码不再被当作成功回放。
+- **oneshot 的启动命令失败**：`START_FAILED` 带真实退出码，单元进 `failed`，`Run=` 的退出码不再被当作成功回放。
 - **simple / notify 的启动命令失败**：进程已经在跑，没法"反启动"，所以请求它停止（`hs_supervisor_stop()`），但**原因改写**成 `exec-failed`（`start_post_broke`，在 `after_stop()` 开头、`report_state()` 之前），并清掉 `stop_requested`——这次停止不是外面要求的，`Restart=on-failure` 应该看得到它是一个失败。若不改写，`status` 会显示 `term-request`，把"启动命令失败"读成"有人让它停"。
 - **停止撞上还在跑的命令**：`hs_supervisor_stop()` 见到 `start_post_pid > 0` 就 `SIGKILL` 并置 `start_post_abandoned`，把列表标记为跑完；那个退出只清字段，不推进状态、不再拉起下一条。
 - **启动预算覆盖它，包括 oneshot 自己的进程退出之后**：`on_reap()` 在评估退出事件前会清掉启动预算（服务自己的进程没了），但 oneshot 的启动其实还没结束——命令才是现在要等的东西。所以在 gates 分支里把**同一个预算剩下的部分**装回去（`hs_service_deadline_start_left()`，按 `started_ms` 已花掉的时间扣），不是新开一个：否则准备阶段的耗时会被悄悄续上。到点时 `on_start_deadline()` 的第三条分支认出 `start_post_pid`，先记一条 warn、`SIGKILL`、置 `start_post_abandoned` 并把列表标记跑完；那条退出只清标记，然后（`start_post_timeout`）跑 `after_stop()`——与主进程被杀后由 reap 收尾同一个顺序，重启不会和一条没人回收的命令重叠。
 - **"建不出来"不等于"做完了"**：`hs_start_post_begin()` 返回三值——`1` 有命令在跑、`0` 没有命令或列表跑完、`<0` 一条也建不出来（fork/exec 失败）。调用方必须把负值交给 `hs_start_post_fail()`：oneshot 直接 `START_FAILED`（不把已经拿到的成功退出码回放成成功），simple/notify 走停止并记 `exec-failed`。列表中途某条建不出来同样按失败处理，不再被折叠成"列表自然结束"。
 - **四条命令各有一个 pid 所有者**：`service_by_start_post_pid()` 是 `lookup.c` 里的第四个；`hs_supervisor_idle()` / `settled()` 也算上 `start_post_pid`。
-- **不跑进程的单元**（`Type=internal`、`.socket`、`.timer`）加载期警告：没有执行者。
+- **不跑进程的单元**（`Ready=none`、`.socket`、`.timer`）加载期警告：没有执行者。
 - **`hs_service_is_quiescent()` 数所有子进程**：`stopped` 只是状态机有了答案，不代表这个单元不拥有任何东西。`pre_pid`、`start_post_pid`、`stop_post_pid`、`stop_pid` 任一 >0 时，reload/unload 必须返回 `EBUSY`——否则换掉的配置会交给一个按旧列表启动的子进程去回收。
-- **`on_reap()` 的分派搬到了 `reap-aux.c`**：`ExecStop=`、`ExecStartPre=`、`ExecStopPost=`、`ExecStartPost=` 四个非本体子进程各有各的答案，`supervise.c` 只留一句 `hs_reap_aux()`——顺带让那个文件从 693 行退回 653。
+- **`on_reap()` 的分派搬到了 `reap-aux.c`**：`RunStop=`、`RunBefore=`、`RunStopPost=`、`RunAfter=` 四个非本体子进程各有各的答案，`supervise.c` 只留一句 `hs_reap_aux()`——顺带让那个文件从 693 行退回 653。
 
-### 10.0.1 `ExecStartPre=`（在服务存在之前）
+### 10.0.1 `RunBefore=`（在服务存在之前）
 
 启动被拆成两半：`hs_exec_pre_step()` 一次只放一个准备命令出去（`svc->pre_pid`），`on_reap()` 认出它、按退出码决定"下一个 / 主进程 / 中止"，主进程那一半是 `hs_supervisor_spawn_main()`——`hs_supervisor_start()` 里原来从就绪通道到 fork 的那一段，原样搬出去，因为准备命令跑完之后要回到同一个入口，不能有第二份 fork 逻辑。
 
-- **一次一个，按书写顺序**：`pre_done` 记到第几条，`pre_pid` 记活着的那个。并发的准备命令等于没有顺序，而没有顺序的 `ExecStartPre=` 和一堆 `ExecStart=` 前缀命令没区别。
-- **第一个非零就中止**：`START_FAILED` 带着真实的退出码/信号，`ExecStart=` 一次也不跑，`Restart=` 看到的是"这一代根本没起来"。`pre_done` 归零，下一次 start 从第一条重来。
+- **一次一个，按书写顺序**：`pre_done` 记到第几条，`pre_pid` 记活着的那个。并发的准备命令等于没有顺序，而没有顺序的 `RunBefore=` 和一堆 `Run=` 前缀命令没区别。
+- **第一个非零就中止**：`START_FAILED` 带着真实的退出码/信号，`Run=` 一次也不跑，`Restart=` 看到的是"这一代根本没起来"。`pre_done` 归零，下一次 start 从第一条重来。
 - **一个服务只有一个 deadline handle，但从不 re-arm**：启动预算与停止预算共用一个 timer，callback 却是两个（`on_start_deadline` / `on_stop_deadline`）。`hs_loop_timer_rearm()` 只换时刻、保住原来挂上去的 handler，所以"启动预算还没到就停止"会让停止超时被送进启动回调——它看见状态不是 `STARTING` 就返回，忽略 SIGTERM 的服务于是永远留在 `STOPPING`。`arm()` 因此每次先 `clear` 再新建：分配一次 timer 的代价，换"两个时钟不会悄悄对调反应"。
-- **`Type=simple` 进 `STARTED` 就清掉启动预算**：预算是从 `Starting` 到"进程已经起来"的那段等待，服务跑起来之后它没有要等的东西了。留着它会让一个运行中的服务仍挂着一只启动时钟，停止时必须去顶掉它。
+- **`Ready=spawn` 进 `STARTED` 就清掉启动预算**：预算是从 `Starting` 到"进程已经起来"的那段等待，服务跑起来之后它没有要等的东西了。留着它会让一个运行中的服务仍挂着一只启动时钟，停止时必须去顶掉它。
 - **`TimeoutStartSec=` 覆盖准备阶段**：`hs_supervisor_start()` 在进入准备列表时就 arm 启动预算，`spawn_main()` 看到 `svc->deadline` 已存在就不再 arm（否则准备花掉的时间会被悄悄续上）。到点时 `svc->pid <= 0`，杀的是 `pre_pid`，不是并不存在的服务。
 - **准备期间收到 stop**：`pid <= 0` 的停止分支发现 `pre_pid > 0`，`SIGKILL` 它并置 `pre_abandoned`——那个退出属于一次被放弃的启动，`on_reap()` 认出标记后只清字段，不推进状态、不再 spawn。一个"停完了"的单元背后不能还挂着我们自己的子进程。
-- **不跑进程的单元不能有准备命令**：`Type=internal`、`.socket`、`.timer` 自己没有进程，`ExecStartPre=` 永远没有执行者。加载期给一条警告（和 `ExecStop=` 一样），而不是在 `hs_supervisor_start()` 的分支里被静默跳过——写下来却不跑，等于骗人。
-- **进程归属靠三个查找**（`src/service/lookup.c`）：`service_by_pid`（服务本体）、`service_by_stop_pid`（`ExecStop=`）、`service_by_pre_pid`（`ExecStartPre=`）。一只 pid 只属于其中一个，`on_reap()` 按它们生命周期的顺序问，问不到才是"不是我们的"。
+- **不跑进程的单元不能有准备命令**：`Ready=none`、`.socket`、`.timer` 自己没有进程，`RunBefore=` 永远没有执行者。加载期给一条警告（和 `RunStop=` 一样），而不是在 `hs_supervisor_start()` 的分支里被静默跳过——写下来却不跑，等于骗人。
+- **进程归属靠三个查找**（`src/service/lookup.c`）：`service_by_pid`（服务本体）、`service_by_stop_pid`（`RunStop=`）、`service_by_pre_pid`（`RunBefore=`）。一只 pid 只属于其中一个，`on_reap()` 按它们生命周期的顺序问，问不到才是"不是我们的"。
 
 ### 10.0.2 停止期间的退出：算不算"停住了"
 
@@ -735,7 +776,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 `KillSignal=` 决定停止第一步发哪个信号（默认 `SIGTERM`）。它不是"更礼貌的 SIGKILL"：升级到 `SIGKILL` 的那一步永远不可配置，否则一个写错的值就能让 `stop` 变成一次无限等待。信号名与前面两个集合共用同一个解析器，`SIGQUIT` 与 `QUIT`、`RTMIN+3` 都可以。`stop_event()` 认的信号也换成它——被单元自己选定的停止信号杀死，仍然是"停止按它说的做到了"，记录里不该出现 `terminated-by-signal`。`KillSignal=SIGKILL` 与 `SIGSTOP` 合法但各给一条 WARN：前者让进程没有收尾机会，后者根本不会退出，每次停止都要走完 `TimeoutStopSec=`。
 
-`KillMode=` 决定一次 stop 打到谁：`process`（默认，dinit 的语义，只打本管理器起的那个进程）、`control-group`（打它领着的进程组）、`mixed`（第一步只打主进程，到点才整组）、`none`（第一步什么都不发，到点才整组）。这里的 control group 有两层，取决于机器给不给：给了 cgroup 就是**这个服务的 cgroup**（子树），没给就是**它领着的进程组**。差别不藏——`setsid()` 能逃出进程组、逃不出 cgroup，所以只有前一种情况这句承诺是完整的；后一种是机制的诚实边界，不是假装。只有非 `process` 的单元才 `setpgid`，因此默认行为一字未改；父子两边各设一次，把 exec 之前的那个窗口也关掉。`KillMode=none` 又没有 `ExecStop=` 时给一条 WARN：那样的停止每次都要花完 `TimeoutStopSec=` 才落到 SIGKILL。
+`KillMode=` 决定一次 stop 打到谁：`process`（默认，dinit 的语义，只打本管理器起的那个进程）、`control-group`（打它领着的进程组）、`mixed`（第一步只打主进程，到点才整组）、`none`（第一步什么都不发，到点才整组）。这里的 control group 有两层，取决于机器给不给：给了 cgroup 就是**这个服务的 cgroup**（子树），没给就是**它领着的进程组**。差别不藏——`setsid()` 能逃出进程组、逃不出 cgroup，所以只有前一种情况这句承诺是完整的；后一种是机制的诚实边界，不是假装。只有非 `process` 的单元才 `setpgid`，因此默认行为一字未改；父子两边各设一次，把 exec 之前的那个窗口也关掉。`KillMode=none` 又没有 `RunStop=` 时给一条 WARN：那样的停止每次都要花完 `TimeoutStopSec=` 才落到 SIGKILL。
 
 **每个服务一个 cgroup**（`src/service/cgroup.c`，路径 `/sys/fs/cgroup/helmsman.slice/<unit>`）：`hs_scope` 早就有建目录、写 `cgroup.procs`、`cgroup.kill`、读 `cgroup.events` 的原语（S5.4 的 `helmsman.scope` 用的就是它），这里加的是策略，不是第二套机制。
 
@@ -749,7 +790,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 加入点在**子进程 fork 之后的第一件事**：`hs_scope_join_path()` 写自己的 pid。三个理由，每一个都要求它排在最前——它需要的是子进程正要交出的那份特权（`User=` 之后写就 `EPERM`）；此后的 fork 自动继承，所以没有"搬之前它已经 fork 了"的窗口；而 `chdir`、重定向、`setgroups` 都还没有发生，失败也不会留下半截状态。写失败**不**让启动失败，但也不许被当成没发生。子进程那次写管理器看不见，所以 `cg_on` 为真这句话本身不足以证明目录里真有这一代：`cg_on` 为真、目录是空的，停止时 `whole()` 对着空子树发信号、`cgroup.kill` 写下去什么也没发生，而服务还在跑——管理器认为自己已经把它请走了。
 
-**这句话在真正发信号的那一刻核对，不在 fork 回来之后核对。** 判据是"目录里的 pid 列表有没有它"（`whole()` 里的 `holds()`），一次一代：查不到就置 `cg_miss`、WARN 一句"这个服务的停止只到进程组"，此后这一代整棵树都退回进程组，`cg_miss` 让 WARN 只出现一次。之所以不在 fork 回来时查：那一刻"从来没加入"和"已经退出了"看起来一模一样——`Type=oneshot` 跑 `/bin/true`、启动即失败的 simple 服务，都已经不在列表里了——把后者判成加入失败，就会给一个已经结束的服务发警告、并撤掉一个本来好好的作用域。信号前那一次不一样：那时进程还活着，不在列表里的解释只有一种。代价是每次停止多读一次列表，换来的是这条判据只在它有意义的时候发声。
+**这句话在真正发信号的那一刻核对，不在 fork 回来之后核对。** 判据是"目录里的 pid 列表有没有它"（`whole()` 里的 `holds()`），一次一代：查不到就置 `cg_miss`、WARN 一句"这个服务的停止只到进程组"，此后这一代整棵树都退回进程组，`cg_miss` 让 WARN 只出现一次。之所以不在 fork 回来时查：那一刻"从来没加入"和"已经退出了"看起来一模一样——`Ready=exit` 跑 `/bin/true`、启动即失败的 simple 服务，都已经不在列表里了——把后者判成加入失败，就会给一个已经结束的服务发警告、并撤掉一个本来好好的作用域。信号前那一次不一样：那时进程还活着，不在列表里的解释只有一种。代价是每次停止多读一次列表，换来的是这条判据只在它有意义的时候发声。
 
 释放只有一个口：`hs_service_after_stop()` 里的 `hs_cgroup_unit_release()`。它绕不过去——干净退出、崩溃、启动失败、被请求停止，四条路都到这里；重启也一样，旧目录先清、新一代再建，所以两代进程不会共用一个目录。先按本单元的 `KillMode=` 收尸（`control-group`/`mixed` 优先用 `cgroup.kill`，没有它才逐个 pid），再 `rmdir`；**收不干净就留着目录并 WARN**，报出还剩几个、留在哪——把目录删掉等于把证据删掉。
 
@@ -759,7 +800,7 @@ systemd 的做法相反：清空成一份固定环境，`PATH` 写死成 `/usr/l
 
 不按"是哪条路径进来的"分开处理，也是刻意的：谁结束了服务，不改变"子树里还有没有人"这个事实，判断该由事实做，不由来路做。而"读不到列表"是第三种答案，不是"还剩一个"：早先把 `hs_scope_pids()` 的失败折成 `return 1`，日志就会打出 `1 process(es) outlived the stop`——一个由 errno 编出来的数字，把读日志的人指错方向。现在三条答案分开：0 干净、`n` 还剩几个、-1 读不到（WARN 说"读不到，目录留着，停止可能没到齐"）。`KillMode=process`/`none` 的单元不强杀（那是单元自己说的"外面这些是我的事"），只报告。
 
-`ExecStop=` 与 `ExecReload=` 不进这个 cgroup：它们是管理器自己的手，一个马上要被 `cgroup.kill` 清空的目录里不该握着停止命令。`ExecStartPre=` 与 `ExecStartPost=` 进，与主进程同命。
+`RunStop=` 与 `RunReload=` 不进这个 cgroup：它们是管理器自己的手，一个马上要被 `cgroup.kill` 清空的目录里不该握着停止命令。`RunBefore=` 与 `RunAfter=` 进，与主进程同命。
 
 不可用时**整条链路退化成进程组**，一行 NOTICE 说明，不报错也不影响任何单元：容器没委派就是 `EROFS`，老内核没有 `cgroup.kill`（`have_kill` 为假，降级成 pid 列表），父目录不存在就是"这台机器没有这个能力"。集成测试 `cgroup-scope.sh` 用 `HELMSMAN_CGROUP_ROOT` 指到一个普通目录来跑管理器的这一半（slice 不存在时自己建出来、建目录、子进程写入自己的 pid、释放时读 `cgroup.events` 再决定删不删、`populated` 在 20 ms 后才归零时**等**而不是报残留、`cgroup.procs` 读不了时说"读不到"而不是"还剩一个"、跑完就退出的 oneshot 不被当成加入失败、旧目录非空时换名、写入失败时降级、两个只差一个字节的单元名各得一个目录）；内核那一半——写 `cgroup.procs` 真的搬动进程——本机 `/sys/fs/cgroup` 是只读挂载，做不了，也不在这条测试的宣称范围里。
 
@@ -777,7 +818,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 `Nice=` 与 `OOMScoreAdjust=` 是进程自己的两个数字，和 `Limit*` 一样在 fork 之后、exec 之前写进内核，但比它们更依赖时序：负的 nice 和负的 `oom_score_adj` 都要求一份子进程正要交出的特权，所以两者都在 `hs_cred_apply()` **之前**。`oom_score_adj` 不是继承来的限制，是这个进程在 `/proc/self/oom_score_adj` 里的自己的条目，只能由它自己写。越界的值截断到内核范围（nice −20..19、oom −1000..1000）并给一条 WARN，而不是拒绝：`Nice=99` 的意思清楚，就是"尽可能低"，让整个单元因为一个可以照做的值不加载是过度执法；值超出解析器能表示的范围（±1000000）才是加载错误。真正设不上时（没有 `CAP_SYS_NICE` / `CAP_SYS_RESOURCE`）是**这次启动失败**，不是静默降级——单元要了一个调度位置却没拿到，比不启动更糟。`CPUSchedulingPolicy=` / `Priority=` 不做：实时调度在容器里基本拿不到，写了也是一条永远 WARN 的键。
 
-`UMask=` 是服务自己创建文件的掩码，在 fork 之后、exec 之前设一次：它属于进程，不属于 exec，所以 `ExecStartPre=` 与主进程创建的文件都按它来。没写时不动管理器的掩码——"单元没提"就是"跟着管理者走"，而不是把它强制回 0022。`0000` 是合法的掩码（"程序要什么模式就给什么"），所以"没写"用 `0xFFFFFFFF` 标记，而不是零；这和 `LimitCORE=0` 是同一个坑的第二次。
+`UMask=` 是服务自己创建文件的掩码，在 fork 之后、exec 之前设一次：它属于进程，不属于 exec，所以 `RunBefore=` 与主进程创建的文件都按它来。没写时不动管理器的掩码——"单元没提"就是"跟着管理者走"，而不是把它强制回 0022。`0000` 是合法的掩码（"程序要什么模式就给什么"），所以"没写"用 `0xFFFFFFFF` 标记，而不是零；这和 `LimitCORE=0` 是同一个坑的第二次。
 
 ### 10.0.2 启动预算：`TimeoutStartSec=`
 
@@ -792,10 +833,10 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 | 进程 | 建立 | reuse/reap | 停止时 | 预算 | 强制关机 |
 | --- | --- | --- | --- | --- | --- |
 | 服务本体 `pid` | `spawn_main()` | `on_reap()` 主分支 | `SIGTERM` → 升级 `SIGKILL` | `TimeoutStopSec=` | `SIGKILL` |
-| `ExecStop=` `stop_pid` | `begin_stop()` | `hs_reap_aux()` | 已在进行，只记一次 | `on_stop_deadline`（与 SIGTERM 等待共用同一个总量） | `SIGKILL` |
-| `ExecStartPre=` `pre_pid` | `hs_exec_pre_step()` | `hs_reap_aux()` | `SIGKILL` + `pre_abandoned` | 启动预算 | `SIGKILL` + 标记 |
-| `ExecStartPost=` `start_post_pid` | `hs_start_post_begin()` | `hs_reap_aux()` | `SIGKILL` + `start_post_abandoned` | 启动预算（oneshot 用剩余部分） | `SIGKILL` + 标记 |
-| `ExecStopPost=` `stop_post_pid` | `hs_stop_post_begin()` | `hs_reap_aux()` | 不打断（属上一代，清理应做完） | 同一窗口的剩余（`stop_post_budget_ms`） | `SIGKILL` + 标记 |
+| `RunStop=` `stop_pid` | `begin_stop()` | `hs_reap_aux()` | 已在进行，只记一次 | `on_stop_deadline`（与 SIGTERM 等待共用同一个总量） | `SIGKILL` |
+| `RunBefore=` `pre_pid` | `hs_exec_pre_step()` | `hs_reap_aux()` | `SIGKILL` + `pre_abandoned` | 启动预算 | `SIGKILL` + 标记 |
+| `RunAfter=` `start_post_pid` | `hs_start_post_begin()` | `hs_reap_aux()` | `SIGKILL` + `start_post_abandoned` | 启动预算（oneshot 用剩余部分） | `SIGKILL` + 标记 |
+| `RunStopPost=` `stop_post_pid` | `hs_stop_post_begin()` | `hs_reap_aux()` | 不打断（属上一代，清理应做完） | 同一窗口的剩余（`stop_post_budget_ms`） | `SIGKILL` + 标记 |
 
 服务本体的那个子进程，从 `fork` 到 `exec` 之间还要按固定顺序做四件事，顺序本身就是语义：
 
@@ -823,14 +864,14 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 - **`idle` / `settled` / `quiescent` 数全部五个**。少一个，管理器就会在自己的子进程还活着时退出（`settled`）、或把换掉的配置交给按旧列表启动的子进程去回收（`quiescent`）。这三处都曾经各漏过一次。
 - **强制关机必须杀全部五个**，且顺序是"先标记跑完、再 `SIGKILL`"：标记让随后的 reap 只清字段，不推进状态、不再拉起下一条——关机路径上不存在"下一个"。
-- **停止预算是总量，不是每一步的宽限**。`stop_started_ms` 在进入停止时记一次，`hs_service_deadline_stop()` 装的永远是**剩余**（`stop_left_ms()`，至少 1ms）。所以 `ExecStop=` 用掉 3 秒、`TimeoutStopSec=3s` 的单元不会在主进程上再拿 3 秒——它拿到的剩余是 0，也就是 `SIGKILL`。systemd 用 `deactivating` 起算的窗口做同一件事；早先按步骤各给一轮的实现，最坏情况是配置值的两倍，而作者写下的数字是他愿意等这个单元的总时长。窗口的**最后一步是 `ExecStopPost=`**：`hs_stop_post_begin()` 把剩余部分存进 `stop_post_budget_ms`，几条清理命令共用它（每条都按同一个上限装，不在命令之间续期）。自然退出（没有停止请求在前）时 `after_stop()` 把起点定在当下——一次崩溃也要有一个"多久之内必须收干净"的数字，而它不来自任何人的 `stop`。
+- **停止预算是总量，不是每一步的宽限**。`stop_started_ms` 在进入停止时记一次，`hs_service_deadline_stop()` 装的永远是**剩余**（`stop_left_ms()`，至少 1ms）。所以 `RunStop=` 用掉 3 秒、`TimeoutStopSec=3s` 的单元不会在主进程上再拿 3 秒——它拿到的剩余是 0，也就是 `SIGKILL`。systemd 用 `deactivating` 起算的窗口做同一件事；早先按步骤各给一轮的实现，最坏情况是配置值的两倍，而作者写下的数字是他愿意等这个单元的总时长。窗口的**最后一步是 `RunStopPost=`**：`hs_stop_post_begin()` 把剩余部分存进 `stop_post_budget_ms`，几条清理命令共用它（每条都按同一个上限装，不在命令之间续期）。自然退出（没有停止请求在前）时 `after_stop()` 把起点定在当下——一次崩溃也要有一个"多久之内必须收干净"的数字，而它不来自任何人的 `stop`。
 - **`TimeoutStopSec=0` 是"不设上限"，不是"立刻"**。与 `TimeoutStartSec=0` 同一个读法；缺这一条检查时，0 会被当成 0 毫秒装进定时器，关闭脚本还没跑就被杀、主进程也没收到过 `SIGTERM` 就被记成升级。
 
 ### 10.0.4 模板与实例：`Accept=yes`
 
 `Accept=yes` 的 socket 不把连接交给"一个服务"，而是每来一个连接造一个服务。这需要两种新的东西：一个**模板单元**（`foo@.service`）和**实例**（`foo@1.service`）。
 
-**模板不是服务。** 加载期看到 `@` 与后缀之间没有字符（`hs_unit_name_is_template()`），就把它存进 supervisor 的模板表（上限 8 个），不建 `hs_service`：它不参与 `AutoStart=`、不在 `list` 里、没有 `pid`、没有依赖边。理由很简单——模板的 `ExecStart=` 里通常什么都没有（`cat`、`sshd -i`），启动它没有意义；它的存在只是给实例提供一份配置。
+**模板不是服务。** 加载期看到 `@` 与后缀之间没有字符（`hs_unit_name_is_template()`），就把它存进 supervisor 的模板表（上限 8 个），不建 `hs_service`：它不参与 `AtBoot=`、不在 `list` 里、没有 `pid`、没有依赖边。理由很简单——模板的 `Run=` 里通常什么都没有（`cat`、`sshd -i`），启动它没有意义；它的存在只是给实例提供一份配置。
 
 **实例是克隆出来的。** `hs_supervisor_instantiate()` 取模板的 `hs_service_config`、深拷贝（`hs_service_config_clone()`）、把名字改成 `foo@N.service`（`next_instance_id` 单调递增，不复用刚结束的号）、挂上连接 fd、`auto_start=false`、`is_instance=true`，然后走 `hs_supervisor_start()`。克隆必须深：模板活到每个实例之后，且可能在实例运行期间被 reload，共享字符串就是共享生命周期。
 
@@ -842,46 +883,46 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **默认 24 不是随便挑的**：`HS_SUPERVISOR_MAX_SERVICES` 是 32，而 `sup->services[]` 是**一个**数组，磁盘上读来的单元、pull-in 拉进来的单元、Accept= 连接生出来的实例都住在这里（§7.5）。连接把它填满的后果不是"再开一个连接排队"，而是 `load` 与 pull-in 同时得到 `too many units`——包括某次 start 正需要的那个依赖，而它没有任何地方可以等。所以 `HS_SUPERVISOR_UNIT_RESERVE` = 8：连接最多占 24 个槽位，剩下 8 个只给加载和 pull-in。槽位满了之后 `hs_supervisor_instantiate()` 打一条 ERR 说明"24 个实例占着表，32 个槽位里 8 个留给单元"，`on_acceptable()` 打一条 INFO 说明 listener 为什么被摘下来；`tests/integration/slots.sh` 用 40 个并发连接把这条路走一遍，并断言此时 `load` 仍然成功。`MaxConnections=` 写得比 24 大只是警告，因为真正的上限是数组，不是那个数字。
 
-**实例不重启、不带依赖门控**（当前实现）：连接断了就是断了，重启一个没有客户端的实例只是在空转；依赖（`Requires=`/`After=`）是"这一个单元要启动"的语义，而实例的启动理由是"有一个连接已经到了"，两者冲突时后者更硬。这两条都可以再讨论，但代码里必须只有一种行为。
+**实例不重启、不带依赖门控**（当前实现）：连接断了就是断了，重启一个没有客户端的实例只是在空转；依赖（`Gate=`/`Order=after `）是"这一个单元要启动"的语义，而实例的启动理由是"有一个连接已经到了"，两者冲突时后者更硬。这两条都可以再讨论，但代码里必须只有一种行为。
 
-### 10.0.5 `RemainAfterExit=`：没有进程的 active
+### 10.0.5 `Stay=`：没有进程的 active
 
-一个 `Type=oneshot` 跑完就结束，除非它做的事需要被"记住"：挂一个文件系统、写一个标记、改一次内核参数。`RemainAfterExit=yes` 把这种单元在成功退出后放进 `started`，`pid` 为 `-1`——**active 不等于有进程**，这是本实现里唯一一个这样的状态。
+一个 `Ready=exit` 跑完就结束，除非它做的事需要被"记住"：挂一个文件系统、写一个标记、改一次内核参数。`Stay=yes` 把这种单元在成功退出后放进 `started`，`pid` 为 `-1`——**active 不等于有进程**，这是本实现里唯一一个这样的状态。
 
 四条由它直接引出的规则：
 
 - **只有成功才留**。`hs_oneshot_done()` 是唯一的判定点：`exit 0` 且未被信号杀死才 `HS_EV_STARTED`，其余照旧走 `HS_EV_EXIT`（stopped / failed）。"它留着了"永远不能把一个失败变成成功。
-- **stop 仍然要跑 `ExecStop=`**。`hs_supervisor_stop()` 在 `pid <= 0` 的分支里，只有"进入本次 stop 前是 `STARTED`"（`was_started`）才 spawn 关闭命令；一个从没起来过的单元没有东西可撤。命令退出后由 `reap-aux.c` 的 `on_stop_command_done()` 落 `HS_EV_STOPPED` 并 `after_stop()`——这是那条分支里 `pid <= 0` 唯一还能发生的情形。
+- **stop 仍然要跑 `RunStop=`**。`hs_supervisor_stop()` 在 `pid <= 0` 的分支里，只有"进入本次 stop 前是 `STARTED`"（`was_started`）才 spawn 关闭命令；一个从没起来过的单元没有东西可撤。命令退出后由 `reap-aux.c` 的 `on_stop_command_done()` 落 `HS_EV_STOPPED` 并 `after_stop()`——这是那条分支里 `pid <= 0` 唯一还能发生的情形。
 - **强制关机不用特殊处理**：`stop_all_force()` 本来就有"`pid <= 0 && stop_pid <= 0 && STOPPING` → `STOPPED`"的补齐，语义正好。
 - **`idle` 数的是状态，不是进程**：`hs_supervisor_idle()` 里 `state != STOPPED` 就返回 false，所以一个留着的单元会挡住 `quit_when_idle`（它确实还在"工作"）；而 `settled`（`--once`）只看 `STARTING/STOPPING` 与所有子进程，留着的单元不挡——"启动都完成了"是它的本意。
 
 - **stop 到了之后，`exit 0` 不许把它变成 `started`**。停止请求先落进 `STOPPING`、进程在 0.5 秒后才正常退出，是真实时序：此时 `HS_EV_STARTED` 在 `STOPPING` 上是非法的，而 `hs_oneshot_done()` 若忽略返回值就会广播一个 `started` 然后返回，单元停在 `STOPPING`——没有子进程可等，`stop` 预算之外没有任何东西会推进它。所以它在 apply 失败时返回错误，`on_reap()` 接着按 `stop_event()` 处理这次退出，也就是一次干净的停止。
-- **关闭命令的预算用完之后，停止仍然要闭合**。回收到 `ExecStop=` 的退出通常是收尾的那一步（`on_stop_command_done()` 的 `pid <= 0` 分支），但如果 SIGKILL 之后 reap 迟迟不到，`on_stop_deadline()` 自己落 `HS_EV_STOP_TIMEOUT` 并 `after_stop()`：一个没有主进程的单元没有任何人会被 reap 来推进，等一个永远不会到的退出就是把自己挂死。两条路径互相备份，后到的那个看到状态已不是 `STOPPING` 就安静返回。
+- **关闭命令的预算用完之后，停止仍然要闭合**。回收到 `RunStop=` 的退出通常是收尾的那一步（`on_stop_command_done()` 的 `pid <= 0` 分支），但如果 SIGKILL 之后 reap 迟迟不到，`on_stop_deadline()` 自己落 `HS_EV_STOP_TIMEOUT` 并 `after_stop()`：一个没有主进程的单元没有任何人会被 reap 来推进，等一个永远不会到的退出就是把自己挂死。两条路径互相备份，后到的那个看到状态已不是 `STOPPING` 就安静返回。
 
-**同一个坑的第二次机会**：`RemainAfterExit=` 与 `Type=simple` 一起写是常见的笔误（systemd 允许，语义是"进程退出后单元还 active"，但那几乎总是错）。这里加载期给一条警告而不是错误：单元仍然可用，只是它永远到不了那个状态。
+**同一个坑的第二次机会**：`Stay=` 与 `Ready=spawn` 一起写是常见的笔误（systemd 允许，语义是"进程退出后单元还 active"，但那几乎总是错）。这里加载期给一条警告而不是错误：单元仍然可用，只是它永远到不了那个状态。
 
-### 10.0.6 `ExecReload=`：让服务重新读配置，而不是把重启换个说法
+### 10.0.6 `RunReload=`：让服务重新读配置，而不是把重启换个说法
 
-`helmsmanctl reload <unit>` 跑的是单元自己的 `ExecReload=`，进程不动、状态不动。三条边界值得写下来：
+`helmsmanctl reload <unit>` 跑的是单元自己的 `RunReload=`，进程不动、状态不动。三条边界值得写下来：
 
-- **它的退出不决定状态**。`hs_reload_exit()` 只记一条消息：成功是 `reloaded`，非零是 `ExecReload exited (N)`，被信号是 `killed by signal N`。一个 reload 失败的服务仍然是 `started`——它本来就在跑，失败的是"重新读配置"这件事，不是"还在不在"。把它记成失败等于强迫所有 reload 都写成 `|| true`。
-- **只有 `STARTED` 可以 reload**。`-EBUSY`（"not running"）比"命令跑在一个没有进程的单元上"诚实；没有 `ExecReload=` 时 `-EOPNOTSUPP`（"no ExecReload="），而不是悄悄 `SIGHUP`——信号是作者的选择，不是我们的默认。
+- **它的退出不决定状态**。`hs_reload_exit()` 只记一条消息：成功是 `reloaded`，非零是 `RunReload exited (N)`，被信号是 `killed by signal N`。一个 reload 失败的服务仍然是 `started`——它本来就在跑，失败的是"重新读配置"这件事，不是"还在不在"。把它记成失败等于强迫所有 reload 都写成 `|| true`。
+- **只有 `STARTED` 可以 reload**。`-EBUSY`（"not running"）比"命令跑在一个没有进程的单元上"诚实；没有 `RunReload=` 时 `-EOPNOTSUPP`（"no RunReload="），而不是悄悄 `SIGHUP`——信号是作者的选择，不是我们的默认。
 - **一次一个**。`reload_pid > 0` 时第二次请求得到 `-EALREADY`；两条命令并发改同一批配置是作者没要求过的竞态。它是我们自己的子进程，所以 `idle`/`settled`/`quiescent` 都数它；强制关机直接 `SIGKILL` 并置 `reload_abandoned`，让那条退出只清字段、不写一条会让人以为出事的 WARN。
 - **`reload` 无参数仍是重读单元目录**，这是同一个动词原来的含义；有参数才指向一个单元，与 `systemctl reload` 的直觉一致，也不破坏旧脚本。
 
 ### 10.0.7 `RuntimeDirectory=` / `StateDirectory=`：目录归管理者负责
 
-服务需要 `/run/foo` 才能把 socket 放进去，于是每个 unit 文件里都长出一行 `ExecStartPre=/usr/bin/install -d -m 0755 /run/foo`。这一行的每一部分都由管理者本来就知道：名字、模式、什么时候该存在、什么时候该消失。所以把它变成一个键。
+服务需要 `/run/foo` 才能把 socket 放进去，于是每个 unit 文件里都长出一行 `RunBefore=/usr/bin/install -d -m 0755 /run/foo`。这一行的每一部分都由管理者本来就知道：名字、模式、什么时候该存在、什么时候该消失。所以把它变成一个键。
 
-- **创建在 `ExecStartPre=` 之前**。准备命令常常正是要往这个目录写东西的那一个；如果目录在它之后才出现，"准备"就名不副实。
-- **运行时目录在单元真正停下时删除，且排在 `ExecStopPost=` 之后**。清理脚本的常见工作就是删自己目录里的 socket 文件或 pid 文件——先删目录会让最后一条清理命令失败。
+- **创建在 `RunBefore=` 之前**。准备命令常常正是要往这个目录写东西的那一个；如果目录在它之后才出现，"准备"就名不副实。
+- **运行时目录在单元真正停下时删除，且排在 `RunStopPost=` 之后**。清理脚本的常见工作就是删自己目录里的 socket 文件或 pid 文件——先删目录会让最后一条清理命令失败。
 - **重启不删**。`Restart=` 引起的重启没有让单元"停下"：状态一直是 active（在 our 四态里停在 STARTING→STARTED 之间的一瞬，但从未 STOPPED）。目录和内容都留给下一代，这正是重启与停止的区别。
 - **关机不删**。关机路径在 `after_stop()` 里提前返回（`shutting_down`），后面没有谁还会看这些目录；下一个开机由 `prepare` 重建，幂等。
 - **状态目录永不删除**。它的全部意义是"下次还在"。
 - **所有目录操作走目录描述符**。创建用 `openat`/`mkdirat`，删除用 `fstatat(AT_SYMLINK_NOFOLLOW)`/`unlinkat`，逐级打开、逐级工作，从不把名字重新拼成绝对路径交给内核去走。名字干净（`hs_relpath_ok()`）是必要条件但不是保证：`/run/foo -> /elsewhere` 时 `RuntimeDirectory=foo/bar` 如果在拼接后的路径上 `mkdir`，`bar` 就落到了根外面。逐级 `O_NOFOLLOW` 打开让这种名字在第一层就失败，清理同样只 `unlink` 链接本身，不进入它指向的目录。
 - **不做引用计数**。systemd 允许两个单元共用同一个 `RuntimeDirectory=` 并做引用计数；我们按"一个名字归一个单元"实现：任何一个停止都会删掉它。共用同一目录的两个服务在同一台机器上是配置错误，而不是我们该悄悄妥协的用法。
 - **没有 `User=`，所以不 chown**。目录属于管理者（PID 1，root）；等 `User=` 落地时，chown 与 `RuntimeDirectoryMode=` 一起生效，那时这里才需要第二个决策。
-- **`.socket` / `.timer` / `Type=internal` 上写了这两个键会得到警告**：它们没有进程，环境变量没有接收者。socket 文件的路径本来就在 `ListenStream=` 里。
+- **`.socket` / `.timer` / `Ready=none` 上写了这两个键会得到警告**：它们没有进程，环境变量没有接收者。socket 文件的路径本来就在 `ListenStream=` 里。
 
 两个根可以移动（`--runtime-dir=`、`--state-dir=`），否则每个测试都要写 `/run`，而测试进程通常不是 root。名字在装载期检查（带行号），运行时再查一次：装载器是给人看的，`dirs.c` 是给路径用的。两处判定是同一个函数 `hs_relpath_ok()`——两份拷贝各自漏掉了同一条规则，这就是它们分叉的代价。
 
@@ -899,7 +940,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 ### 10.0.9 子进程收养：`PR_SET_CHILD_SUBREAPER`
 
-服务会 fork，fork 出来的东西会变成孤儿。作为 PID 1 运行时这不成问题：孤儿归我们，等它们死时 `SIGCHLD` 到我们手里。以 `--allow-non-pid1` 或用户会话模式运行时问题就来了——孤儿归 shell 或真正的 init，我们既收不到 `SIGCHLD`，也不知道那棵子树还在不在。于是同一个管理器在不同模式下看到的世界不一样，`Type=forking` 这种东西根本没法写。
+服务会 fork，fork 出来的东西会变成孤儿。作为 PID 1 运行时这不成问题：孤儿归我们，等它们死时 `SIGCHLD` 到我们手里。以 `--allow-non-pid1` 或用户会话模式运行时问题就来了——孤儿归 shell 或真正的 init，我们既收不到 `SIGCHLD`，也不知道那棵子树还在不在。于是同一个管理器在不同模式下看到的世界不一样，`Ready=pid` 这种东西根本没法写。
 
 所以启动时调用 `prctl(PR_SET_CHILD_SUBREAPER, 1)`：内核把所有"该给 init"的后代改交给我们。四条边界：
 
@@ -910,7 +951,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 `/proc` 里的父子关系仍然可能比我们的记录更早消失（收养发生在父进程退出的瞬间），所以收养只用于"记录死亡"，身份判定留给 `PIDFile=` 那一步（读文件、校验、记 starttime、事后比对），不靠收养关系反推。
 
-### 10.0.10 `Type=forking`：`PIDFile=` 是身份，不是 PID
+### 10.0.10 `Ready=pid`：`PIDFile=` 是身份，不是 PID
 
 其他每个类型都用"管理器 fork 出来的那个孩子"指认自己的进程。forking 正好相反：管理器 fork 出来的进程**故意退出**，真正的服务活在它的后代里。"它 fork 了"于是不等于"它起来了"，启动进程的退出也不是单元的退出——这是这个类型唯一的新问题，其余全是它的后果。
 
@@ -948,7 +989,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 **一个仍然开着的窗口，写在这里而不是藏起来**。`hs_proc_start_ticks()` 对僵尸照样回答——这条不是疏忽，是必须：启动进程退出 0 是 forking 的正常形态，它退而未收的时候正是僵尸，而它的 starttime 是所有比较的上界。曾经把"僵尸不算进程"加进去，八路并发立刻塌成 5/8、3/8，改动已撤，注释改成真话（僵尸照样回答，调用方自己看状态）。留下的代价是：pid 文件指向一个"刚死、还没被 reap"的 daemon 时，身份校验仍会通过，采纳一个尸体。窗口宽度是一次 reap。要堵得在采纳之后立刻再核一次，或者用 `pidfd` 绑定——两件事都不在这一节的范围里。
 
-**停止前再比一次，而且是精确相等**。停止时要发信号的是"这个号"，而号可能已经换了主人：daemon 刚死、内核把号发给一个无关进程。所以 `begin_stop` 与 `ExecStop=` 退出之后各查一次 `hs_forking_check_main()`：
+**停止前再比一次，而且是精确相等**。停止时要发信号的是"这个号"，而号可能已经换了主人：daemon 刚死、内核把号发给一个无关进程。所以 `begin_stop` 与 `RunStop=` 退出之后各查一次 `hs_forking_check_main()`：
 
 - 号码还是那个进程 → 照常发信号
 - 两个不同的答案都算"已经没了" → `pid` 置 -1、`STOPPED`、`after_stop`，日志一条 NOTICE 说明是哪种（gone / another process now）
@@ -964,7 +1005,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 - 启动进程还在跑时收到 stop：pid 文件若已经写了 daemon 且校验通过，就采纳它再走正常停止；没有就不发任何信号，直接结束——一个陌生号不能因为一次 stop 就挨一枪
 - daemon 自己死了（先采纳、后退出）：它就是 `svc->pid`，走正常 reap、正常状态机、正常 `Restart=`；收养那条 NOTICE 只留给"不是任何单元主进程"的后代，否则每个 forking 单元都像在制造垃圾
 - `WatchdogSec=` 与 `Accept=yes`：前者照常（daemon 继承启动进程的 `$NOTIFY_SOCKET`，`SO_PEERCRED` 比的是采纳后的 pid）；后者在加载期就是 ERROR——实例是连接本身，不是一个藏在后面的 daemon
-- 没有 `PIDFile=` 的 `Type=forking` 是加载期 ERROR，相对路径也是；`PIDFile=` 配别的类型只给 WARN（键认得、但没人读它）
+- 没有 `PIDFile=` 的 `Ready=pid` 是加载期 ERROR，相对路径也是；`PIDFile=` 配别的类型只给 WARN（键认得、但没人读它）
 
 **不做的**：不做 systemd 的 `GuessMainPID=`（猜出来的 pid 正是这一节要拒绝的东西）；不检测"是不是真的 daemonize 了"（`setsid`、双 fork 都无所谓，pid 文件说谁就是谁）；不因为采纳失败就去杀进程树里"看起来像"的那个——`KillMode=` 只管已采纳的那一代。
 
@@ -988,13 +1029,13 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 14. `PIDFile=` 是目录：一个 open 的时间就结束，不是等一个预算
 15. `/dev/zero`：64 字节上界是第二道闸，fstat 是第一道
 16. 第二代（第一代的号随它一起被忘掉）
-17. 采纳之后 `ExecStartPost=` 失败：刚接过来的 daemon 随这次启动一起结束
+17. 采纳之后 `RunAfter=` 失败：刚接过来的 daemon 随这次启动一起结束
 18. 太晚写出来的文件不改变失败状态，也不被采纳
 19. 文件写的是管理器自己的号：拒绝，且管理器活过这次拒绝
 20. 第二代启动进程不被第一代 daemon 的 starttime 判成陌生人
 21. FIFO：状态 `failed`、消息点名"不是普通文件"、管理器仍在回答——这一格的失败形态不是状态不对，是管理器在 `open` 上消失了
 
-`tests/integration/forking-policy.sh` 九格问第二个问题，每个单元 `AutoStart=false`（这些格子自己驱动启动，启动期多出来的一代会让"交接了几次"这个断言失真）：
+`tests/integration/forking-policy.sh` 九格问第二个问题，每个单元 `AtBoot=false`（这些格子自己驱动启动，启动期多出来的一代会让"交接了几次"这个断言失真）：
 
 1. `Restart=on-failure` + daemon 退出 0：停了就不再起来（被采纳进程自己的状态是决策的输入）
 2. 同样形状退出 7：第二代，号不同——复用了旧号的"重启"是在采纳一具尸体
@@ -1014,7 +1055,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 
 ### 10.1 实现要点（M1 落地）
 
-- `Type=` 目前实现 `simple` / `exec` / `oneshot` / `internal` / `notify` / `forking`（`dbus` 预留，见 §9.2）
+- `Ready=` 目前实现 `spawn` / `exec` / `exit` / `none` / `notify` / `pid`（`dbus` 预留，见 §9.2）
 - 就绪判定三种语义必须分清：管道关闭但无字节、管道有字节、环境变量持 fd 号——三条路径的失败处理各不相同
 - `SIGCHLD` 走 signalfd，**先派发信号再派发 fd 事件**；readiness EOF 分支在报失败前主动 `waitid(WNOHANG)` 收尸，否则事件里带不出退出状态
 - 重启限流是两个独立旋钮：重启间隔、以及"窗口内重启次数超限"
@@ -1034,21 +1075,24 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 - `oneshot` 停在 `starting` 直到自己退出；`simple` 在 fork 之后立即 `started`
   （没有就绪协议，也不假装有）。
 - 显式停止会**清零重启计数**，否则"手动停下再启动"的服务会因为旧计数立刻放弃。
-- `ExecStart` 在**加载期**切成 argv（`hs_cmdline_split`），引号规则见 §5.2。
+- `Run` 在**加载期**切成 argv（`hs_cmdline_split`），引号规则见 §5.2。
   好处有两个：引号写错在 `helmsman-check` 就报，不用等第一次启动；子进程拿到的是
   现成的 argv，fork 之后不再做任何解析。
 - fork 与 exec 之间的代码无法被 gcov 统计（exec 会丢掉子进程的计数器），
   该区段在覆盖率报告里显式排除；切分逻辑本身在 `test-cmdline` 里单独覆盖。
 
-### 10.2 就绪的三条路（`Type=notify`）
+### 10.2 就绪的三条路（`Ready=notify`）
 
 三种"起来了"的含义，写在一起才看得出它们的差别：
 
-| `Type=` | 什么时候算 `started` | 谁说了算 |
+| `Ready=` | 什么时候算 `started` | 谁说了算 |
 |---|---|---|
-| `simple` | fork 成功并 exec | 管理器 |
-| `oneshot` | 进程自己退出（`starting` 里等） | 进程的退出 |
+| `spawn` | fork 成功 | 管理器 |
+| `exec` | `execve()` 返回 | 内核 |
+| `exit` | 进程自己退出（`starting` 里等） | 进程的退出 |
 | `notify` | 进程在 `$NOTIFY_SOCKET` 上写 `READY=1` | 进程自己说的话 |
+| `pid` | `PIDFile=` 里的号回答了 | 守护进程写下的号 |
+| `none` | 没有进程：进入 `started` 就是全部 | 管理器 |
 
 `notify` 是唯一一条"进程说了算"的路，也是唯一一条能把"进程活着"和"进程能干活"分开的路：fork 回来只证明二进制能 exec，不证明它连上了数据库、读完了配置。
 
@@ -1066,7 +1110,7 @@ NSS 查询的缓冲区会按 `ERANGE` 翻倍（上限 64 KiB），不是固定 4
 到目前为止仓库里只有一种单元：`.service`。`.socket` 是第二种，因此先有一层"单元有 kind"：
 
 - **后缀决定 kind，文件里没有键能改它**。`hs_unit_kind_of_name()` 看 `.socket`，其余都是 service；`hs_unit_scan()` 扫两种后缀，`hs_unit_name_normalize()` 认识 `.socket`（否则它会把 `foo.socket` 当成 `foo.socket.service` 去找，然后静默丢掉——这个坑踩过一次）。
-- **kind 在加载前定好**：`hs_unit_load_kind()` 先写 `cfg->kind` 再解析，因为"`ExecStart=` 是必需的"这条规则本身就依赖 kind。加载后 `hs_unit_check_kind()` 双向检查：socket 单元带 `ExecStart=` 是错误（它没有进程），非 socket 单元出现过 `[Socket]` 里的键也是错误（地址属于 socket 单元）——判据是 `socket_seen`（解析时"某个 `[Socket]` 键 apply 成功"打的标记），不是"有没有 `ListenStream=`"，这样 `SocketUser=` 单独出现也逃不掉。
+- **kind 在加载前定好**：`hs_unit_load_kind()` 先写 `cfg->kind` 再解析，因为"`Run=` 是必需的"这条规则本身就依赖 kind。加载后 `hs_unit_check_kind()` 双向检查：socket 单元带 `Run=` 是错误（它没有进程），非 socket 单元出现过 `[Socket]` 里的键也是错误（地址属于 socket 单元）——判据是 `socket_seen`（解析时"某个 `[Socket]` 键 apply 成功"打的标记），不是"有没有 `ListenStream=`"，这样 `SocketUser=` 单独出现也逃不掉。
 
 配置在 `[Socket]`，九个键：
 
@@ -1190,7 +1234,7 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 **socket 和日志读的是挂载的词**：`hs_unit_state_name()` 把转移表的四个状态按 kind 读出来——`.mount`/`.swap` 是 `unmounted`/`mounting`/`mounted`/`unmounting`，其它 kind 仍旧是 `stopped`/`starting`/`started`/`stopping`。`status`、`list`、事件行和日志都走它，所以"日志说同一句话"这条还成立；转移表本身没动，这是读法，不是第二张表。`HS_MOUNT_OK` 的 reason 名是 `ok` 而不是 `mounted`：状态词已经说了 `mounted`，reason 再说一遍等于没说。`status <unit>` 这一行对 `.mount` 也就没有 `pid=`/`restarts=`：一个文件系统没有可 signal 的进程，也没有重启计数，把 `-1` 和 `0` 打出来是拿进程的词说"没在跑"，而它恰恰不是一个进程。行里留 `state`、`reason`、`install=` 三项，形状由 `hs_ctl_unit_line()` 一处决定（`test-control` 的 `unit-line` 两种形状并排钉住）。事件行同理：`EVENT srv-data.mount mounted reason=ok` 到 reason 就结束，没有 `exit=`/`signal=`——`struct hs_event` 的 `has_process` 是这件事唯一的来源（`hs_service_announce()` 按 kind 填，`hs_ctl_reply_event()` 按它选两种形状），所以"一个挂载报了个退出码"在线上是看不见的，而不是被读的人忽略。
 
-**`mounting` 和 `unmounting` 是状态词，不是事件**：状态机真的经过 `STARTING`/`STOPPING`——`hs_supervisor_start()` 第一步就是 `HS_EV_START`，所以这两个词不是空壳。但事件流只报落点（`started`/`stopped`/`failed`，与 service 同一条规矩），订阅者因此在线上看不到 `mounting`。这不是漏了一条事件：进入 `STARTING` 的那一刻 `reason` 还是上一代的，把 `reason=eperm` 挂到"正在挂"上，等于教读者把一次成功的重试读成失败。**内核调用搬进子进程之后这个窗口是真的**（`DeviceWait=` 或一个慢文件系统可以有几秒），`status` 和 `list` 在那期间读得到 `mounting`——`tests/integration/mount-async.sh` 就靠 `DeviceWait=` 撑开窗口来钉住这一点；事件流仍然只报落点，所以"开始了吗"要问 `status`，不是等一条事件。**service 的 `stopping` 反过来必须报**：按下 `stop` 的那一刻 `reason` 就已经是真的（`stop-requested`），没有"上一代的 reason"可以误导；而"它还在下去、花了多久"是客户端唯一问不到的东西——`status` 只在被问的那一瞬给一个词，事件流不给就永远补不回来。所以普通服务的停止路径在 `HS_EV_STOP` 之后立刻上报一次（日志与事件同一句），再由 reaped/超时/ExecStop 的收尾报落点。这条缺口是另一个评审在同一批 CI 上顺带找到的：`status` 读运行时状态所以看起来一切正常，订阅者和日志却从 `started` 直接跳到 `stopped`。`tests/integration/subscribe.sh` 用一个忽略 SIGTERM 的单元撑开窗口钉住它（两个订阅者都要收到、顺序要对、日志要有同一句），`test-announce` 的 `events` 则钉住三条连报（`started`→`stopping`→`stopped`）；`mutate-round7.py` 的两条变异把"不上报"和"给 mount 也上报"都判红。`unmounting` 仍只出现在强制关机路径上：那一路先把每个单元写进 `STOPPING` 再发信号，那条事件说的是"它正在下去"，本身就是要说的话。
+**`mounting` 和 `unmounting` 是状态词，不是事件**：状态机真的经过 `STARTING`/`STOPPING`——`hs_supervisor_start()` 第一步就是 `HS_EV_START`，所以这两个词不是空壳。但事件流只报落点（`started`/`stopped`/`failed`，与 service 同一条规矩），订阅者因此在线上看不到 `mounting`。这不是漏了一条事件：进入 `STARTING` 的那一刻 `reason` 还是上一代的，把 `reason=eperm` 挂到"正在挂"上，等于教读者把一次成功的重试读成失败。**内核调用搬进子进程之后这个窗口是真的**（`DeviceWait=` 或一个慢文件系统可以有几秒），`status` 和 `list` 在那期间读得到 `mounting`——`tests/integration/mount-async.sh` 就靠 `DeviceWait=` 撑开窗口来钉住这一点；事件流仍然只报落点，所以"开始了吗"要问 `status`，不是等一条事件。**service 的 `stopping` 反过来必须报**：按下 `stop` 的那一刻 `reason` 就已经是真的（`stop-requested`），没有"上一代的 reason"可以误导；而"它还在下去、花了多久"是客户端唯一问不到的东西——`status` 只在被问的那一瞬给一个词，事件流不给就永远补不回来。所以普通服务的停止路径在 `HS_EV_STOP` 之后立刻上报一次（日志与事件同一句），再由 reaped/超时/RunStop 的收尾报落点。这条缺口是另一个评审在同一批 CI 上顺带找到的：`status` 读运行时状态所以看起来一切正常，订阅者和日志却从 `started` 直接跳到 `stopped`。`tests/integration/subscribe.sh` 用一个忽略 SIGTERM 的单元撑开窗口钉住它（两个订阅者都要收到、顺序要对、日志要有同一句），`test-announce` 的 `events` 则钉住三条连报（`started`→`stopping`→`stopped`）；`mutate-round7.py` 的两条变异把"不上报"和"给 mount 也上报"都判红。`unmounting` 仍只出现在强制关机路径上：那一路先把每个单元写进 `STOPPING` 再发信号，那条事件说的是"它正在下去"，本身就是要说的话。
 
 busy 的 umount 是 `unmounted` 加 `reason=ebusy`，**不是第五个状态**——"它还在挂着"和"我们说它不挂着"的区别由 reason 承担，多一个状态只会让每个读状态的地方多一个分支。
 
@@ -1258,7 +1302,7 @@ Type = swap
 规则，每条都要在加载期成立：
 
 - **节名 `[Mount]`**，与 `[Socket]`、`[Timer]` 同构：文件里出现哪个节就是哪种 kind，出现第二个 kind 的节在加载期报错（与现在 `socket_seen` 的判法一样）。
-- **文件名 = `Where=` 的 `%XX` 转义 + `.mount`**：`/srv/data` → `srv-data.mount`，`/mnt/my data` → `mnt-my%20data.mount`。文件名与 `Where=` 不一致就报错，并把正确名字写进诊断（`helmsman-check` 离线也能查）。单元名是依赖里的引用（`Requires=`、`Wants=`），名字和路径各说各话时 `RequiresMountsFor=` 就没有可靠的输入——反查已经落地（§7.1），它按的就是这个转义。
+- **文件名 = `Where=` 的 `%XX` 转义 + `.mount`**：`/srv/data` → `srv-data.mount`，`/mnt/my data` → `mnt-my%20data.mount`。文件名与 `Where=` 不一致就报错，并把正确名字写进诊断（`helmsman-check` 离线也能查）。单元名是依赖里的引用（`Gate=`、`Ask=`），名字和路径各说各话时 `GatePath=` 就没有可靠的输入——反查已经落地（§7.1），它按的就是这个转义。
 - **swap 用 `What=` 命名**（`/dev/sda2` → `dev-sda2.swap`），**写 `Where=` 是错误**：swap 没有挂载点，硬给它一个只会让人以为它挂在那儿。
 - **键名只有一种拼写**：`What=`，不是 `what=`。我们自己加的键（`DeviceWait=`）用同一个形状，不因为"是自造的"就换成另一种风格。
 - **`Where=` 必须绝对、已简化、不含 `.`/`..`/`//`、不含符号链接**，四条都在加载期查，**不静默规范化**。规范化一次就等于允许两个名字指向同一个挂载点，而名字是依赖的输入。
@@ -1297,7 +1341,7 @@ Type = swap
 - **swap 是同一个 kind，不是第五种**：`Type=swap` 走 `swapon(2)`/`swapoff(2)`，判据不是路径而是 `/proc/swaps` 里有没有这个 `What=`（`is_swap`）。同一个理由：问机器，不问我们的记账。
 - **`DeviceWait=` 有界且只重试 `ENOENT`**：100ms 一次，上限即此值，到点 `reason=enoent`。`EACCES`、`ENOTBLK` 重试没有意义，等下去只是把"设备没来"说成"设备很慢"。faro 的 `device_wait_sec*10` 是同一个形状，这里把"只对 ENOENT"写明。
 - **不走 `mount(8)`，直接 `mount(2)`**：systemd 是 `exec MOUNT_PATH`（`/usr/bin/mount`）拼命令行，`-s` 对应 `SloppyOptions=`、`-w` 对应 `ReadWriteOnly=`。我们 exec 外部 helper 的代价是错误只能从文本里猜 errno，而 PID 1 起进程的每一处都要有所有者（§10.0.3）。所以这一层是**明确偏离**，代价照收：`SloppyOptions=` 由我们自己实现（认出不了的选项不拒载、降级保留），`-O no_netdev` 这类 helper 过滤器要自己写（S5.5 已经有一份）。
-- **命名转义只有一份实现**：`Where=/mnt/a b` 的单元名走 `%XX`，和 cgroup 的 `leaf_name()`（`src/service/cgroup.c`，现在是 `static`）是同一套规则——做 mount 时把它提成一个公共函数，两个调用方，不留第二份。faro 在 mount 用 systemd 的 `\x20`、在 cgroup 用另一套，同一棵树两套方言——`RequiresMountsFor=` 现在真的在反查 `Where=`（§7.1），省下的正是那两个解码器。
+- **命名转义只有一份实现**：`Where=/mnt/a b` 的单元名走 `%XX`，和 cgroup 的 `leaf_name()`（`src/service/cgroup.c`，现在是 `static`）是同一套规则——做 mount 时把它提成一个公共函数，两个调用方，不留第二份。faro 在 mount 用 systemd 的 `\x20`、在 cgroup 用另一套，同一棵树两套方言——`GatePath=` 现在真的在反查 `Where=`（§7.1），省下的正是那两个解码器。
 
 **进字段表的方式**：九个键都进 `src/unit/field.c` 的 `[Mount]` 段，全部使用现有的 `hs_field_kind`（`STRING`×4、`BOOL`×3、`MODE`、`DURATION`），不新增种类；"文件名与 `Where=` 一致"放在加载器的语义检查里，`helmsman-check --fields` 一行不用改。
 
@@ -1329,7 +1373,7 @@ S5.5  mount(2) 每一行 fstab            ← 已经在做
   ↓
 生成器 每行 → 一个 .mount 单元文本     ← 本节的
   ↓
-run_units()  AutoStart= 的单元过闸门    ← 已有的唯一启动路径
+run_units()  AtBoot= 的单元过闸门    ← 已有的唯一启动路径
   ↓
 mount(2) 之前先问 hs_mount_unit_prepare()
         └ 已经挂着 → mounted(already)，一次系统调用都不发
@@ -1339,11 +1383,11 @@ mount(2) 之前先问 hs_mount_unit_prepare()
 
 **一行什么条件才会变成单元**：与 S5.5 的过滤完全同一套判据（`hs_fstab_skip_reason()`），因为两处要回答的是同一个问题。`/` 归 S5、`swap` 归 swapon、`noauto` 是文件自己说的"不是现在"、`_netdev`/nfs 等网络文件系统此时还没有网络、`/proc` `/sys` `/dev` `/run` 归 S1–S4。跳过都留一行 INFO，说明是哪一条理由跳的——静默跳过会让"我的 fstab 为什么没生效"变成一次考古。
 
-**单元名 = `Where=` 的转义 + `.mount`**（`hs_unit_name_escape()`，与文件名、cgroup 叶子名同一份实现）。名字来自路径这件事是加载期强制的（§10.5），生成器只是遵守它：所以生成出来的单元名与手写文件名能被同一套规则认，`RequiresMountsFor=/dev/shm` 也就能找到 `dev-shm.mount`（第 2 格）。
+**单元名 = `Where=` 的转义 + `.mount`**（`hs_unit_name_escape()`，与文件名、cgroup 叶子名同一份实现）。名字来自路径这件事是加载期强制的（§10.5），生成器只是遵守它：所以生成出来的单元名与手写文件名能被同一套规则认，`GatePath=/dev/shm` 也就能找到 `dev-shm.mount`（第 2 格）。
 
-**单元文本只写四行**：`[Unit] Description=`、`[Mount] What= Where= Type= Options=`。没有 `[Install]`——单元存在是因为那一行存在，不是因为被 enable 过；`AutoStart=` 默认 yes 就是"开机挂上"，不另造开关。也没有 `TimeoutStartSec=`（§10.5 已说明挂载没有可等的东西）。
+**单元文本只写四行**：`[Unit] Description=`、`[Mount] What= Where= Type= Options=`。没有 `[Install]`——单元存在是因为那一行存在，不是因为被 enable 过；`AtBoot=` 默认 yes 就是"开机挂上"，不另造开关。也没有 `TimeoutStartSec=`（§10.5 已说明挂载没有可等的东西）。
 
-**子挂载点先要父单元**：`/mnt/data/sub` 生成的单元带 `Requires=mnt-data.mount` 与 `After=mnt-data.mount`，父级取路径前缀最长的那一条。S5.5 早就这么做了（父挂失败时"`/mnt/nofail/child` 坐在 `/mnt/nofail` 下面"直接跳过）——单元是各自启动的，没有人告诉它这条前缀关系，它就会把子文件系统挂到本该被父文件系统盖住的那个目录上。第 5 格用一台不存在的设备证明：父挂失败，子单元记 `not started, a requirement failed`，一次 `mount(2)` 都不发生。
+**子挂载点先要父单元**：`/mnt/data/sub` 生成的单元带 `Gate=mnt-data.mount` 与 `Order=after mnt-data.mount`，父级取路径前缀最长的那一条。S5.5 早就这么做了（父挂失败时"`/mnt/nofail/child` 坐在 `/mnt/nofail` 下面"直接跳过）——单元是各自启动的，没有人告诉它这条前缀关系，它就会把子文件系统挂到本该被父文件系统盖住的那个目录上。第 5 格用一台不存在的设备证明：父挂失败，子单元记 `not started, a requirement failed`，一次 `mount(2)` 都不发生。
 
 **一行坏掉不拖累别的行**：`hs_supervisor_load_text()` 拒绝一行时，诊断按行号打出来，生成器记下最差返回值、继续下一行。整台机器因为 fstab 里一条写错的 `Options=` 就少挂 `/var` 是不可接受的——这条与 S5.5 对单个 `mount(2)` 失败的处理同一条规则。
 
@@ -1392,7 +1436,7 @@ static const boot_stage_t stages[] = {
 - **fstab 解析是纯函数**：`hs_fstab_parse` / `hs_fstab_order` / `hs_fstab_mount_flags` 只吃文本、只吐计划，所以在一台不允许挂载的机器上也能把"排序、重复、转义、noauto、nofail、_netdev"全部测掉。
 - **重复挂载点折叠为最后一条**（与 fstab(5) 对 `/` 的规则一致）：同一挂载点挂两次是把一个文件系统套进另一个里面，比"配置写重了"严重得多。
 - **排序按挂载点深度，其次按路径**：父在前、子在后，`/a` 先于 `/a/b`，同级按字典序，保证计划可复现（日志对比才有意义）。
-- **父挂载点失败，子挂载点不挂**：`/mnt/a` 挂了但没挂上，`/mnt/a/b` 再挂就会落在缺失文件系统下面的那个目录上——表面上"挂成功了"，实际上把它藏起来了。所以失败过的挂载点记一份名单，之后凡是它的子孙一律 WARN 跳过（排序已经保证父在前，所以名单只需往下传）。这是 systemd 用 `Requires=`/`After=` 在 mount 单元之间表达的同一件事，在一次性 pass 里就是这行记录。
+- **父挂载点失败，子挂载点不挂**：`/mnt/a` 挂了但没挂上，`/mnt/a/b` 再挂就会落在缺失文件系统下面的那个目录上——表面上"挂成功了"，实际上把它藏起来了。所以失败过的挂载点记一份名单，之后凡是它的子孙一律 WARN 跳过（排序已经保证父在前，所以名单只需往下传）。这是 systemd 用 `Gate=`/`Order=after ` 在 mount 单元之间表达的同一件事，在一次性 pass 里就是这行记录。
 - **`/proc`、`/sys`、`/dev`、`/run` 由 boot 自己管，fstab 说了也不算**：往 `/proc` 上挂一个 tmpfs 不是挂载，是把机器弄坏——之后每次读 `/proc/mounts` 读到的都是别人的目录。这四个路径上出现条目直接 WARN 忽略。**只认精确路径**，`/dev/shm`、`/run/user` 这类子路径照挂（S3c 自己就挂 `/dev/shm`）。
 - **`swap` 那行的挂载点是 `none`**：fstab(5) 写的是 `UUID=… none swap sw 0 0`。曾经因为"挂载点必须绝对路径"把每一行 swap 都算成"格式坏掉的行"，既报错了该报的 notice 又没报出来。现在 `none` + `swap` 是合法条目，解析通过、S5.5 记一条 notice 跳过。
 - **`noauto` 只在文件里待着**：连挂载点目录都不建，因为"建了但没挂"会让后面的服务以为目录可用。
@@ -1546,14 +1590,14 @@ S7 两半必须成对：只在关机写、开机没人读的文件是死的；�
 | `SIGINT` | 内核在 ctrl-alt-del 时发来 | `reboot` |
 | `SIGTERM` | 运维/父进程的"停" | 关机，用默认动作（下电） |
 | `SIGRTMIN+3/4/5` | halt / poweroff / reboot | 正常停机后执行 |
-| `SIGRTMIN+13/14/15` | 同样三件事，"立刻" | 跳过 `ExecStop=` 与 `SIGTERM`，直接 SIGKILL 再停机 |
+| `SIGRTMIN+13/14/15` | 同样三件事，"立刻" | 跳过 `RunStop=` 与 `SIGTERM`，直接 SIGKILL 再停机 |
 
 - **`SIGTERM` 是偏离 systemd 的一处**：systemd 在 PID 1 上把 `SIGTERM` 当 reexec（sysvinit 兼容）。我们做不了 reexec——服务是我们的子进程，state 在内存里，exec 之后整棵树的账就没了，等于把所有服务变成孤儿。所以 `SIGTERM` 走关机，并把这条偏离写在这里，而不是假装对齐。
 - **"立刻"的意思是强制**，而强制有五行，顺序不能换：
   1. **先拆重启定时器**（`disarm_restart`）。这不是整洁问题：`hs_supervisor_idle()` 把挂着的定时器算作"还没完"，循环就继续跑；定时器到期后删掉自己、发现正在关机、直接 return，而它返回的那条路径不会重新检查退出条件——于是所有进程都已死、管理器永远不退出。评审在这一条上是对的。
   2. 清掉 `start_pending` 与 `waiting_deps`：一个排队的启动不会再被尝试，留着这个标志会让 `hs_supervisor_settled()` 永远为假。
   3. 把 `STARTING` 和 `STARTED` 都推进 `STOPPING`。只处理 `STARTED` 会在启动中途强制时把服务记成 `exited-nonzero`/`terminated-by-signal`——正在主动关机的机器不该报告一个失败单元。
-  4. 对主进程和正在跑的 `ExecStop=` 各发 `SIGKILL`；`kill` 的 `ESRCH` 之外都记一行 WARN。
+  4. 对主进程和正在跑的 `RunStop=` 各发 `SIGKILL`；`kill` 的 `ESRCH` 之外都记一行 WARN。
   5. 状态是 `STOPPING` 但根本没有进程的（依赖没满足就排着队的、internal 单元），直接补 `HS_EV_STOPPED`：不会有 reap 来替它说这句话。
   服务还是子进程，还是要被 reap，所以循环照常跑到最后一个子进程消失。
 - **读不到子树时收窄，不扩大**：scope 存在但 `cgroup.procs` 读失败（权限、目录坏了）与"根本没有 scope"是两件事。后者只能退回 `/proc`；前者若退回 `/proc`，一次权限问题就变成了全机器清扫——边界会以最不该的方式失败。所以读不出来就**一个都不结束**、返回错误让调用方记一行，关机继续往下走。这不是把问题往后丢：容器运行时在容器退出时有自己的兜底（整棵 cgroup 或整个 PID namespace 一刀），我们不接管它的边界，进程也没有因此变成没人管的——最坏的后果是多占一会儿挂载，由 §11.4 的懒卸载接住。若在这里用 `/proc` 补刀，杀到的可能正是运行时还没轮到收拾的、不属于这次关机的进程，那个代价没有"多挂一会儿"可以偿还。同理，PID 1 无法离开 subtree 时不再改用 `/proc`：逐 pid 清扫照跑（`hs_scope_pids` 本来就剔掉自己），只是 `cgroup.kill` 这一刀禁用——它在子树里会把自己也结束掉——收手判据从内核的 `populated 0` 换成"子树里只剩我自己"。

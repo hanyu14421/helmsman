@@ -1,6 +1,6 @@
 /*
- * Stop sequencing with a real child: ExecStop= runs first, the signal comes
- * after it, and a hanging ExecStop= is killed on the service's stop budget.
+ * Stop sequencing with a real child: RunStop= runs first, the signal comes
+ * after it, and a hanging RunStop= is killed on the service's stop budget.
  *
  * These cases fork, so they use real time; the waits are bounded by the unit's
  * own TimeoutStopSec=, not by sleeps in the test.
@@ -87,10 +87,10 @@ static void test_exec_stop_before_signal(void)
 
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "slow.service",
-               "[Service]\nType=simple\nAutoStart=false\n"
-               "ExecStart=/bin/sh -c \"trap 'exit 0' TERM; while :; do "
+               "[Service]\nReady=spawn\nAtBoot=false\n"
+               "Run=/bin/sh -c \"trap 'exit 0' TERM; while :; do "
                "sleep 0.02; done\"\n"
-               "ExecStop=/bin/sh -c \"exit 0\"\n");
+               "RunStop=/bin/sh -c \"exit 0\"\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
     HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
 
@@ -116,9 +116,9 @@ static void test_exec_stop_is_killed(void)
 
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "stuck.service",
-               "[Service]\nType=simple\nAutoStart=false\n"
-               "ExecStart=/bin/sleep 30\n"
-               "ExecStop=/bin/sleep 30\n"
+               "[Service]\nReady=spawn\nAtBoot=false\n"
+               "Run=/bin/sleep 30\n"
+               "RunStop=/bin/sleep 30\n"
                "TimeoutStopSec=100ms\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
     HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
@@ -134,7 +134,7 @@ static void test_exec_stop_is_killed(void)
     fixture_close(&f);
 }
 
-/* An ExecStop= that cannot be exec'd must not keep the service alive: the stop
+/* An RunStop= that cannot be exec'd must not keep the service alive: the stop
  * falls back to the signal. */
 static void test_exec_stop_missing_program(void)
 {
@@ -143,9 +143,9 @@ static void test_exec_stop_missing_program(void)
 
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "no-stop.service",
-               "[Service]\nType=simple\nAutoStart=false\n"
-               "ExecStart=/bin/sleep 30\n"
-               "ExecStop=/nonexistent/stop-command\n");
+               "[Service]\nReady=spawn\nAtBoot=false\n"
+               "Run=/bin/sleep 30\n"
+               "RunStop=/nonexistent/stop-command\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
     HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);
     HS_EQ_I64(svc->stop_pid, -1);
@@ -154,7 +154,7 @@ static void test_exec_stop_missing_program(void)
     fixture_close(&f);
 }
 
-/* The service can finish before its ExecStop= does: the command outlives the
+/* The service can finish before its RunStop= does: the command outlives the
  * process it was stopping. That must not leave the supervisor waiting for a
  * quit that never comes. */
 static void test_exec_stop_outlives_service(void)
@@ -164,9 +164,9 @@ static void test_exec_stop_outlives_service(void)
 
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "short.service",
-               "[Service]\nType=simple\nAutoStart=false\n"
-               "ExecStart=/bin/sleep 0.05\n"
-               "ExecStop=/bin/sh -c \"sleep 0.15\"\n"
+               "[Service]\nReady=spawn\nAtBoot=false\n"
+               "Run=/bin/sleep 0.05\n"
+               "RunStop=/bin/sh -c \"sleep 0.15\"\n"
                "TimeoutStopSec=2s\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
     HS_EQ_I64(hs_supervisor_stop(f.sup, svc), 0);

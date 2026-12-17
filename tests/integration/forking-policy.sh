@@ -1,5 +1,5 @@
 #!/bin/sh
-# Type=forking seen through the policies around it: restart, reload, and a pid
+# Ready=pid seen through the policies around it: restart, reload, and a pid
 # file two units name at once.
 #
 # forking.sh asks "who is the unit now"; this file asks what the rest of the
@@ -15,7 +15,7 @@
 #      nothing, so all it can see is a process older than its own start
 #   6. a reload in flight: a third kind of child, and the identity survives it
 #
-# Every unit here says AutoStart=false: the cells drive the starts themselves,
+# Every unit here says AtBoot=false: the cells drive the starts themselves,
 # so a generation that came from boot would be a second handover in the log.
 set -eu
 
@@ -42,59 +42,59 @@ mkdir -p "$units" "$wrk/rel"
 # restart policy, and a start that succeeded does not hide it.
 cat >"$units/cleanexit.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/clean.pid
-AutoStart=false
+AtBoot=false
 Restart=on-failure
-ExecStart=/bin/sh -c 'sleep 0.3 & echo \$! >$wrk/clean.pid; exit 0'
+Run=/bin/sh -c 'sleep 0.3 & echo \$! >$wrk/clean.pid; exit 0'
 UNIT
 
 cat >"$units/crashexit.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/crash.pid
-AutoStart=false
+AtBoot=false
 Restart=on-failure
 RestartSec=50ms
-ExecStart=/bin/sh -c 'sh -c "sleep 0.4; exit 7" & echo \$! >$wrk/crash.pid; exit 0'
+Run=/bin/sh -c 'sh -c "sleep 0.4; exit 7" & echo \$! >$wrk/crash.pid; exit 0'
 UNIT
 
 # 3. A device whose read answers end-of-file at once. The old reader called
 # that "not written yet" and waited out a budget for an answer already given.
 cat >"$units/devnull.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=/dev/null
-AutoStart=false
+AtBoot=false
 TimeoutStartSec=30
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 4. A unit the policy wants back whatever its exit looked like.
 cat >"$units/always.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/always.pid
-AutoStart=false
+AtBoot=false
 Restart=always
 RestartSec=50ms
-ExecStart=/bin/sh -c 'sleep 0.5 & echo \$! >$wrk/always.pid; exit 0'
+Run=/bin/sh -c 'sleep 0.5 & echo \$! >$wrk/always.pid; exit 0'
 UNIT
 
 # 5. Two units, one pid file. The second launcher writes nothing at all.
 cat >"$units/shared-a.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/shared.pid
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300 & echo \$! >$wrk/shared.pid; exit 0'
+AtBoot=false
+Run=/bin/sh -c 'sleep 300 & echo \$! >$wrk/shared.pid; exit 0'
 UNIT
 cat >"$units/shared-b.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/shared.pid
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 0'
+AtBoot=false
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 7. The case the clock cannot see: a launcher that is already running when
@@ -103,25 +103,25 @@ UNIT
 # that asks the other units can say no.
 cat >"$units/late-a.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/late.pid
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300 & echo \$! >$wrk/late.pid; exit 0'
+AtBoot=false
+Run=/bin/sh -c 'sleep 300 & echo \$! >$wrk/late.pid; exit 0'
 UNIT
 cat >"$units/late-b.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/late.pid
-AutoStart=false
+AtBoot=false
 TimeoutStartSec=30
-ExecStart=/bin/sh -c 'touch $wrk/b-late; while [ ! -f $wrk/go ]; do sleep 0.02; done; exit 0'
+Run=/bin/sh -c 'touch $wrk/b-late; while [ ! -f $wrk/go ]; do sleep 0.02; done; exit 0'
 UNIT
 cat >"$units/late-c.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/late.pid
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300 & echo \$! >$wrk/late.pid; exit 0'
+AtBoot=false
+Run=/bin/sh -c 'sleep 300 & echo \$! >$wrk/late.pid; exit 0'
 UNIT
 
 # 8. The other half of ownership: a unit whose main process the manager forked
@@ -130,17 +130,17 @@ UNIT
 # owner, and the file's pid falls through to the clock and is adopted.
 cat >"$units/plain.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'echo \$\$ >$wrk/plain.pid; exec sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'echo \$\$ >$wrk/plain.pid; exec sleep 300'
 UNIT
 cat >"$units/forker.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/plain.pid
-AutoStart=false
+AtBoot=false
 TimeoutStartSec=30
-ExecStart=/bin/sh -c 'touch $wrk/f-late; while [ ! -f $wrk/go8 ]; do sleep 0.02; done; exit 0'
+Run=/bin/sh -c 'touch $wrk/f-late; while [ ! -f $wrk/go8 ]; do sleep 0.02; done; exit 0'
 UNIT
 
 # 9. A stop that is still in flight is still an owner. The signal has been
@@ -149,29 +149,29 @@ UNIT
 # takes it over has taken over a process its own stop will signal a second time.
 cat >"$units/stubborn.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
+Ready=spawn
+AtBoot=false
 TimeoutStopSec=15
-ExecStart=/bin/sh -c 'trap "" TERM; echo \$\$ >$wrk/stub.pid; while :; do sleep 0.05; done'
+Run=/bin/sh -c 'trap "" TERM; echo \$\$ >$wrk/stub.pid; while :; do sleep 0.05; done'
 UNIT
 cat >"$units/stoper.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/stub.pid
-AutoStart=false
+AtBoot=false
 TimeoutStartSec=30
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 6. A reload command that takes a moment, so the cell can look at the unit
 # while it runs.
 cat >"$units/reload.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/rel/pidfile
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300 & echo \$! >$wrk/rel/pidfile; exit 0'
-ExecReload=/bin/sh -c 'sleep 0.2; exit 0'
+AtBoot=false
+Run=/bin/sh -c 'sleep 300 & echo \$! >$wrk/rel/pidfile; exit 0'
+RunReload=/bin/sh -c 'sleep 0.2; exit 0'
 UNIT
 
 sock=$wrk/control

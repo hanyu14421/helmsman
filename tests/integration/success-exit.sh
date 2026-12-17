@@ -34,31 +34,31 @@ mkdir -p "$units"
 # Exit 3, named clean: not a failure, so on-failure leaves it alone.
 cat >"$units/clean3.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 SuccessExitStatus=3
 Restart=on-failure
 RestartSec=50ms
-ExecStart=/bin/sh -c 'exit 3'
+Run=/bin/sh -c 'exit 3'
 UNIT
 
 # Exit 3, vetoed: still a failure on the record, never restarted.
 cat >"$units/veto.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 RestartPreventExitStatus=3
 Restart=always
 RestartSec=50ms
-ExecStart=/bin/sh -c 'exit 3'
+Run=/bin/sh -c 'exit 3'
 UNIT
 
 # The control: the same exit with neither key must restart once, then give up.
 cat >"$units/plain.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 Restart=on-failure
 RestartLimit=1
 RestartSec=50ms
-ExecStart=/bin/sh -c 'exit 3'
+Run=/bin/sh -c 'exit 3'
 UNIT
 
 # Exit 0, named as a reason to come back: the key for a service that reports
@@ -66,43 +66,43 @@ UNIT
 # it to one return, so the log has exactly one restart to find.
 cat >"$units/force0.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 RestartForceExitStatus=0
 Restart=on-failure
 RestartLimit=1
 RestartSec=50ms
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # The control for it: the same exit and the same policy, no key. Stays down.
 cat >"$units/quiet0.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 Restart=on-failure
 RestartLimit=1
 RestartSec=50ms
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # A stop asked for it, and the exit it chose is named clean: the stop worked,
 # and the record says so instead of filing a failure.
 cat >"$units/cooperative.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 SuccessExitStatus=3
 Restart=on-failure
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'trap "exit 3" TERM; while :; do :; done'
+Run=/bin/sh -c 'trap "exit 3" TERM; while :; do :; done'
 UNIT
 
-# A oneshot that ends on a named-clean status is done, and RemainAfterExit=
+# A oneshot that ends on a named-clean status is done, and Stay=
 # keeps it up as a record of completed work.
 cat >"$units/once.service" <<UNIT
 [Service]
-Type=oneshot
+Ready=exit
 SuccessExitStatus=3
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'exit 3'
+Stay=yes
+Run=/bin/sh -c 'exit 3'
 UNIT
 
 ctl_sock=$wrk/control

@@ -151,7 +151,7 @@ int hs_state_apply(struct hs_svc_runtime *rt, enum hs_svc_event ev,
             rt->state = HS_SVC_STARTED;
             return 0;
         case HS_EV_START_FAILED:
-            /* The status is whatever the caller saw: an ExecStartPre= exit
+            /* The status is whatever the caller saw: an RunBefore= exit
              * code, or nothing when the fork itself failed. Dropping it would
              * leave `status` saying "exec-failed" with no number, while the
              * log has one. */

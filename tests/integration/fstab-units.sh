@@ -2,7 +2,7 @@
 # fstab -> .mount units: the generator, not autofs.
 #
 # The boot stages mount what fstab says; the generator then says what exists in
-# the vocabulary the rest of the manager speaks, so that `RequiresMountsFor=`
+# the vocabulary the rest of the manager speaks, so that `GatePath=`
 # resolves, `list` shows the filesystem, and a stop has something to stop. It
 # does not mount: a mount point that is already there is adopted by the unit's
 # own start (hs_mount_unit_prepare), which is the whole reason this is cheap.
@@ -11,7 +11,7 @@
 #
 #   1. one line becomes one unit, named by Where, and it ends up mounted/adopted
 #      without a second mount(2) over the same mount point
-#   2. a service that needs a path finds that unit through RequiresMountsFor=
+#   2. a service that needs a path finds that unit through GatePath=
 #   3. noauto is not a unit: the file said "not now", and a unit would mount it
 #      at every boot anyway
 #   4. /proc, /sys, /dev and /run are the boot's own: a unit for one of them
@@ -163,12 +163,12 @@ FSTAB
 
 cat >"$units/needs-mount.service" <<UNIT
 [Unit]
-RequiresMountsFor=$mp
+GatePath=$mp
 
 [Service]
-Type=simple
-AutoStart=true
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=true
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # The mount id of that mount point, read from mountinfo. A second mount(2) over
@@ -211,7 +211,7 @@ while :; do
     grep -q ' started\| mounted' "$wrk/svc" && break
     i=$((i + 1))
     [ "$i" -gt 100 ] &&
-        fail "RequiresMountsFor= did not find the generated unit: $(cat "$wrk/svc")"
+        fail "GatePath= did not find the generated unit: $(cat "$wrk/svc")"
     sleep 0.05
 done
 
@@ -227,7 +227,7 @@ grep -q "fstab: /dev/pts is not a mount unit here (noauto)" "$log" ||
 # 5. A child of a mount that failed is not mounted either. The boot pass
 #    skips it (its filesystem would land on whatever the missing one was
 #    supposed to cover); the unit was handed the same line, so it carries
-#    Requires= and After= and reaches the same conclusion. The device does not
+#    Gate= and Order=after  and reaches the same conclusion. The device does not
 #    exist, so the parent fails for every uid, root included.
 i=0
 while :; do

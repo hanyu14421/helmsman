@@ -1,9 +1,9 @@
 /*
- * RemainAfterExit=: a one-shot that stays up.
+ * Stay=: a one-shot that stays up.
  *
  * The unit is a record, not a process: once the work is done and it succeeded,
  * "started" means "this has been done". Anything else -- a failure, a signal,
- * no RemainAfterExit= at all -- is still the ordinary one-shot ending, and the
+ * no Stay= at all -- is still the ordinary one-shot ending, and the
  * state has to say so.
  */
 #include "helmsman/install.h"
@@ -16,7 +16,7 @@ static void test_default_is_off(void)
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
-    static const char text[] = "[Service]\nType=oneshot\nExecStart=/bin/true\n";
+    static const char text[] = "[Service]\nReady=exit\nRun=/bin/true\n";
 
     hs_diag_init(&diags);
     hs_service_config_init(&cfg);
@@ -31,8 +31,8 @@ static void test_oneshot_accepts_it(void)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
-    static const char text[] = "[Service]\nType=oneshot\nExecStart=/bin/true\n"
-                               "RemainAfterExit=yes\n";
+    static const char text[] = "[Service]\nReady=exit\nRun=/bin/true\n"
+                               "Stay=yes\n";
 
     hs_diag_init(&diags);
     hs_service_config_init(&cfg);
@@ -48,8 +48,8 @@ static void test_other_types_get_a_warning(void)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
-    static const char text[] = "[Service]\nType=simple\nExecStart=/bin/sleep 1\n"
-                               "RemainAfterExit=yes\n";
+    static const char text[] = "[Service]\nReady=spawn\nRun=/bin/sleep 1\n"
+                               "Stay=yes\n";
 
     hs_diag_init(&diags);
     hs_service_config_init(&cfg);

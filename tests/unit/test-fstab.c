@@ -335,8 +335,8 @@ static void test_unit_text(void)
                                  text, sizeof(text)),
               0);
     HS_EQ_STR(name, "mnt-data-sub.mount");
-    HS_CHECK(strstr(text, "Requires=mnt-data.mount\n") != NULL);
-    HS_CHECK(strstr(text, "After=mnt-data.mount\n") != NULL);
+    HS_CHECK(strstr(text, "Gate=mnt-data.mount\n") != NULL);
+    HS_CHECK(strstr(text, "Order=after mnt-data.mount\n") != NULL);
     HS_CHECK(strstr(text, "[Mount]\n") != NULL);
 }
 

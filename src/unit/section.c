@@ -25,7 +25,7 @@ static const char *const known_sections[] = { "Unit",  "Service", "Socket",
 
 /*
  * "[service]" is not a section, and the consequence (every key under it is
- * ignored, then "ExecStart is required" fires somewhere else) is far from the
+ * ignored, then "Run is required" fires somewhere else) is far from the
  * cause. Match case-insensitively and say which section was meant.
  */
 const char *hs_unit_suggest_section(const char *section)

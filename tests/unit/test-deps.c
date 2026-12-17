@@ -1,7 +1,7 @@
 /*
  * Dependency scheduling: hard requirements gate a start, a failed requirement
  * is a recorded reason rather than a silent skip, oneshots count as done once
- * they have finished, Wants= never blocks, and stopping a service takes its
+ * they have finished, Ask= never blocks, and stopping a service takes its
  * hard dependents with it.
  *
  * Process-free where it can be (internal services), with two real oneshots
@@ -175,7 +175,7 @@ static void test_hard_chain_starts_in_order(void)
     HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
     HS_EQ_U64(a->nreq, 1);
     HS_EQ_PTR(a->req[0], b);
-    /* Requires= is a start gate, not a stop edge. */
+    /* Gate= is a start gate, not a stop edge. */
     HS_EQ_U64(b->nrdep, 0);
 
     /* Starting the top of the chain pulls in what it requires, without the
@@ -201,7 +201,7 @@ static void test_missing_requirement(void)
     HS_EQ_I64(a->rt.reason, HS_STOP_DEPFAILED);
     fixture_close(&f);
 
-    /* A missing Wants= is only a warning. */
+    /* A missing Ask= is only a warning. */
     HS_REQUIRE(fixture_open(&f));
     a = add(&f, "lonely.service", HS_SVC_TYPE_INTERNAL);
     needs(a, "ghost", false);
@@ -315,7 +315,7 @@ static void test_binds_to_takes_dependents(void)
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
 
-    /* BindsTo= is the one that drags you down. */
+    /* Bound= is the one that drags you down. */
     HS_EQ_ERR(hs_supervisor_stop(f.sup, b), 0);
     HS_EQ_I64(b->rt.state, HS_SVC_STOPPED);
     HS_EQ_I64(a->rt.state, HS_SVC_STOPPED);
@@ -337,9 +337,9 @@ static void test_requires_survives_dependency_stop(void)
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
 
-    /* What systemd does with Requires=, and what the name promises: the
+    /* What systemd does with Gate=, and what the name promises: the
      * dependency going away is not a reason to stop the dependent. Anyone who
-     * wants the older behaviour writes BindsTo=. */
+     * wants the older behaviour writes Bound=. */
     HS_EQ_ERR(hs_supervisor_stop(f.sup, b), 0);
     HS_EQ_I64(b->rt.state, HS_SVC_STOPPED);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
@@ -357,7 +357,7 @@ static void test_part_of_only_stops(void)
     a = add(&f, "top.service", HS_SVC_TYPE_INTERNAL);
     part_of(a, "base");
     HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
-    /* No gate: PartOf= does not pull anything in. */
+    /* No gate: Follow= does not pull anything in. */
     HS_EQ_U64(a->nreq, 0);
     HS_EQ_U64(b->nrdep, 1);
     HS_EQ_ERR(hs_supervisor_stop(f.sup, b), 0);
@@ -382,9 +382,9 @@ static struct hs_service *add_failing(struct fixture *f, const char *name)
  * The four rules, written down, on the same transition -- the target going
  * down for good. Which key made the edge decides, and nothing else does:
  *
- *   Requires=   start gate only: the dependent keeps running
- *   BindsTo=    stop edge: the dependent goes down
- *   PartOf=     stop edge: the dependent goes down
+ *   Gate=   start gate only: the dependent keeps running
+ *   Bound=    stop edge: the dependent goes down
+ *   Follow=     stop edge: the dependent goes down
  *
  * and an explicit stop and a crash are the same thing to a stop edge.
  */
@@ -404,7 +404,7 @@ static void test_requires_failure_keeps_dependent(void)
     HS_EQ_I64(base->rt.state, HS_SVC_STARTED);
 
     run_until(&f, left_started, base);
-    /* The requirement died; Requires= never promised otherwise. This used to
+    /* The requirement died; Gate= never promised otherwise. This used to
      * stop the dependent, because the failure path walked the start edges. */
     HS_EQ_I64(base->rt.state, HS_SVC_STOPPED);
     HS_CHECK(hs_state_is_failed(&base->rt));
@@ -443,7 +443,7 @@ static void test_part_of_failure_takes_dependent(void)
     a = add(&f, "top.service", HS_SVC_TYPE_INTERNAL);
     part_of(a, "base");
     HS_EQ_ERR(hs_supervisor_link_deps(f.sup), 0);
-    /* PartOf= pulls nothing in, so the part starts on its own. */
+    /* Follow= pulls nothing in, so the part starts on its own. */
     HS_EQ_ERR(hs_supervisor_start_with_deps(f.sup, a), 0);
     HS_EQ_ERR(hs_supervisor_start(f.sup, base), 0);
     HS_EQ_I64(a->rt.state, HS_SVC_STARTED);
@@ -477,7 +477,7 @@ static void test_link_twice_is_idempotent(void)
     fixture_close(&f);
 }
 
-/* RequiresMountsFor= is a path, and a path is not a unit: it resolves to the
+/* GatePath= is a path, and a path is not a unit: it resolves to the
  * unit that mounts it, or to the one that mounts its parent -- opening
  * /srv/data walks through /srv. Two paths under the same parent reach the same
  * unit and fold; a path nobody mounts adds nothing rather than failing the
@@ -559,7 +559,7 @@ static void test_link_edges(void)
     HS_EQ_U64(a->nreq, 2);
     HS_EQ_U64(a->nwant, 1); /* "a" is itself, so it is dropped */
     /* Reverse (stop) edges are deduplicated, so a service is told once that it
-     * has a dependent -- from BindsTo= or from PartOf=, not both. */
+     * has a dependent -- from Bound= or from Follow=, not both. */
     HS_EQ_U64(b->nrdep, 1);
     HS_EQ_PTR(a->want[0], b);
     HS_CHECK(a->dep_missing == false);
@@ -570,7 +570,7 @@ static void test_link_edges(void)
     fixture_close(&f);
 }
 
-/* More dependencies than a unit can hold: Wants= drops the excess, a hard
+/* More dependencies than a unit can hold: Ask= drops the excess, a hard
  * requirement refuses the start instead of pretending it was honoured. */
 static void test_too_many_deps(void)
 {

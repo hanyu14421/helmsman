@@ -47,7 +47,7 @@ static void reject_values(void)
 
 static void loads_from_a_file(void)
 {
-    const char *text = "[Service]\nType=internal\nLimitNOFILE=4096\n";
+    const char *text = "[Service]\nReady=none\nLimitNOFILE=4096\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
@@ -66,7 +66,7 @@ static void loads_from_a_file(void)
 
 static void rejects_a_bad_value(void)
 {
-    const char *text = "[Service]\nType=internal\nLimitNOFILE=lots\n";
+    const char *text = "[Service]\nReady=none\nLimitNOFILE=lots\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
@@ -81,7 +81,7 @@ static void rejects_a_bad_value(void)
 static void warns_past_the_hard_limit(void)
 {
     const char *text =
-        "[Service]\nType=internal\nLimitNOFILE=4000000000\n";
+        "[Service]\nReady=none\nLimitNOFILE=4000000000\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
     struct rlimit rl;
@@ -128,7 +128,7 @@ static void loads_the_whole_family(void)
 {
     const char *text =
         "[Service]\n"
-        "Type=internal\n"
+        "Ready=none\n"
         "LimitNOFILE=1024\n"
         "LimitNPROC=64\n"
         "LimitCORE=0\n"

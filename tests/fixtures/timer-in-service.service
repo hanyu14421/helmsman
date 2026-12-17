@@ -1,5 +1,5 @@
 [Service]
-Type=internal
+Ready=none
 
 [Timer]
 OnCalendar=daily

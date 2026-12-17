@@ -3,7 +3,7 @@
 #
 # A connection or a deadline used to call the raw hs_supervisor_start(),
 # while `start` from the control plane went through the dependency gate. One
-# service could therefore come up with its Requires= unmet depending on how it
+# service could therefore come up with its Gate= unmet depending on how it
 # was asked to run. Both paths now use the same gate.
 #
 # A cycle in the gates is a start that can never happen, and with the gate
@@ -38,18 +38,18 @@ mark=$wrk/mark
 # start through the gate brings db.service up first and only then web.
 cat >"$units/db.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo db >>$mark'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo db >>$mark'
 UNIT
 
 cat >"$units/web.service" <<UNIT
 [Unit]
-Requires=db.service
+Gate=db.service
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo web >>$mark'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo web >>$mark'
 UNIT
 
 cat >"$units/kick.timer" <<UNIT
@@ -61,18 +61,18 @@ UNIT
 # Two units that require each other: no order exists, so neither runs.
 cat >"$units/loopa.service" <<UNIT
 [Unit]
-Requires=loopb.service
+Gate=loopb.service
 [Service]
-Type=oneshot
-ExecStart=/bin/true
+Ready=exit
+Run=/bin/true
 UNIT
 
 cat >"$units/loopb.service" <<UNIT
 [Unit]
-Requires=loopa.service
+Gate=loopa.service
 [Service]
-Type=oneshot
-ExecStart=/bin/true
+Ready=exit
+Run=/bin/true
 UNIT
 
 ctl_sock=$wrk/control

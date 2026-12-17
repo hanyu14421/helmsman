@@ -50,9 +50,9 @@ UNIT
 
 cat > "$units/echo.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/usr/bin/env python3 $here/socket_accept.py $wrk/report
+Ready=exit
+AtBoot=false
+Run=/usr/bin/env python3 $here/socket_accept.py $wrk/report
 UNIT
 
 ctl_sock=$wrk/control
@@ -152,9 +152,9 @@ UNIT
 
 cat > "$units/renamed.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/usr/bin/env python3 $here/socket_accept.py $wrk/alias-report
+Ready=exit
+AtBoot=false
+Run=/usr/bin/env python3 $here/socket_accept.py $wrk/alias-report
 UNIT
 
 "$ctl" --socket="$ctl_sock" reload >/dev/null 2>&1 || fail "reload failed"

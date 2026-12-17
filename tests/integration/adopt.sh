@@ -6,7 +6,7 @@
 # subreaper call exists so the other modes behave like PID 1 instead of like a
 # bystander: the daemonized process reparents to us, we reap it, and we can say
 # when it died. Without it none of this file would have anything to observe,
-# which is the point: `Type=forking` cannot be built on a manager that cannot
+# which is the point: `Ready=pid` cannot be built on a manager that cannot
 # see a non-child die.
 #
 # Ten cells, one shared idea of what counts as proof. "The process was still
@@ -178,8 +178,8 @@ mkdir -p "$units"
 # orphaned by its own parent and adopted by the manager.
 cat >"$units/forker.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'sleep 30 & echo \$! >$wrk/forker.pid; exit 0'
+Ready=spawn
+Run=/bin/sh -c 'sleep 30 & echo \$! >$wrk/forker.pid; exit 0'
 UNIT
 
 # 2. A real double fork, written as a script because both pids have to survive
@@ -197,8 +197,8 @@ exit 0
 SH
 cat >"$units/double.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh $wrk/double.sh
+Ready=spawn
+Run=/bin/sh $wrk/double.sh
 UNIT
 
 # 3. Depth. The service starts a middle layer and leaves; the middle layer
@@ -220,8 +220,8 @@ exit 0
 SH
 cat >"$units/deep.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh $wrk/deep.sh
+Ready=spawn
+Run=/bin/sh $wrk/deep.sh
 UNIT
 
 # 4. Twenty at once. Adoption is per process, and a per-process table is the
@@ -234,8 +234,8 @@ while [ "$i" -le "$fan" ]; do
     n=$(printf '%02d' "$i")
     cat >"$units/fan-$n.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'sleep 30 & echo \$! >$wrk/fan-$n.pid; exit 0'
+Ready=spawn
+Run=/bin/sh -c 'sleep 30 & echo \$! >$wrk/fan-$n.pid; exit 0'
 UNIT
     i=$((i + 1))
 done
@@ -244,18 +244,18 @@ done
 # to carry which one, and "signal 15" is not a template every line repeats.
 cat >"$units/exiter.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sh -c "exit 7" & echo \$! >$wrk/exiter.pid; exit 0'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sh -c "exit 7" & echo \$! >$wrk/exiter.pid; exit 0'
 UNIT
 
 # 7. A unit that keeps running and leaves a child behind, so `stop` has a live
 # unit to stop and a child that is not the unit's to kill.
 cat >"$units/holder.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 30 & echo \$! >$wrk/holder.pid; exec sleep 30'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 30 & echo \$! >$wrk/holder.pid; exec sleep 30'
 UNIT
 
 # 8. Generations. The generation number is not guessed from a restart loop: the
@@ -281,12 +281,12 @@ exec sleep 30
 SH
 cat >"$units/gen.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
+Ready=spawn
+AtBoot=false
 Restart=always
 RestartSec=200ms
 RestartLimit=-1
-ExecStart=/bin/sh $wrk/gen.sh
+Run=/bin/sh $wrk/gen.sh
 UNIT
 
 sock=$wrk/control

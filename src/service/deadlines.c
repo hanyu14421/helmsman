@@ -57,7 +57,7 @@ void hs_service_deadline_clear(struct hs_service *svc)
 }
 
 /* What is left of the stop budget. The clock starts when the stop does and the
- * steps inside it -- ExecStop=, then the stop-signal wait -- draw on the same
+ * steps inside it -- RunStop=, then the stop-signal wait -- draw on the same
  * number; a step that finishes early leaves the rest to the next one, and a
  * step that spends it all leaves nothing. 0 means "no deadline", and returning
  * 0 for an exhausted budget is the same instruction: kill now. */
@@ -89,7 +89,7 @@ void hs_service_deadline_stop_post(struct hs_service *svc)
     if (svc->cfg.stop_timeout_ms == 0)
         return;
     /* The cleanup is the last step in the same window, not a window of its
-     * own: what ExecStop= and the stop-signal wait did not spend is what it
+     * own: what RunStop= and the stop-signal wait did not spend is what it
      * gets.
      * systemd's TimeoutStopSec= covers deactivating as a whole; a cleanup that
      * hangs is the unit still not gone, so it must fit in the same number. */
@@ -107,7 +107,7 @@ void hs_service_deadline_kill_wait(struct hs_service *svc)
  * the time its own unit allowed is a service that will never finish, and it is
  * holding the boot.
  *
- * Type=forking is the one case where a budget of zero cannot mean "no
+ * Ready=pid is the one case where a budget of zero cannot mean "no
  * deadline". A oneshot with no budget is a command the author wants to run to
  * its end, however long that is; a forking unit with no budget is a start
  * waiting for a pid file that may never be written, and a wait with no clock
@@ -167,16 +167,16 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
             hs_log_errno(HS_LOG_WARN, errno, "service %s: SIGKILL failed",
                          svc->name);
     } else if (svc->pre_pid > 0) {
-        /* The budget ran out inside ExecStartPre=: there is no service to
+        /* The budget ran out inside RunBefore=: there is no service to
          * kill yet, and the preparation command is the one holding the
          * start. Killing it lets the reap report the real reason. */
         svc->start_timeout_reap = true;
         if (kill(svc->pre_pid, SIGKILL) != 0 && errno != ESRCH)
             hs_log_errno(HS_LOG_WARN, errno,
-                         "service %s: SIGKILL of ExecStartPre failed",
+                         "service %s: SIGKILL of RunBefore failed",
                          svc->name);
     } else if (svc->pidfile_timer) {
-        /* Type=forking, and the launcher is long gone: what the start is still
+        /* Ready=pid, and the launcher is long gone: what the start is still
          * waiting for is a pid file that has not appeared. There is no process
          * to kill -- the daemon was never named, or never existed -- so the
          * only work left is to settle the unit: restart policy, dependents,
@@ -188,13 +188,13 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
         hs_service_after_stop(svc);
     } else if (svc->start_post_pid > 0) {
         /* A oneshot whose own process already finished: the only thing still
-         * holding the start is an ExecStartPost= command. Without this branch
+         * holding the start is an RunAfter= command. Without this branch
          * nothing is killed and the command outlives the timeout -- and its
          * exit would then try to apply EXIT to an already-stopped unit.
          * The list is marked spent and the tail waits for the reap to report
-         * the real reason, exactly like ExecStartPre=. */
+         * the real reason, exactly like RunBefore=. */
         hs_log(HS_LOG_WARN,
-               "service %s: ExecStartPost still running after %llu ms, "
+               "service %s: RunAfter still running after %llu ms, "
                "killing it",
                svc->name, (unsigned long long)svc->cfg.start_timeout_ms);
         svc->start_post_abandoned = true;
@@ -202,7 +202,7 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
         svc->start_post_done = svc->cfg.exec_start_post.len;
         if (kill(svc->start_post_pid, SIGKILL) != 0 && errno != ESRCH)
             hs_log_errno(HS_LOG_WARN, errno,
-                         "service %s: SIGKILL of ExecStartPost failed",
+                         "service %s: SIGKILL of RunAfter failed",
                          svc->name);
     }
 }
@@ -210,7 +210,7 @@ static void on_start_deadline(struct hs_loop *loop, void *user)
 /* The cleanup after a stop has its own budget: it is the same number
  * (TimeoutStopSec=) because that is the one the author wrote for "how long may
  * this unit take to go away", and a cleanup command that hangs is that unit not
- * going away. Without it a single stuck ExecStopPost= keeps the manager from
+ * going away. Without it a single stuck RunStopPost= keeps the manager from
  * ever reaching "settled" -- the machine would not power off because a script
  * nobody is waiting for never returned. */
 static void on_stop_post_deadline(struct hs_loop *loop, void *user)
@@ -222,13 +222,13 @@ static void on_stop_post_deadline(struct hs_loop *loop, void *user)
     if (svc->stop_post_pid <= 0)
         return;
     hs_log(HS_LOG_WARN,
-           "service %s: ExecStopPost still running after %llu ms, killing it",
+           "service %s: RunStopPost still running after %llu ms, killing it",
            svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
     svc->stop_post_abandoned = true;
     svc->stop_post_done = svc->cfg.exec_stop_post.len;
     if (kill(svc->stop_post_pid, SIGKILL) != 0 && errno != ESRCH)
         hs_log_errno(HS_LOG_WARN, errno,
-                     "service %s: cannot end its ExecStopPost", svc->name);
+                     "service %s: cannot end its RunStopPost", svc->name);
 }
 
 static void on_stop_deadline(struct hs_loop *loop, void *user)
@@ -242,11 +242,11 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
     if (svc->rt.state != HS_SVC_STOPPING)
         return;
     if (svc->stop_pid > 0) {
-        /* ExecStop= is a shutdown step, not a hostage situation. Its budget is
+        /* RunStop= is a shutdown step, not a hostage situation. Its budget is
          * the same stop timeout; when it runs out the command dies, the
          * service gets its stop signal anyway, and the stop proceeds. */
         hs_log(HS_LOG_WARN,
-               "service %s: ExecStop still running after %llu ms, killing it",
+               "service %s: RunStop still running after %llu ms, killing it",
                svc->name, (unsigned long long)svc->cfg.stop_timeout_ms);
         (void)kill(svc->stop_pid, SIGKILL);
         if (svc->pid > 0) {
@@ -263,7 +263,7 @@ static void on_stop_deadline(struct hs_loop *loop, void *user)
             hs_service_deadline_stop(svc);
             return;
         }
-        /* No process of its own: a RemainAfterExit= unit whose ExecStop= just
+        /* No process of its own: a Stay= unit whose RunStop= just
          * ran out of budget. Nothing is left to signal and nothing will ever
          * reap this stop -- closing the record here is the only way out of
          * STOPPING. */

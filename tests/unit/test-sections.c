@@ -31,7 +31,7 @@ static void test_extension_section_is_ignored(void)
      * somebody has to learn to ignore. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\n[X-Trace]\nA=1\nB=2\n"),
+                   "[Service]\nReady=none\n[X-Trace]\nA=1\nB=2\n"),
               0);
     HS_EQ_U64(diags.warnings, 0);
     HS_EQ_U64(diags.errors, 0);
@@ -45,13 +45,13 @@ static void test_unknown_section_is_an_error(void)
     size_t i;
     bool found = false;
 
-    /* A misspelt section loses every key under it -- After=, Requires=,
+    /* A misspelt section loses every key under it -- Order=after , Gate=,
      * Restart= -- while the unit still starts. `helmsman-check` printing "ok"
      * for that file is the one outcome worth refusing. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\nAfter=dbus\n[Services]\nType=simple\n"
-                   "[Service]\nExecStart=/bin/true\n"),
+                   "[Unit]\nAfter=dbus\n[Services]\nReady=spawn\n"
+                   "[Service]\nRun=/bin/true\n"),
               -EINVAL);
     HS_CHECK(diags.errors >= 1);
     for (i = 0; i < diags.count; i++) {
@@ -77,8 +77,8 @@ static void test_typo_gets_the_right_hint(void)
      * lists drifting apart is a defect this file exists to prevent. */
     hs_service_config_init(&cfg);
     HS_CHECK(load(&cfg, &diags,
-                  "[service]\nType=internal\n[Service]\n"
-                  "Type=internal\n") == -EINVAL);
+                  "[service]\nReady=none\n[Service]\n"
+                  "Ready=none\n") == -EINVAL);
     for (i = 0; i < diags.count; i++) {
         if (strstr(diags.items[i].message, "unknown section") != NULL) {
             found = true;
@@ -102,7 +102,7 @@ static void test_names_are_checked(void)
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
                    "[Unit]\nConflicts=../../etc/passwd\n[Service]\n"
-                   "Type=internal\n"),
+                   "Ready=none\n"),
               -EINVAL);
     HS_CHECK(diags.errors >= 1);
     hs_service_config_free(&cfg);
@@ -110,13 +110,13 @@ static void test_names_are_checked(void)
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
                    "[Unit]\nOnFailure=..%2Fx.service\n[Service]\n"
-                   "Type=internal\n"),
+                   "Ready=none\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\nChain-to=/bin/sh\n[Service]\nType=internal\n"),
+                   "[Unit]\nChain-to=/bin/sh\n[Service]\nReady=none\n"),
               -EINVAL);
     HS_CHECK(diags.errors >= 1);
     hs_service_config_free(&cfg);
@@ -126,7 +126,7 @@ static void test_names_are_checked(void)
     HS_EQ_I64(load(&cfg, &diags,
                    "[Unit]\nConflicts=b.service\nOnFailure=c.service\n"
                    "OnSuccess=d.service\nChain-to=e.service\n"
-                   "[Service]\nType=internal\n"),
+                   "[Service]\nReady=none\n"),
               0);
     HS_EQ_U64(diags.errors, 0);
     hs_service_config_free(&cfg);

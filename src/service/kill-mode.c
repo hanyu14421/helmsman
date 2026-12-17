@@ -87,7 +87,7 @@ static int whole(struct hs_service *svc, int sig)
      * like it had been obeyed. Asked here, where the belief is about to be
      * acted on, and asked once per generation.
      *
-     * Not asked at fork time: there, a Type=oneshot that ran /bin/true and a
+     * Not asked at fork time: there, a Ready=exit that ran /bin/true and a
      * service that never joined look alike -- both are simply not in the list
      * any more -- and one of them is not a problem to report. */
     if (!svc->cg_miss && !holds(svc)) {

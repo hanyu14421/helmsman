@@ -49,9 +49,9 @@ Persistent=$persistent
 UNIT
     cat >"$units/$name.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo $name >> $wrk/run.log'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo $name >> $wrk/run.log'
 UNIT
 done
 

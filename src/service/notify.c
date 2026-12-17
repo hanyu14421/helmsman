@@ -1,5 +1,5 @@
 /*
- * Type=notify: the readiness channel.
+ * Ready=notify: the readiness channel.
  *
  * A datagram socket whose path goes to the child in $NOTIFY_SOCKET. The
  * program writes "READY=1\n" when it is actually serving; until then the
@@ -225,7 +225,7 @@ static void on_notify(struct hs_loop *loop, int fd, uint32_t events, void *user)
 }
 
 /*
- * Who may write to the channel. `Type=notify` with `User=` used to be a
+ * Who may write to the channel. `Ready=notify` with `User=` used to be a
  * guaranteed start timeout: the socket was root-owned 0600, the service ran as
  * somebody else, and every READY=1 was refused with EACCES until the budget
  * ran out. The socket says "this pid is up", so it belongs to the pid's

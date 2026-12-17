@@ -22,7 +22,7 @@ static int load(struct hs_service_config *cfg, struct hs_diag_list *diags,
 static void test_keys(void)
 {
     static const char text[] =
-        "[Service]\nType=simple\nExecStart=/bin/true\n"
+        "[Service]\nReady=spawn\nRun=/bin/true\n"
         "RuntimeDirectory=app cache/app\nStateDirectory=app\n"
         "CacheDirectory=cache/app\nLogsDirectory=log/app\n";
     struct hs_service_config cfg;
@@ -54,7 +54,7 @@ static void test_modes(void)
     hs_diag_init(&diags);
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=/bin/true\n"
+                   "[Service]\nReady=spawn\nRun=/bin/true\n"
                    "RuntimeDirectoryMode=0750\nStateDirectoryMode=0700\n"
                    "CacheDirectoryMode=0700\nLogsDirectoryMode=0750\n"),
               0);
@@ -87,7 +87,7 @@ static void test_names(void)
         struct hs_diag_list diags;
 
         (void)snprintf(text, sizeof(text),
-                       "[Service]\nType=simple\nExecStart=/bin/true\n%s\n",
+                       "[Service]\nReady=spawn\nRun=/bin/true\n%s\n",
                        bad[i]);
         hs_diag_init(&diags);
         hs_service_config_init(&cfg);

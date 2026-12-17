@@ -37,10 +37,10 @@ mkdir -p "$units"
 
 cat >"$units/console.service" <<EOF
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Ready=exit
+Stay=yes
 RunAsConsole=yes
-ExecStart=/bin/sh -c 'exec 3>&1 4>&0; readlink /proc/self/fd/4 >$wrk/stdin; readlink /proc/self/fd/3 >$wrk/stdout; tty >$wrk/ttyout 2>&1 || true'
+Run=/bin/sh -c 'exec 3>&1 4>&0; readlink /proc/self/fd/4 >$wrk/stdin; readlink /proc/self/fd/3 >$wrk/stdout; tty >$wrk/ttyout 2>&1 || true'
 EOF
 
 # A pty stands in for the console: the test holds the master end, the slave

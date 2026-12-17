@@ -39,13 +39,13 @@ static void dash_is_an_error(void)
     struct hs_diag_list diags;
     const struct hs_diag *d;
 
-    HS_EQ_U64(run(&diags, "ExecStart", "-/bin/false"), 1);
+    HS_EQ_U64(run(&diags, "Run", "-/bin/false"), 1);
     d = first(&diags);
     HS_CHECK(d != NULL);
     HS_EQ_I64(d->severity, HS_DIAG_ERROR);
     /* The message names the key: two Exec lines in one file and "starts with
      * '-'" alone leaves the reader to guess which one. */
-    HS_CHECK(strstr(d->message, "ExecStart") == d->message);
+    HS_CHECK(strstr(d->message, "Run") == d->message);
     HS_CHECK(strstr(d->message, "'-'") != NULL);
     /* And the hint says what to do about it, not what is wrong again. */
     HS_CHECK(strstr(d->hint, "drop the '-'") != NULL);
@@ -59,9 +59,9 @@ static void dash_only_counts_at_the_front(void)
     struct hs_diag_list diags;
 
     /* A '-' inside an argument is a '-' (echo -n, sort -r, grep -- -x). */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo -n"), 0);
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/grep -- -x"), 0);
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo a-b"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo -n"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/grep -- -x"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo a-b"), 0);
 }
 
 static void dash_wins_over_everything_else(void)
@@ -72,7 +72,7 @@ static void dash_wins_over_everything_else(void)
     /* One verdict for one line: "-/bin/false" is not also "relative" and not
      * also "has a %", and three errors for one mistake is how a reader learns
      * to stop reading the list. */
-    HS_EQ_U64(run(&diags, "ExecStart", "-/bin/echo 100%% $HOME"), 1);
+    HS_EQ_U64(run(&diags, "Run", "-/bin/echo 100%% $HOME"), 1);
     d = first(&diags);
     HS_CHECK(d != NULL);
     HS_EQ_I64(d->severity, HS_DIAG_ERROR);
@@ -88,7 +88,7 @@ static void percent_percent_is_a_warning(void)
      * buys two. A warning, not an error: "${dir%%:*}" is how a shell trims a
      * suffix, and refusing a unit that is right is worse than a line of noise
      * on a unit that is wrong. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo 100%%"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo 100%%"), 1);
     d = first(&diags);
     HS_CHECK(d != NULL);
     HS_EQ_I64(d->severity, HS_DIAG_WARN);
@@ -101,7 +101,7 @@ static void one_percent_is_a_warning(void)
     struct hs_diag_list diags;
     const struct hs_diag *d;
 
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/date +%Y"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/date +%Y"), 1);
     d = first(&diags);
     HS_CHECK(d != NULL);
     HS_EQ_I64(d->severity, HS_DIAG_WARN);
@@ -117,23 +117,23 @@ static void percent_edges(void)
 
     /* A trailing '%' is a literal; there is nothing to expand and nothing to
      * mistake it for. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo 100%"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo 100%"), 0);
     /* "%%%" is one warning, not two: the pair is the mistake, and the
      * leftover single '%' is the same mistake seen twice. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo %%%"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo %%%"), 1);
     HS_EQ_I64(first(&diags)->severity, HS_DIAG_WARN);
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo %%Y"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo %%Y"), 1);
     HS_EQ_I64(first(&diags)->severity, HS_DIAG_WARN);
     /* The shell idiom that made it a warning and not an error. It earns two
      * lines -- one for '%%' and one for '${' -- because it really does carry
      * both spellings; a reader who sees the pair learns the whole rule. */
-    HS_EQ_U64(run(&diags, "ExecStart",
+    HS_EQ_U64(run(&diags, "Run",
                   "/bin/sh -c 'd=${RUNTIME_DIRECTORY%%:*}'"), 2);
     HS_EQ_I64(diags.items[0].severity, HS_DIAG_WARN);
     HS_EQ_I64(diags.items[1].severity, HS_DIAG_WARN);
     /* printf's own format string is the ordinary case the warning exists for:
      * it is a warning, and there is exactly one of it. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/printf %s hello"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/printf %s hello"), 1);
     HS_EQ_I64(first(&diags)->severity, HS_DIAG_WARN);
 }
 
@@ -142,7 +142,7 @@ static void dollar_is_a_warning(void)
     struct hs_diag_list diags;
     const struct hs_diag *d;
 
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo $HOME"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo $HOME"), 1);
     d = first(&diags);
     HS_CHECK(d != NULL);
     HS_EQ_I64(d->severity, HS_DIAG_WARN);
@@ -156,21 +156,21 @@ static void dollar_shapes(void)
 {
     struct hs_diag_list diags;
 
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo ${HOME}"), 1);
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/sh -c 'echo $_x'"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo ${HOME}"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/sh -c 'echo $_x'"), 1);
     /* "$$" is a pid in a shell and two characters here; either way it is not
      * what the author meant, so it is worth saying. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/sh -c 'echo $$'"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/sh -c 'echo $$'"), 1);
     /* A lone '$' at the end, and a '$' before a digit, are text: there is no
      * name to expand, so warning about them would be noise. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo 5$"), 0);
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo $1"), 0);
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo a$ b"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo 5$"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo $1"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo a$ b"), 0);
     /* awk programs are the canonical false positive: two warnings for one
      * field reference is the price of warning at all, and it is one the
      * warning text explains. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/awk '{print $1}'"), 0);
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/awk '{print $NF}'"), 1);
+    HS_EQ_U64(run(&diags, "Run", "/bin/awk '{print $1}'"), 0);
+    HS_EQ_U64(run(&diags, "Run", "/bin/awk '{print $NF}'"), 1);
 }
 
 static void both_spellings_in_one_line(void)
@@ -179,7 +179,7 @@ static void both_spellings_in_one_line(void)
 
     /* Two independent mistakes are two diagnostics; the deduplication above is
      * about one mistake, not about one line. */
-    HS_EQ_U64(run(&diags, "ExecStart", "/bin/echo %Y $HOME"), 2);
+    HS_EQ_U64(run(&diags, "Run", "/bin/echo %Y $HOME"), 2);
     HS_EQ_I64(diags.items[0].severity, HS_DIAG_WARN);
     HS_EQ_I64(diags.items[1].severity, HS_DIAG_WARN);
 }
@@ -190,13 +190,13 @@ static void the_key_is_whatever_the_caller_says(void)
 
     /* The same rule reads correctly on every key that can carry a command
      * line, including the three list keys that never reach check_command(). */
-    HS_EQ_U64(run(&diags, "ExecStartPre", "-/bin/false"), 1);
-    HS_CHECK(strstr(first(&diags)->message, "ExecStartPre") ==
+    HS_EQ_U64(run(&diags, "RunBefore", "-/bin/false"), 1);
+    HS_CHECK(strstr(first(&diags)->message, "RunBefore") ==
              first(&diags)->message);
-    HS_EQ_U64(run(&diags, "ExecStopPost", "-/bin/false"), 1);
-    HS_CHECK(strstr(first(&diags)->message, "ExecStopPost") ==
+    HS_EQ_U64(run(&diags, "RunStopPost", "-/bin/false"), 1);
+    HS_CHECK(strstr(first(&diags)->message, "RunStopPost") ==
              first(&diags)->message);
-    HS_EQ_U64(run(&diags, "ExecReload", "%%"), 1);
+    HS_EQ_U64(run(&diags, "RunReload", "%%"), 1);
 }
 
 static void a_list_checks_every_line(void)
@@ -206,16 +206,16 @@ static void a_list_checks_every_line(void)
 
     memset(&vec, 0, sizeof(vec));
     hs_diag_init(&diags);
-    /* An empty list is not a set of empty lines: a unit with no ExecStartPre=
+    /* An empty list is not a set of empty lines: a unit with no RunBefore=
      * must produce nothing at all. */
-    hs_unit_check_lines("ExecStartPre", &vec, &diags);
+    hs_unit_check_lines("RunBefore", &vec, &diags);
     HS_EQ_U64(diags.count, 0);
 
     HS_CHECK(hs_strvec_push_dup(&vec, "/bin/echo ok") == 0);
     HS_CHECK(hs_strvec_push_dup(&vec, "-/bin/false") == 0);
     HS_CHECK(hs_strvec_push_dup(&vec, "/bin/echo 100%%") == 0);
     hs_diag_init(&diags);
-    hs_unit_check_lines("ExecStartPre", &vec, &diags);
+    hs_unit_check_lines("RunBefore", &vec, &diags);
     HS_EQ_U64(diags.count, 2);
     HS_EQ_I64(diags.items[0].severity, HS_DIAG_ERROR);
     HS_EQ_I64(diags.items[1].severity, HS_DIAG_WARN);
@@ -228,7 +228,7 @@ static void a_null_line_is_not_a_line(void)
 
     /* check_command() passes NULL for a key the unit did not write. */
     hs_diag_init(&diags);
-    hs_unit_check_dialect("ExecStop", NULL, &diags);
+    hs_unit_check_dialect("RunStop", NULL, &diags);
     HS_EQ_U64(diags.count, 0);
 }
 

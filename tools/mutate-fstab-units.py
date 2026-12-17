@@ -37,7 +37,7 @@ MUTATIONS = [
     (
         "child-does-not-require-its-parent",
         "src/boot/fstab-units.c",
-        '                 parent ? "Requires=" : "", parent ? parent : "",',
+        '                 parent ? "Gate=" : "", parent ? parent : "",',
         '                 "", "",',
     ),
     (

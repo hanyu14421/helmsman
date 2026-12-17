@@ -132,7 +132,7 @@ static void parses_every_mode(void)
         struct hs_diag_list diags;
 
         (void)snprintf(text, sizeof(text),
-                       "[Service]\nType=internal\nKillMode=%s\n", cases[i].text);
+                       "[Service]\nReady=none\nKillMode=%s\n", cases[i].text);
         hs_service_config_init(&cfg);
         HS_EQ_I64(hs_unit_load(text, strlen(text), &cfg, &diags), 0);
         HS_EQ_I64(cfg.kill_mode, cases[i].want);
@@ -142,7 +142,7 @@ static void parses_every_mode(void)
 
 static void rejects_an_unknown_mode(void)
 {
-    const char *text = "[Service]\nType=internal\nKillMode=cgroup\n";
+    const char *text = "[Service]\nReady=none\nKillMode=cgroup\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
@@ -213,7 +213,7 @@ static void none_waits_for_the_deadline(void)
  * spends the whole budget. */
 static void none_without_exec_stop_warns(void)
 {
-    const char *text = "[Service]\nType=internal\nKillMode=none\n";
+    const char *text = "[Service]\nReady=none\nKillMode=none\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 

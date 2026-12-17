@@ -25,7 +25,7 @@ static void loads_an_octal_mask(void)
 {
     const char *text =
         "[Service]\n"
-        "Type=internal\n"
+        "Ready=none\n"
         "UMask=0077\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
@@ -38,7 +38,7 @@ static void loads_an_octal_mask(void)
 
 static void loads_zero(void)
 {
-    const char *text = "[Service]\nType=internal\nUMask=0000\n";
+    const char *text = "[Service]\nReady=none\nUMask=0000\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 
@@ -51,7 +51,7 @@ static void loads_zero(void)
 
 static void rejects_a_non_octal_digit(void)
 {
-    const char *text = "[Service]\nType=internal\nUMask=0899\n";
+    const char *text = "[Service]\nReady=none\nUMask=0899\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 

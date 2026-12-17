@@ -69,9 +69,9 @@ AccuracySec=1ms
 UNIT
 cat >"$units/t.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo x >>$wrk/count'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo x >>$wrk/count'
 UNIT
 cat >"$units/z.timer" <<UNIT
 [Timer]
@@ -80,9 +80,9 @@ AccuracySec=1ms
 UNIT
 cat >"$units/z.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo x >>$wrk/zcount'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo x >>$wrk/zcount'
 UNIT
 cat >"$units/p.timer" <<UNIT
 [Timer]
@@ -91,9 +91,9 @@ Persistent=yes
 UNIT
 cat >"$units/p.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo x >>$wrk/pcount'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo x >>$wrk/pcount'
 UNIT
 
 # 10:00:30 -> the first calendar instant is 10:01:00.
@@ -205,9 +205,9 @@ AccuracySec=1ms
 UNIT
 cat >"$units/w.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo x >>$wrk/wcount'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo x >>$wrk/wcount'
 UNIT
 kill "$mgr"
 wait "$mgr" 2>/dev/null || true

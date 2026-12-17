@@ -45,7 +45,7 @@ static bool has_error(const struct hs_diag_list *diags)
  * The boot path used to log only the first error of a file it refused, so every
  * WARN the loader and the kind rules produce -- "key repeated, the last value
  * wins", "UMask= has no effect", "WatchdogSec= has no effect", "Restart=always
- * on Type=oneshot" before it became an error -- was invisible unless somebody
+ * on Ready=exit" before it became an error -- was invisible unless somebody
  * ran helmsman-check by hand. A warning nobody sees is a warning that does not
  * exist; this is the channel that makes it exist. */
 static void log_warnings(const char *name, const struct hs_diag_list *diags)
@@ -76,7 +76,7 @@ static void first_error(const struct hs_diag_list *diags, char *err, size_t cap)
         if (diags->items[i].severity == HS_DIAG_ERROR) {
             const struct hs_diag *d = &diags->items[i];
 
-            /* The cross-key verdicts -- "Restart=always on Type=oneshot" --
+            /* The cross-key verdicts -- "Restart=always on Ready=exit" --
              * are decided after the file is read and have no line of their
              * own. "line 0:" claimed they did. The hint travels with the
              * message: it is where the alternative is spelled, and a reply
@@ -192,7 +192,7 @@ struct hs_template *hs_supervisor_find_template(struct hs_supervisor *sup,
  * `Conflicts=c.service` inside c.service is the commonest typo there is, and it
  * used to be dropped at DEBUG level: the start answered ok, the service ran,
  * and the one line the author cared about silently did nothing. The same shape
- * in Requires=/After=/OnFailure= means "wait for myself" or "restart myself
+ * in Gate=/Order=after /OnFailure= means "wait for myself" or "restart myself
  * forever", which cannot mean anything either. It is an error here, where the
  * file name is still known, rather than a puzzle in a log at three in the
  * morning.
@@ -383,8 +383,8 @@ static bool referenced_by_other(const struct hs_supervisor *sup,
 
 /*
  * "Nothing of this generation is still running" -- and every child counts, not
- * just the service's own process. A stopped unit can still own an ExecStartPre=,
- * an ExecStartPost=, an ExecStop= or an ExecStopPost= child, and swapping its
+ * just the service's own process. A stopped unit can still own an RunBefore=,
+ * an RunAfter=, an RunStop= or an RunStopPost= child, and swapping its
  * config underneath one of them would have that child reaped against a list it
  * was not started from.
  */

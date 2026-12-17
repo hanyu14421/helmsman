@@ -7,6 +7,7 @@
 #define HELMSMAN_UNIT_VALUE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "helmsman/graph.h"
@@ -30,9 +31,26 @@ bool hs_value_mode(const char *text, unsigned *out);
  * says "no core file" -- so "not set" is a separate marker, HS_LIMIT_UNSET. */
 bool hs_value_limit(const char *text, int64_t *out);
 
+/* Order=after a, before b. The one key whose value is a sentence rather than
+ * a word: an optional direction word followed by names, repeating, with each
+ * word keeping its own list. Returns 0, -EINVAL after recording a diag, or
+ * -ENOMEM. */
+struct hs_diag_list;
+struct hs_service_config;
+int hs_value_order(struct hs_service_config *cfg, const char *value,
+                   unsigned lineno, struct hs_diag_list *diags);
+
+/* One line of the old dialect written as this one says it: `[Unit] After=a`
+ * becomes `Order=after a`, `[Service] Type=oneshot` becomes `Ready=exit`.
+ * `section` is the INI section the line is in ("" before the first header).
+ * Returns false when the line already says what this dialect says, or has no
+ * '=' at all -- the caller then prints it unchanged. */
+bool hs_unit_migrate_line(const char *section, const char *line, char *buf,
+                          size_t cap);
+
 /* A unit name: non-empty, no '/', not starting with '.' or '@', and short
  * enough for the graph. One spelling for every field that names a unit --
- * Requires=, Conflicts=, OnFailure=, Chain-to=, a socket's Service= -- because
+ * Gate=, Conflicts=, OnFailure=, Chain-to=, a socket's Service= -- because
  * a name that one key accepts and another refuses is a typo that surfaces at
  * lookup time, where the line number is gone. */
 bool hs_value_unit_name_ok(const char *name);
@@ -45,7 +63,7 @@ bool hs_value_unit_name_ok(const char *name);
 void hs_unit_check_dialect(const char *key, const char *line,
                            struct hs_diag_list *diags);
 
-/* The same over one list key's lines (ExecStartPre= and friends). */
+/* The same over one list key's lines (RunBefore= and friends). */
 void hs_unit_check_lines(const char *key, const struct hs_strvec *vec,
                          struct hs_diag_list *diags);
 

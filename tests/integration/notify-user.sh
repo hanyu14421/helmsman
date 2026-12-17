@@ -1,5 +1,5 @@
 #!/bin/sh
-# Type=notify and User= together: the channel belongs to the unit's identity.
+# Ready=notify and User= together: the channel belongs to the unit's identity.
 #
 # The socket was created root-owned 0600 and never handed over, so a service
 # running as somebody else could not send to the door that says "I am up": every
@@ -39,10 +39,10 @@ chmod 0755 "$wrk"
 mkdir -p "$wrk/units"
 cat >"$wrk/units/drop.service" <<UNIT
 [Service]
-Type=notify
+Ready=notify
 User=$uid
 TimeoutStartSec=10s
-ExecStart=$ready 0
+Run=$ready 0
 UNIT
 
 sock=$wrk/control

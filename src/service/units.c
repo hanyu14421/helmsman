@@ -7,7 +7,7 @@
  *     is not "broken"; it is switched off on purpose, and loading it would
  *     undo the operator's decision with a parse error.
  *
- *   - links under `<unit>.wants/` become Wants= entries. That is the whole of what
+ *   - links under `<unit>.wants/` become Ask= entries. That is the whole of what
  *     `enable` buys: the link is created by the installer and read here, so the
  *     unit file itself never has to change.
  *
@@ -30,7 +30,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* True when the unit already names `other` in Wants=. */
+/* True when the unit already names `other` in Ask=. */
 static bool wants_has(const struct hs_service *svc, const char *other)
 {
     size_t i;
@@ -86,7 +86,7 @@ struct hs_service *hs_supervisor_pull_in(struct hs_supervisor *sup,
 }
 
 /* A path is not a unit name; the unit that satisfies it is the one whose name
- * spells the path (DESIGN 7.5, and the same translation RequiresMountsFor=
+ * spells the path (DESIGN 7.5, and the same translation GatePath=
  * already does at link time). One read per path -- the unescaped path never
  * appears on disk as a unit. */
 static void pull_in_path(struct hs_supervisor *sup,
@@ -122,7 +122,7 @@ static size_t pull_in_vec(struct hs_supervisor *sup,
  * number of units this call added.
  *
  * It takes a configuration, not a service, because a template has one too:
- * `worker@.service` with `Requires=database.service` is a statement about
+ * `worker@.service` with `Gate=database.service` is a statement about
  * every instance that will ever exist, and the instance is cloned at accept
  * time -- long after this walk ran. Following only the service table left the
  * template's dependency unloaded, so the first connection instantiated a unit
@@ -143,8 +143,8 @@ static size_t pull_in_cfg(struct hs_supervisor *sup,
     pull_in_vec(sup, dirs, &cfg->on_success);
     pull_in_vec(sup, dirs, &cfg->after);
     pull_in_vec(sup, dirs, &cfg->before);
-    /* The milestone edge is a gate like Requires=, and it was the one kind of
-     * gate this walk did not read: a Depends-ms= target that is on disk but
+    /* The milestone edge is a gate like Gate=, and it was the one kind of
+     * gate this walk did not read: a Reach= target that is on disk but
      * unloaded made the dependent fail for a missing requirement that was
      * sitting right there. */
     pull_in_vec(sup, dirs, &cfg->depends_ms);

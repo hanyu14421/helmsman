@@ -87,14 +87,14 @@ grep -q "shutdown: would halt (not pid 1)" "$log" ||
 mkdir -p "$wrk/force-units"
 cat >"$wrk/force-units/stubborn.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c "trap '' TERM; sleep 30"
+Ready=spawn
+Run=/bin/sh -c "trap '' TERM; sleep 30"
 TimeoutStopSec=60s
 UNIT
 mgr_start force
 "$ctl" --socket="$sock" start stubborn >/dev/null 2>&1 ||
     fail "could not start the stubborn service"
-# SIGRTMIN+14 is "power off now" in systemd's numbering: no ExecStop, no
+# SIGRTMIN+14 is "power off now" in systemd's numbering: no RunStop, no
 # SIGTERM, no sixty-second wait for a service that has decided to stay.
 "$rt" "$mgr" 14 || fail "could not send the immediate poweroff signal"
 wait "$mgr" || fail "the manager did not exit cleanly on the immediate signal"
@@ -112,8 +112,8 @@ grep -q "shutdown: would power off (not pid 1)" "$log" ||
 mkdir -p "$wrk/restart-units"
 cat >"$wrk/restart-units/flaky.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c "echo \$\$ > $wrk/flaky.pid; exec sleep 300"
+Ready=spawn
+Run=/bin/sh -c "echo \$\$ > $wrk/flaky.pid; exec sleep 300"
 Restart=always
 RestartSec=60s
 UNIT
@@ -150,13 +150,13 @@ mgr=""
 grep -q "service flaky.service: restarting" "$log" &&
     fail "the service was restarted during shutdown"
 
-# --- 6. a forced stop does not wait for a running ExecStop= ----------------
+# --- 6. a forced stop does not wait for a running RunStop= ----------------
 mkdir -p "$wrk/execstop-units"
 cat >"$wrk/execstop-units/slowstop.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sleep 300
-ExecStop=/bin/sleep 60
+Ready=spawn
+Run=/bin/sleep 300
+RunStop=/bin/sleep 60
 TimeoutStopSec=60s
 UNIT
 mgr_start execstop
@@ -170,10 +170,10 @@ mgr_start execstop
 i=0
 while kill -0 "$mgr" 2>/dev/null; do
     i=$((i + 1))
-    [ "$i" -gt 100 ] && fail "the manager waited for a running ExecStop="
+    [ "$i" -gt 100 ] && fail "the manager waited for a running RunStop="
     sleep 0.1
 done
-wait "$mgr" || fail "the manager did not exit cleanly during ExecStop"
+wait "$mgr" || fail "the manager did not exit cleanly during RunStop"
 mgr=""
 grep -q "shutdown requested by signal: killing what is left" "$log" ||
     fail "the forced shutdown did not take the short way out"
@@ -182,8 +182,8 @@ grep -q "shutdown requested by signal: killing what is left" "$log" ||
 mkdir -p "$wrk/both-units"
 cat >"$wrk/both-units/stubborn.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c "trap '' TERM; sleep 30"
+Ready=spawn
+Run=/bin/sh -c "trap '' TERM; sleep 30"
 TimeoutStopSec=60s
 UNIT
 mgr_start both

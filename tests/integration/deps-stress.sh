@@ -17,7 +17,7 @@
 #      instead of two of them sitting "waiting" forever.
 #   3. twelve units parked on the same requirement start once each when it
 #      lands: no duplicate start, no missed wakeup.
-#   4. Requires= without After= is not a reason to refuse a start once the
+#   4. Gate= without Order=after  is not a reason to refuse a start once the
 #      requirement has failed -- it is a requirement, not an order. Pinned here
 #      so that changing it is a decision with a test in the way.
 #
@@ -59,9 +59,9 @@ unit() {
 ${2:-}
 
 [Service]
-Type=simple
-AutoStart=true
-ExecStart=/bin/sh -c 'echo $1 >> $marks; sleep 300'
+Ready=spawn
+AtBoot=true
+Run=/bin/sh -c 'echo $1 >> $marks; sleep 300'
 TimeoutStopSec=1
 UNIT
 }
@@ -117,7 +117,7 @@ count() {
 }
 
 # Where the *manager* put a unit's start, in its own log. Ordering is a promise
-# about this line and nothing else: `After=` says the manager will not start
+# about this line and nothing else: `Order=after ` says the manager will not start
 # this unit until the other one is started, so the order of the two `started`
 # lines is the claim being tested. It is *not* a promise about which payload ran
 # first -- between the manager's fork and the child's first write there is an
@@ -131,11 +131,11 @@ started_at() {
 
 # ---- 1. four layers, both kinds of edge -------------------------------------
 unit layer_d ""
-unit layer_c "Requires=layer_d.service
-After=layer_d.service"
-unit layer_b "After=layer_c.service"
-unit layer_a "Requires=layer_b.service
-After=layer_b.service"
+unit layer_c "Gate=layer_d.service
+Order=after layer_d.service"
+unit layer_b "Order=after layer_c.service"
+unit layer_a "Gate=layer_b.service
+Order=after layer_b.service"
 start_manager
 settle layer_a.service started
 settle layer_d.service started
@@ -153,28 +153,28 @@ grep -q "which is not defined" "$log" &&
 [ "$pos_d" -lt "$pos_c" ] ||
     fail "the requirement was started after the unit that requires it (d $pos_d, c $pos_c): $(cat "$marks")"
 [ "$pos_c" -lt "$pos_b" ] ||
-    fail "After= did not hold: c at $pos_c, b at $pos_b: $(cat "$marks")"
+    fail "Order=after  did not hold: c at $pos_c, b at $pos_b: $(cat "$marks")"
 [ "$pos_b" -lt "$pos_a" ] ||
     fail "the second edge did not hold (b $pos_b, a $pos_a): $(cat "$marks")"
 stop_manager
 
 # ---- 2. failure travels up the requirement chain ----------------------------
 # The failure has to happen *before* the unit reports started, or it is a
-# service that ran and then died -- a different question, and one Requires=
-# does not answer (cell 4 pins that side). ExecStartPre= failing is a start
+# service that ran and then died -- a different question, and one Gate=
+# does not answer (cell 4 pins that side). RunBefore= failing is a start
 # that never happened.
 rm -f "$units"/*.service
 cat >"$units/z.service" <<UNIT
 [Service]
-Type=exec
-AutoStart=true
-ExecStartPre=/bin/false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=exec
+AtBoot=true
+RunBefore=/bin/false
+Run=/bin/sh -c 'sleep 300'
 UNIT
-unit y "Requires=z.service
-After=z.service"
-unit x "Requires=y.service
-After=y.service"
+unit y "Gate=z.service
+Order=after z.service"
+unit x "Gate=y.service
+Order=after y.service"
 start_manager
 settle z.service failed
 settle y.service failed
@@ -190,8 +190,8 @@ rm -f "$units"/*.service
 unit slow ""
 i=0
 while [ "$i" -lt 12 ]; do
-    unit "w$i" "Requires=slow.service
-After=slow.service"
+    unit "w$i" "Gate=slow.service
+Order=after slow.service"
     i=$((i + 1))
 done
 start_manager
@@ -222,15 +222,15 @@ while [ "$i" -lt 12 ]; do
 done
 stop_manager
 
-# ---- 4. Requires= alone does not refuse a start after a failure ------------
+# ---- 4. Gate= alone does not refuse a start after a failure ------------
 rm -f "$units"/*.service
 cat >"$units/z.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=true
-ExecStart=/bin/sh -c 'exit 7'
+Ready=spawn
+AtBoot=true
+Run=/bin/sh -c 'exit 7'
 UNIT
-unit y "Requires=z.service"
+unit y "Gate=z.service"
 start_manager
 settle z.service failed
 settle y.service started

@@ -165,11 +165,11 @@ static void forces_restart(void)
  * in the config, and a bad member rejects the whole key with a diagnostic. */
 static void loads_from_a_file(void)
 {
-    const char *text = "[Service]\nType=internal\n"
+    const char *text = "[Service]\nReady=none\n"
                        "SuccessExitStatus=3 SIGSEGV\n"
                        "RestartPreventExitStatus=42\n"
                        "RestartForceExitStatus=7 SIGUSR1\n";
-    const char *bad = "[Service]\nType=internal\n"
+    const char *bad = "[Service]\nReady=none\n"
                       "SuccessExitStatus=3 SIGBOGUS\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
@@ -195,7 +195,7 @@ static void kill_signal(void)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
-    const char *text = "[Service]\nType=internal\nKillSignal=SIGQUIT\n";
+    const char *text = "[Service]\nReady=none\nKillSignal=SIGQUIT\n";
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(cfg.kill_signal, SIGTERM);
@@ -206,7 +206,7 @@ static void kill_signal(void)
 
     /* The bare name and the number are the same signal. */
     {
-        const char *bare = "[Service]\nType=internal\nKillSignal=QUIT\n";
+        const char *bare = "[Service]\nReady=none\nKillSignal=QUIT\n";
 
         hs_service_config_init(&cfg);
         HS_EQ_I64(hs_unit_load(bare, strlen(bare), &cfg, &diags), 0);
@@ -217,7 +217,7 @@ static void kill_signal(void)
     /* A name that is not a signal is an error, not silence: a stop that
      * signals nothing is a stop that waits for the timeout. */
     {
-        const char *bad = "[Service]\nType=internal\nKillSignal=SIGBOGUS\n";
+        const char *bad = "[Service]\nReady=none\nKillSignal=SIGBOGUS\n";
 
         hs_service_config_init(&cfg);
         HS_EQ_I64(hs_unit_load(bad, strlen(bad), &cfg, &diags), -EINVAL);
@@ -227,7 +227,7 @@ static void kill_signal(void)
 
     /* Legal, and warned about: a signal the process cannot answer. */
     {
-        const char *hard = "[Service]\nType=internal\nKillSignal=SIGKILL\n";
+        const char *hard = "[Service]\nReady=none\nKillSignal=SIGKILL\n";
 
         hs_service_config_init(&cfg);
         /* load_kind, because the warning belongs to the kind rules. */

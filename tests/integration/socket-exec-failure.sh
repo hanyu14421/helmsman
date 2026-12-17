@@ -36,9 +36,9 @@ mkdir -p "$units"
 
 cat >"$units/bad.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
-ExecStart=/nonexistent/helmsman-not-here
+Ready=spawn
+AtBoot=no
+Run=/nonexistent/helmsman-not-here
 UNIT
 
 cat >"$units/bad.socket" <<UNIT

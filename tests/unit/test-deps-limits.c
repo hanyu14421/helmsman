@@ -75,7 +75,7 @@ static void mounts_for(struct hs_service *svc, const char *path)
 
 /* Seventeen units cannot all be stopped by one, because the table holds
  * sixteen. The seventeen are not "sixteen plus a stray": the one whose edge
- * could not be recorded is refused a start, because a BindsTo= its target has
+ * could not be recorded is refused a start, because a Bound= its target has
  * no record of is a promise nothing will keep. The sixteen that fit still stop
  * with their target. */
 static void test_too_many_dependents(void)
@@ -147,7 +147,7 @@ static void test_null_guards(void)
 
 /* A milestone that failed for good is the same verdict as a requirement that
  * failed: the dependent never starts, and says why. It is the one place where
- * Depends-ms= is stricter than "wait and forget". */
+ * Reach= is stricter than "wait and forget". */
 static void test_milestone_failure_blocks(void)
 {
     struct fixture f;
@@ -208,7 +208,7 @@ static void test_requires_mounts_for_limits(void)
     HS_CHECK(a->dep_missing == false);
 
     /* Sixteen taken, and a seventeenth asking: the ceiling is shared with
-     * Requires= because it is the same array, and hitting it is an error. */
+     * Gate= because it is the same array, and hitting it is an error. */
     for (i = 0; i < HS_DEPS_MAX; i++) {
         char name[32];
 
@@ -293,7 +293,7 @@ static void test_trigger_overflow_refuses(void)
     fixture_close(&f);
 }
 
-/* After= is a "not yet", and the only thing it can wait for is a start that is
+/* Order=after  is a "not yet", and the only thing it can wait for is a start that is
  * already happening. Two units asked for in one breath come up in file order;
  * a unit nobody asked for does not hold anybody back. */
 static void test_ordering_holds_only_in_flight(void)
@@ -302,7 +302,7 @@ static void test_ordering_holds_only_in_flight(void)
     struct hs_service *app;
     struct hs_service *db;
 
-    /* Nobody asked for db: After= alone does not start it, and app runs. */
+    /* Nobody asked for db: Order=after  alone does not start it, and app runs. */
     HS_REQUIRE(fixture_open(&f));
     app = add(&f, "app.service", HS_SVC_TYPE_INTERNAL);
     db = add(&f, "db.service", HS_SVC_TYPE_INTERNAL);
@@ -342,8 +342,8 @@ static void test_ordering_holds_only_in_flight(void)
     fixture_close(&f);
 }
 
-/* A ring of After= waits for itself: refused at link time with the same verdict
- * as a ring of Requires=, instead of hanging in the gate. */
+/* A ring of Order=after  waits for itself: refused at link time with the same verdict
+ * as a ring of Gate=, instead of hanging in the gate. */
 static void test_ordering_cycle_refused(void)
 {
     struct fixture f;

@@ -2,9 +2,9 @@
 """The dialect table in DESIGN must name exactly the keys field.c marks.
 
 Why this is a check and not a habit: the first audit of this tree found two
-sentences in DESIGN that were simply wrong about the code -- `Requires=` was
+sentences in DESIGN that were simply wrong about the code -- `Gate=` was
 described as "the same as systemd" (systemd also stops the requiring unit when
-the required one is stopped, ours does not) and `Wants=` as "waits for the start
+the required one is stopped, ours does not) and `Ask=` as "waits for the start
 attempt" (it does not wait). Neither was a design mistake; both were drift. A
 document that can say anything is a document that will.
 

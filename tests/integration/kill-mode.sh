@@ -32,25 +32,25 @@ mkdir -p "$units"
 
 cat >"$units/group.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillMode=control-group
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'sleep 300 & echo \$! > $wrk/child.group; sleep 300'
+Run=/bin/sh -c 'sleep 300 & echo \$! > $wrk/child.group; sleep 300'
 UNIT
 
 cat >"$units/single.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'sleep 300 & echo \$! > $wrk/child.single; sleep 300'
+Run=/bin/sh -c 'sleep 300 & echo \$! > $wrk/child.single; sleep 300'
 UNIT
 
 cat >"$units/late.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillMode=none
 TimeoutStopSec=1s
-ExecStart=/bin/sh -c 'sleep 300 & echo \$! > $wrk/child.late; sleep 300'
+Run=/bin/sh -c 'sleep 300 & echo \$! > $wrk/child.late; sleep 300'
 UNIT
 
 ctl_sock=$wrk/control

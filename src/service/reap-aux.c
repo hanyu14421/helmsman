@@ -1,6 +1,6 @@
 /*
- * The children that are not the service: an ExecStop=, an ExecStartPre=, an
- * ExecStopPost= or an ExecStartPost= command. Each of them has its own pid
+ * The children that are not the service: an RunStop=, an RunBefore=, an
+ * RunStopPost= or an RunAfter= command. Each of them has its own pid
  * owner and its own idea of what its exit means, and none of them is the
  * generation the service is counted by.
  *
@@ -21,14 +21,14 @@
 #include <signal.h>
 
 /*
- * ExecStop= has exited: now the service itself is asked to stop. Nothing here
+ * RunStop= has exited: now the service itself is asked to stop. Nothing here
  * decides state -- if the main process went away while the stop command was
  * running, the reap path has already finished the stop, and this only has to
  * notice that there is nobody left to signal.
  */
 static void on_stop_command_done(struct hs_service *svc, int status)
 {
-    hs_log(HS_LOG_DEBUG, "service %s: ExecStop exited (%d)", svc->name, status);
+    hs_log(HS_LOG_DEBUG, "service %s: RunStop exited (%d)", svc->name, status);
     if (svc->rt.state != HS_SVC_STOPPING) {
         /* The stop already finished while the command ran; a restart that was
          * waiting for it can go now. */
@@ -41,7 +41,7 @@ static void on_stop_command_done(struct hs_service *svc, int status)
     }
     if (svc->pid <= 0) {
         /* An active unit with nothing running: a oneshot that stayed up with
-         * RemainAfterExit=. The command was its whole stop, and this exit is
+         * Stay=. The command was its whole stop, and this exit is
          * the last thing the stop was waiting for. */
         (void)hs_state_apply(&svc->rt, HS_EV_STOPPED, NULL);
         hs_service_after_stop(svc);
@@ -77,7 +77,7 @@ bool hs_reap_aux(struct hs_supervisor *sup, pid_t pid, int status)
     }
     svc = service_by_pre_pid(sup, pid);
     if (svc) {
-        /* An ExecStartPre= child left. It is not the service: its exit
+        /* An RunBefore= child left. It is not the service: its exit
          * decides whether the service ever runs, and nothing about the
          * service's own generation changes here. */
         svc->pre_pid = -1;

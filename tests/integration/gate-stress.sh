@@ -87,20 +87,20 @@ exactly_once() {
     [ "$n" = 1 ] || fail "$2: $n start(s), expected one: $(grep "$1" "$log")"
 }
 
-# 1. A chain of twelve: Requires= starts it, After= orders it. A gate that
+# 1. A chain of twelve: Gate= starts it, Order=after  orders it. A gate that
 #    wakes a unit twice here starts the machine's services twice.
 cell chain
 prev=""
 for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
     {
         echo "[Unit]"
-        [ -n "$prev" ] && echo "Requires=chain-$prev.service"
-        [ -n "$prev" ] && echo "After=chain-$prev.service"
+        [ -n "$prev" ] && echo "Gate=chain-$prev.service"
+        [ -n "$prev" ] && echo "Order=after chain-$prev.service"
         echo
         echo "[Service]"
-        echo "Type=oneshot"
-        echo "RemainAfterExit=yes"
-        echo "ExecStart=/bin/sh -c 'echo chain-$i >>$mark'"
+        echo "Ready=exit"
+        echo "Stay=yes"
+        echo "Run=/bin/sh -c 'echo chain-$i >>$mark'"
     } >"$units/chain-$i.service"
     prev=$i
 done
@@ -123,19 +123,19 @@ shut
 cell cascade
 cat >"$units/root.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/false
+Ready=exit
+Stay=yes
+Run=/bin/false
 UNIT
 for i in 1 2 3 4 5 6 7 8; do
     cat >"$units/depend-$i.service" <<UNIT
 [Unit]
-Requires=root.service
+Gate=root.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo depend-$i >>$mark'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo depend-$i >>$mark'
 UNIT
 done
 run_mgr cascade
@@ -157,20 +157,20 @@ shut
 cell waiters
 cat >"$units/late.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=false
-ExecStart=/bin/sh -c 'echo late >>$mark'
+Ready=exit
+Stay=yes
+AtBoot=false
+Run=/bin/sh -c 'echo late >>$mark'
 UNIT
 for i in $(seq 1 16); do
     cat >"$units/wait-$i.service" <<UNIT
 [Unit]
-Requires=late.service
+Gate=late.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo wait-$i >>$mark'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo wait-$i >>$mark'
 UNIT
 done
 run_mgr waiters
@@ -190,43 +190,43 @@ shut
 cell interleaved
 cat >"$units/m5.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo m5 >>$mark'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo m5 >>$mark'
 UNIT
 cat >"$units/m4.service" <<UNIT
 [Unit]
-After=m5.service
+Order=after m5.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo m4 >>$mark'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo m4 >>$mark'
 UNIT
 cat >"$units/m3.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo m3 >>$mark'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo m3 >>$mark'
 UNIT
 cat >"$units/m2.service" <<UNIT
 [Unit]
-After=m3.service
+Order=after m3.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo m2 >>$mark'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo m2 >>$mark'
 UNIT
 cat >"$units/m1.service" <<UNIT
 [Unit]
-Requires=m4.service
-After=m2.service
+Gate=m4.service
+Order=after m2.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo m1 >>$mark'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo m1 >>$mark'
 UNIT
 run_mgr interleaved
 wait_lines 5 "interleaved"

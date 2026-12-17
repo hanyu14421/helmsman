@@ -87,75 +87,75 @@ strays="$!"
 
 cat >"$units/demo.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'while :; do :; done'
+Ready=spawn
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 
 cat >"$units/stubborn.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'while :; do :; done'
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 
 cat >"$units/ghost.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillMode=control-group
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'echo \$\$ > $wrk/ghost.pid; exec sleep 300'
+Run=/bin/sh -c 'echo \$\$ > $wrk/ghost.pid; exec sleep 300'
 UNIT
 
 cat >"$units/patient.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillMode=control-group
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'while :; do :; done'
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 
 cat >"$units/unreadable.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'while :; do :; done'
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 
 # Gone before anyone could look: a stop has nothing to ask about it, and asking
 # anyway is how a /bin/true oneshot used to be reported as a failed join.
 cat >"$units/done.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=no
-ExecStart=/bin/true
+Ready=exit
+Stay=no
+Run=/bin/true
 UNIT
 
 cat >"$units/hardcase.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillMode=control-group
 TimeoutStopSec=200ms
-ExecStart=/bin/sh -c 'echo \$\$ > $wrk/hardcase.pid; trap "" TERM; while :; do sleep 0.05; done'
+Run=/bin/sh -c 'echo \$\$ > $wrk/hardcase.pid; trap "" TERM; while :; do sleep 0.05; done'
 UNIT
 
 cat >"$units/crash.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillMode=control-group
 TimeoutStopSec=1s
-ExecStart=/bin/sh -c 'sleep 301 & while [ ! -f $wrk/crash.go ]; do sleep 0.02; done'
+Run=/bin/sh -c 'sleep 301 & while [ ! -f $wrk/crash.go ]; do sleep 0.02; done'
 UNIT
 
 cat >"$units/a:b.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'while :; do :; done'
+Ready=spawn
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 
 cat >"$units/a_b.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'while :; do :; done'
+Ready=spawn
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 
 ctl_sock=$wrk/control

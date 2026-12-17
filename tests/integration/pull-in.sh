@@ -67,21 +67,21 @@ mark=$wrk/order
 # from the unit directory, and the requirement runs first.
 cat >"$units/dep.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo dep >>$mark'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo dep >>$mark'
 UNIT
 
 cat >"$loose/only.service" <<UNIT
 [Unit]
-Requires=dep.service
+Gate=dep.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo only >>$mark'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo only >>$mark'
 UNIT
 
 has_unit dep.service && fail "dep.service was read before anyone named it"
@@ -101,10 +101,10 @@ wait_for_lines "$mark" 2
 # after boot, and the answer is a start, not "no such unit".
 cat >"$units/late.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo late >>$mark.late'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo late >>$mark.late'
 UNIT
 
 has_unit late.service && fail "late.service was loaded without being named"
@@ -117,30 +117,30 @@ has_unit late.service || fail "the name was read but the unit is not listed"
 # 3. The closure goes as deep as the names do: one start reads the whole chain.
 cat >"$units/head.service" <<UNIT
 [Unit]
-Requires=mid.service
+Gate=mid.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo head >>$mark.chain'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo head >>$mark.chain'
 UNIT
 cat >"$units/mid.service" <<UNIT
 [Unit]
-Requires=tail.service
+Gate=tail.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo mid >>$mark.chain'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo mid >>$mark.chain'
 UNIT
 cat >"$units/tail.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo tail >>$mark.chain'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo tail >>$mark.chain'
 UNIT
 
 has_unit head.service && fail "head.service was loaded without being named"
@@ -159,11 +159,11 @@ sed -n '1p' "$mark.chain" | grep -qx tail ||
 ln -s /dev/null "$units/off.service"
 cat >"$loose/needy.service" <<UNIT
 [Unit]
-Requires=off.service
+Gate=off.service
 
 [Service]
-Type=oneshot
-ExecStart=/bin/true
+Ready=exit
+Run=/bin/true
 UNIT
 
 "$ctl" --socket="$ctl_sock" load "$loose/needy.service" >"$wrk/out" 2>&1 ||

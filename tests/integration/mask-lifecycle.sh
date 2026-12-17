@@ -35,26 +35,26 @@ mkdir -p "$units" "$loose"
 
 cat >"$units/base.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=yes
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+AtBoot=yes
+Run=/bin/true
 UNIT
 cat >"$units/top.service" <<UNIT
 [Unit]
-Requires=base.service
+Gate=base.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/true
 UNIT
 cat >"$units/foo@.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+Run=/bin/true
 UNIT
 
 ctl_sock=$wrk/control
@@ -120,9 +120,9 @@ rm -f "$units/base.service"
 ctl_do reload || fail "reload after unmasking failed: $(cat "$wrk/out")"
 cat >"$units/foo@.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo rewritten'
+Ready=exit
+Stay=yes
+Run=/bin/sh -c 'echo rewritten'
 UNIT
 ctl_do reload || fail "reload of the template failed: $(cat "$wrk/out")"
 grep -qE "^0 new, [1-9][0-9]* updated" "$wrk/out" ||
@@ -143,9 +143,9 @@ grep -q "template foo@.service: gone from disk, unloaded" "$wrk/mgr.log" ||
 # template used to answer "no such unit", because the lookup only knew services.
 cat >"$loose/meal@.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+Run=/bin/true
 UNIT
 ctl_do load "$loose/meal@.service" || fail "loading a template failed: $(cat "$wrk/out")"
 ctl_do unload meal@.service || fail "unloading a template failed: $(cat "$wrk/out")"
@@ -184,20 +184,20 @@ fi
 # "both files are gone" mean "both units are gone".
 cat >"$units/pair_a.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/true
 UNIT
 cat >"$units/pair_b.service" <<UNIT
 [Unit]
-Requires=pair_a.service
+Gate=pair_a.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/true
 UNIT
 ctl_do reload || fail "loading the pair failed: $(cat "$wrk/out")"
 rm -f "$units/pair_a.service" "$units/pair_b.service"
@@ -217,30 +217,30 @@ grep -q "service pair_a.service: kept\|service pair_b.service: kept" \
 # somewhere" drops all three.
 cat >"$units/chain_a.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/true
 UNIT
 cat >"$units/chain_b.service" <<UNIT
 [Unit]
-Requires=chain_a.service
+Gate=chain_a.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/true
 UNIT
 cat >"$units/chain_c.service" <<UNIT
 [Unit]
-Requires=chain_b.service
+Gate=chain_b.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/true
 UNIT
 ctl_do reload || fail "loading the chain failed: $(cat "$wrk/out")"
 rm -f "$units/chain_a.service" "$units/chain_b.service" "$units/chain_c.service"

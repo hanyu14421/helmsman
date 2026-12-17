@@ -36,14 +36,14 @@ fail() {
 units=$wrk/units
 mkdir -p "$units"
 
-# ExecStart= is a working program and an ordinary unit; the refusal comes from
+# Run= is a working program and an ordinary unit; the refusal comes from
 # the directory, which is what makes this start-failed and not exec-failed.
 cat >"$units/bad.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
+Ready=spawn
+AtBoot=no
 RuntimeDirectory=sub
-ExecStart=/bin/true
+Run=/bin/true
 UNIT
 
 cat >"$units/bad.socket" <<UNIT

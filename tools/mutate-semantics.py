@@ -8,7 +8,7 @@ matrix names its cases, so "the suite went red somewhere" is not accepted here.
 A red anywhere else means the mutation is being caught by an accident.
 
   - the rules themselves: leading '-', '%%', a single '%x', a '$x'
-  - the cross-key verdict: Restart=always on Type=oneshot
+  - the cross-key verdict: Restart=always on Ready=exit
   - the last value of a repeated single-value key
   - the ring: kept by the link pass, and carried into the reply of load/start
   - the visibility of warnings: the boot log, and "line 0" never being printed
@@ -37,13 +37,13 @@ MUTATIONS = [
         "oneshot-restarts-forever",
         "src/unit/kind.c",
         'hs_diag_add(diags, 0, HS_DIAG_ERROR,\n'
-        '                    "Restart=always on Type=oneshot:',
+        '                    "Restart=always on Ready=exit:',
         'hs_diag_add(diags, 0, HS_DIAG_WARN,\n'
-        '                    "Restart=always on Type=oneshot:',
+        '                    "Restart=always on Ready=exit:',
         "semantics.sh",
     ),
     (
-        # The prefix is not refused: "ExecStart=-/bin/false" is accepted, and
+        # The prefix is not refused: "Run=-/bin/false" is accepted, and
         # the program is told to run a file called "-/bin/false".
         "dash-prefix-accepted",
         "src/unit/dialect.c",

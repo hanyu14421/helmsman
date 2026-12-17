@@ -32,10 +32,10 @@ mkdir -p "$units"
 # Traps the signal it asked for and leaves cleanly through the trap.
 cat >"$units/quit.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillSignal=SIGQUIT
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'trap "echo quit > $wrk/quit.flag; exit 0" QUIT; while :; do :; done'
+Run=/bin/sh -c 'trap "echo quit > $wrk/quit.flag; exit 0" QUIT; while :; do :; done'
 UNIT
 
 # Does not trap it: the signal ends the process, and the unit called it the
@@ -44,19 +44,19 @@ UNIT
 # reach the SIGKILL escalation and turn this case into a timeout test.
 cat >"$units/dies.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillSignal=SIGQUIT
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'exec sleep 300'
+Run=/bin/sh -c 'exec sleep 300'
 UNIT
 
 # The control: the same trap, the default signal. Its flag must not appear,
 # or the other flag proves nothing about which signal was sent.
 cat >"$units/default.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStopSec=5s
-ExecStart=/bin/sh -c 'trap "echo quit > $wrk/default.flag; exit 0" QUIT; while :; do :; done'
+Run=/bin/sh -c 'trap "echo quit > $wrk/default.flag; exit 0" QUIT; while :; do :; done'
 UNIT
 
 ctl_sock=$wrk/control

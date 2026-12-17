@@ -70,7 +70,7 @@ static void loads_both_keys(void)
 {
     const char *text =
         "[Service]\n"
-        "Type=internal\n"
+        "Ready=none\n"
         "Nice=7\n"
         "OOMScoreAdjust=-500\n";
     struct hs_service_config cfg;
@@ -87,7 +87,7 @@ static void loads_both_keys(void)
  * the kernel's narrower range is clamped. */
 static void rejects_a_value_off_the_scale(void)
 {
-    const char *text = "[Service]\nType=internal\nNice=99999999\n";
+    const char *text = "[Service]\nReady=none\nNice=99999999\n";
     struct hs_service_config cfg;
     struct hs_diag_list diags;
 

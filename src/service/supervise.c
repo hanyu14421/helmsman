@@ -406,7 +406,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     svc->start_post_ran = false;
 
     /* The directories come before the first command that might want them:
-     * RuntimeDirectory= and StateDirectory= exist for ExecStartPre= too. */
+     * RuntimeDirectory= and StateDirectory= exist for RunBefore= too. */
     rc = hs_dirs_prepare(sup, svc);
     /* After the directories, so a file may name $RUNTIME_DIRECTORY that the
      * line just above created, and after Environment=, whose values it wins. */
@@ -448,7 +448,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
 
     if (svc->cfg.exec_start_pre.len > 0) {
         /* Preparation first: the main process must not exist until every
-         * ExecStartPre= has succeeded. The start budget covers this too, so
+         * RunBefore= has succeeded. The start budget covers this too, so
          * the deadline is armed here rather than in spawn_main(). */
         rc = hs_exec_pre_step(svc);
         if (rc < 0) {
@@ -467,13 +467,13 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
 }
 
 
-/* The last step of a stop request: run ExecStop= first when the unit has one,
+/* The last step of a stop request: run RunStop= first when the unit has one,
  * then ask the process to leave. */
 static void begin_stop(struct hs_service *svc)
 {
     pid_t sp = -1;
 
-    /* Type=forking: the pid came out of a file, so it is checked before it is
+    /* Ready=pid: the pid came out of a file, so it is checked before it is
      * used. A stop must not signal a stranger, nor wait out its budget for a
      * process that is already gone. */
     if (hs_forking_stop_if_gone(svc))
@@ -485,7 +485,7 @@ static void begin_stop(struct hs_service *svc)
         return;
     }
     if (svc->cfg.exec_stop)
-        hs_log_errno(HS_LOG_WARN, errno, "service %s: ExecStop did not start",
+        hs_log_errno(HS_LOG_WARN, errno, "service %s: RunStop did not start",
                      svc->name);
     {
         int rc = hs_service_send_stop_signal(svc, svc->cfg.kill_signal, false);
@@ -503,7 +503,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 
     if (!sup || !svc)
         return -EINVAL;
-    /* An ExecStop= is already the stop. A second request -- a client, then a
+    /* An RunStop= is already the stop. A second request -- a client, then a
      * shutdown pass -- must join it, not spawn a second command and forget the
      * first one's pid: that pid would be reaped as somebody else's child, and
      * the service would get two shutdown scripts racing on the same files. */
@@ -532,7 +532,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         svc->start_post_done = svc->cfg.exec_start_post.len;
         if (kill(svc->start_post_pid, SIGKILL) != 0 && errno != ESRCH)
             hs_log_errno(HS_LOG_WARN, errno,
-                         "service %s: cannot end its ExecStartPost",
+                         "service %s: cannot end its RunAfter",
                          svc->name);
     }
     /* An explicit stop clears the restart history: the next failure starts
@@ -543,7 +543,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
         return 0;
 
     /* A unit can be started without a process: a oneshot that stayed up with
-     * RemainAfterExit=. Its ExecStop= is the only thing that undoes it, so it
+     * Stay=. Its RunStop= is the only thing that undoes it, so it
      * still has to run -- there is just no main process to signal after. */
     was_started = svc->rt.state == HS_SVC_STARTED;
     /* The unit past this line is stopped or starting to be: staying up or not
@@ -575,14 +575,14 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
     hs_forking_stop_before_adopt(svc);
     if (svc->pid <= 0) {
         if (svc->pre_pid > 0) {
-            /* The start never reached the main process: an ExecStartPre=
+            /* The start never reached the main process: an RunBefore=
              * command is what is running. End it, and mark the list spent so
              * its exit cannot advance a unit that is already stopping. */
             svc->pre_abandoned = true;
             svc->pre_done = svc->cfg.exec_start_pre.len;
             if (kill(svc->pre_pid, SIGKILL) != 0 && errno != ESRCH)
                 hs_log_errno(HS_LOG_WARN, errno,
-                             "service %s: cannot end its ExecStartPre",
+                             "service %s: cannot end its RunBefore",
                              svc->name);
         }
         if (was_started && svc->cfg.exec_stop) {
@@ -595,7 +595,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
                 return 0;
             }
             hs_log_errno(HS_LOG_WARN, errno,
-                         "service %s: ExecStop did not start", svc->name);
+                         "service %s: RunStop did not start", svc->name);
         }
         /* Nothing was spawned (internal, or a start that failed early). The
          * stop is still a stop, and it goes through the same tail as a reaped

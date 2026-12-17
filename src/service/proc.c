@@ -457,7 +457,7 @@ static int spawn_cmd(const struct hs_service_config *cfg,
             hs_child_fail(err[1], errno);
         /* The mask belongs to the process, not to the exec: set it while the
          * child is still the only thing that exists, so every file the
-         * service creates -- including the ones ExecStartPre= makes -- is
+         * service creates -- including the ones RunBefore= makes -- is
          * created under it. */
         if (cfg->umask_mode != HS_UMASK_UNSET)
             (void)umask((mode_t)cfg->umask_mode);
@@ -617,7 +617,7 @@ int hs_proc_spawn(const struct hs_service_config *cfg, const char *name,
                      NULL, 0, pid_out, NULL, -1, NULL);
 }
 
-/* ExecStop= and ExecReload= run outside the unit's scope on purpose: they are
+/* RunStop= and RunReload= run outside the unit's scope on purpose: they are
  * the manager's own hands, and a scope that is about to be killed must not
  * hold them. */
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
@@ -639,7 +639,7 @@ int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
 }
 
 /*
- * One ExecStartPre= line, split here because the list is a plain string
+ * One RunBefore= line, split here because the list is a plain string
  * vector and a command that never runs has no reason to hold an argv. Same
  * environment, working directory and StandardOutput= as the service: a
  * preparation step that could not see the world the service sees would be a

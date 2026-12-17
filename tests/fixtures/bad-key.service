@@ -1,4 +1,4 @@
 [Service]
-Type=simple
-ExecStart=/bin/true
-ExeStart=/bin/false
+Ready=spawn
+Run=/bin/true
+Runn=/bin/false

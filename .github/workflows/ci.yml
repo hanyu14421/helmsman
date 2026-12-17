@@ -203,7 +203,7 @@ jobs:
         shell: bash
         # The field table owns each divergent key's origin and one-sentence
         # difference; DESIGN restates it. Drift between the two is how
-        # `Requires=` came to be described as "the same as systemd" when it is
+        # `Gate=` came to be described as "the same as systemd" when it is
         # not. See tools/check-semantics-doc.py.
         run: python3 tools/check-semantics-doc.py
 
@@ -325,7 +325,7 @@ jobs:
 
       - name: Require every forking mutation to be caught
         shell: bash
-        # Eleven mutations of Type=forking, spread over four files. This one has
+        # Eleven mutations of Ready=pid, spread over four files. This one has
         # two judges: test-forking answers for the parsers and the identity
         # comparison, and only a mutation it lets through costs a manager start
         # of tests/integration/forking.sh. Same verdict: a survivor is a hole,
@@ -352,8 +352,8 @@ jobs:
 
       - name: Require every round-7 mutation to be caught
         shell: bash
-        # Three mutations of the waiting rules: a template's Requires= walked,
-        # a failed requirement failing its waiters, and After= actually holding
+        # Three mutations of the waiting rules: a template's Gate= walked,
+        # a failed requirement failing its waiters, and Order=after  actually holding
         # a unit back. Two judges: template-deps.sh and gate-stress.sh.
         run: python3 tools/mutate-round7.py
 
@@ -381,7 +381,7 @@ jobs:
 
       - name: Require every chain mutation to be caught
         shell: bash
-        # Requires= and Wants= are flattened through chains at load time; a
+        # Gate= and Ask= are flattened through chains at load time; a
         # dropped link starts a unit whose requirement is not running, and
         # chain.sh is the judge that notices.
         run: python3 tools/mutate-chain.py
@@ -394,6 +394,14 @@ jobs:
         # silence is what this batch exists to remove, so a survivor here is a
         # warning nobody would ever read.
         run: python3 tools/mutate-semantics.py
+
+      - name: Require every rename mutation to be caught
+        shell: bash
+        # Five mutations of the rename and of `--migrate`: the value table, the
+        # direction word, the [Mount] exception, the length test, and the
+        # pointer in the refusal. The last one is only visible to an operator,
+        # so the judge is migrate.sh and not a unit test.
+        run: python3 tools/mutate-migrate.py
 
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)

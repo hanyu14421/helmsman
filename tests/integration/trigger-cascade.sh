@@ -50,9 +50,9 @@ mkdir -p "$units" || fail "cannot create $units"
 # must not start through, and a queue that must be cancellable inside.
 cat >"$units/stub.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/stub.pid; while :; do sleep 0.2; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/stub.pid; while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 
@@ -63,18 +63,18 @@ cat >"$units/fail1.service" <<UNIT
 OnFailure=held.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 3'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 3'
 UNIT
 cat >"$units/held.service" <<UNIT
 [Unit]
 Conflicts=stub.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'while :; do sleep 0.2; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 
@@ -85,15 +85,15 @@ cat >"$units/fail2.service" <<UNIT
 OnFailure=revive.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 3'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 3'
 UNIT
 cat >"$units/revive.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'test -e @WRK@/revived && exec sleep 300; touch @WRK@/revived; exit 7'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'test -e @WRK@/revived && exec sleep 300; touch @WRK@/revived; exit 7'
 UNIT
 
 # 3. Two names, two lines, two starts. A parser that keeps one is what this
@@ -104,21 +104,21 @@ OnFailure=one.service
 OnFailure=two.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 3'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 3'
 UNIT
 cat >"$units/one.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/two.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # 4. The trigger's start is taken back: fail4 fails, `cancelled.service` is held
@@ -129,9 +129,9 @@ cat >"$units/fail4.service" <<UNIT
 OnFailure=cancelled.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 3'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 3'
 UNIT
 cat >"$units/cancelled.service" <<UNIT
 [Unit]
@@ -139,15 +139,15 @@ Conflicts=stub.service
 OnFailure=witness.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 5'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 5'
 UNIT
 cat >"$units/witness.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # No `sed -i`: BSD sed reads the suffix straight after -i as the backup suffix

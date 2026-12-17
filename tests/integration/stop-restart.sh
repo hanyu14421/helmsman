@@ -37,10 +37,10 @@ mkdir -p "$units"
 # stop asked it to, but it is still a failure.
 cat >"$units/grumpy.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 Restart=on-failure
 RestartSec=50ms
-ExecStart=/bin/sh -c 'trap "exit 3" TERM; while :; do :; done'
+Run=/bin/sh -c 'trap "exit 3" TERM; while :; do :; done'
 TimeoutStopSec=5s
 UNIT
 
@@ -48,10 +48,10 @@ UNIT
 # either -- Restart=always must still respect the request.
 cat >"$units/polite.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 Restart=always
 RestartSec=50ms
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do :; done'
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do :; done'
 TimeoutStopSec=5s
 UNIT
 

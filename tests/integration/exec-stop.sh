@@ -1,5 +1,5 @@
 #!/bin/sh
-# ExecStop runs before the signal, not after it: the file it writes has to be
+# RunStop runs before the signal, not after it: the file it writes has to be
 # complete while the service is still running, and the service's own SIGTERM
 # handler appends after it.
 set -eu
@@ -28,10 +28,10 @@ chmod +x "$wrk/svc.sh"
 
 cat > "$wrk/slow.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh $wrk/svc.sh $wrk/order.out
-ExecStop=/bin/sh -c "printf 'stop\n' >> $wrk/order.out"
+Ready=spawn
+AtBoot=false
+Run=/bin/sh $wrk/svc.sh $wrk/order.out
+RunStop=/bin/sh -c "printf 'stop\n' >> $wrk/order.out"
 UNIT
 
 sock=$wrk/control
@@ -49,7 +49,7 @@ done
 "$ctl" --socket="$sock" start slow >"$wrk/out" 2>&1 || fail "start failed"
 "$ctl" --socket="$sock" status slow >"$wrk/st" 2>&1 || fail "status failed"
 grep -q "started" "$wrk/st" || fail "the service did not start"
-[ -f "$wrk/order.out" ] && fail "ExecStop ran before the stop request"
+[ -f "$wrk/order.out" ] && fail "RunStop ran before the stop request"
 
 "$ctl" --socket="$sock" stop slow >"$wrk/out" 2>&1 || fail "stop failed"
 
@@ -62,18 +62,18 @@ while :; do
     sleep 0.05
 done
 
-[ -f "$wrk/order.out" ] || fail "ExecStop never ran"
+[ -f "$wrk/order.out" ] || fail "RunStop never ran"
 got=$(cat "$wrk/order.out")
 # sh's printf/cat both end the line; compare as text, not bytes.
 [ "$got" = "$(printf 'stop\nterm')" ] ||
-    fail "ExecStop and SIGTERM ran in the wrong order: $(printf '%s' "$got" | tr '\n' ' ')"
+    fail "RunStop and SIGTERM ran in the wrong order: $(printf '%s' "$got" | tr '\n' ' ')"
 
-# A unit without ExecStop still stops: the signal path is unchanged.
+# A unit without RunStop still stops: the signal path is unchanged.
 cat > "$wrk/plain.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sleep 30
+Ready=spawn
+AtBoot=false
+Run=/bin/sleep 30
 UNIT
 "$ctl" --socket="$sock" load "$wrk/plain.service" >"$wrk/out" 2>&1 ||
     fail "load failed"

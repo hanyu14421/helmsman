@@ -3,6 +3,7 @@
 #include "helmsman/unit.h"
 
 #include "helmsman/compat.h"
+#include "helmsman/str.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -165,11 +166,10 @@ bool hs_value_unit_name_ok(const char *name)
 bool hs_field_names_units(const struct hs_field *field)
 {
     static const char *const names[] = {
-        "Requires", "BindsTo", "PartOf", "Wants", "Depends-ms", "After",
-        "Before", "WantedBy", "Chain-to",
+        "Gate", "Bound", "Follow", "Ask", "Reach", "WantedBy", "Chain-to",
         /* The keys that name a unit without being edges: a conflict, a trigger
          * and a socket's service are all names the loader will later look up,
-         * so a '/' in one of them is the same typo as a '/' in Requires=. */
+         * so a '/' in one of them is the same typo as a '/' in Gate=. */
         "Conflicts", "OnFailure", "OnSuccess",
     };
     size_t i;
@@ -179,4 +179,64 @@ bool hs_field_names_units(const struct hs_field *field)
             return true;
     }
     return false;
+}
+
+/*
+ * Order= is the one key whose value is a sentence: a direction word, then the
+ * names it applies to, and it may switch direction in the same line. Each word
+ * appends, so `Order=after a` on one line and `Order=after b` on the next mean
+ * what one line saying both means -- unlike the scalar keys, a second Order=
+ * line is not a correction.
+ *
+ * Nothing here gates anything. The lists are preferences read when two units
+ * are both ready to move; that is why a ring of them is tolerated at load time
+ * (see Order rings in DESIGN) and a ring of Gate= is not.
+ */
+int hs_value_order(struct hs_service_config *cfg, const char *value,
+                   unsigned lineno, struct hs_diag_list *diags)
+{
+    char copy[1024];
+    char *word;
+    struct hs_strvec *to = NULL;
+    size_t n = strlen(value);
+
+    if (n >= sizeof copy) {
+        hs_diag_add(diags, lineno, HS_DIAG_ERROR, "Order= is too long",
+                    "one Order= line holds up to 1023 characters; split it");
+        return -EINVAL;
+    }
+    memcpy(copy, value, n + 1);
+
+    for (word = strtok(copy, " ,\t"); word != NULL;
+         word = strtok(NULL, " ,\t")) {
+        if (strcmp(word, "after") == 0) {
+            to = &cfg->after;
+            continue;
+        }
+        if (strcmp(word, "before") == 0) {
+            to = &cfg->before;
+            continue;
+        }
+        if (to == NULL) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "Order= names a direction first",
+                        "write Order=after <unit> or Order=before <unit>");
+            return -EINVAL;
+        }
+        if (!hs_value_unit_name_ok(word)) {
+            hs_diag_add(diags, lineno, HS_DIAG_ERROR,
+                        "not a valid unit name",
+                        "a name is non-empty, has no '/', and does not start "
+                        "with '.' or '@'");
+            return -EINVAL;
+        }
+        if (hs_strvec_push_dup(to, word) != 0)
+            return -ENOMEM;
+    }
+    if (to == NULL) {
+        hs_diag_add(diags, lineno, HS_DIAG_ERROR, "Order= names nothing",
+                    "write Order=after <unit> or Order=before <unit>");
+        return -EINVAL;
+    }
+    return 0;
 }

@@ -201,6 +201,6 @@ void hs_unit_check_mount_name(const struct hs_service_config *cfg,
     (void)snprintf(note, sizeof(note), "rename it to %s", want);
     hs_diag_add(diags, 0, HS_DIAG_ERROR,
                 "the unit name and the path it names must be the same fact: "
-                "the name is what Requires= and Wants= refer to",
+                "the name is what Gate= and Ask= refer to",
                 note);
 }

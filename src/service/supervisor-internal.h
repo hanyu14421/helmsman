@@ -40,7 +40,7 @@ void hs_service_watchdog_clear(struct hs_service *svc);
 void hs_service_watchdog_expire(struct hs_loop *loop, void *user);
 
 /* The second half of a start, in supervise.c: everything from the readiness
- * channel to the fork. hs_supervisor_start() runs ExecStartPre= first and
+ * channel to the fork. hs_supervisor_start() runs RunBefore= first and
  * arrives here when the list is spent. */
 int hs_supervisor_spawn_main(struct hs_service *svc);
 
@@ -53,7 +53,7 @@ struct hs_service *service_by_stop_post_pid(struct hs_supervisor *sup,
 struct hs_service *service_by_start_post_pid(struct hs_supervisor *sup,
                                              pid_t pid);
 
-/* ExecStartPost=, in start-post.c: the head of a start, once per generation.
+/* RunAfter=, in start-post.c: the head of a start, once per generation.
  * hs_start_post_begin() returns 1 while a command runs (the start is not
  * finished), 0 when there is nothing to do, and <0 when none could be
  * created -- a failed start, which callers must pass to hs_start_post_fail()
@@ -64,21 +64,21 @@ void hs_start_post_exit(struct hs_service *svc, int status);
 
 /* A one-shot whose process has exited: "started" if it succeeded and is meant
  * to stay, "stopped"/"failed" otherwise. Both the direct reap path and the
- * ExecStartPost= tail end here, so there is one answer, not two. */
+ * RunAfter= tail end here, so there is one answer, not two. */
 int hs_oneshot_done(struct hs_service *svc, const struct hs_svc_status *st);
 
-/* ExecReload= (reload.c): the exit that decides nothing. */
+/* RunReload= (reload.c): the exit that decides nothing. */
 void hs_reload_exit(struct hs_service *svc, int status);
 struct hs_service *service_by_reload_pid(struct hs_supervisor *sup,
                                          pid_t pid);
 void hs_start_post_fail(struct hs_service *svc, const struct hs_svc_status *st);
 
-/* The non-service children a reap can see, in reap-aux.c: an ExecStop=, an
- * ExecStartPre=, an ExecStopPost= or an ExecStartPost= command left. Returns
+/* The non-service children a reap can see, in reap-aux.c: an RunStop=, an
+ * RunBefore=, an RunStopPost= or an RunAfter= command left. Returns
  * true when the pid was one of them and has been dealt with. */
 bool hs_reap_aux(struct hs_supervisor *sup, pid_t pid, int status);
 
-/* ExecStopPost=, in stop-post.c: the tail of a stop, once per generation. */
+/* RunStopPost=, in stop-post.c: the tail of a stop, once per generation. */
 void hs_stop_post_begin(struct hs_service *svc);
 int hs_stop_post_step(struct hs_service *svc);
 void hs_stop_post_exit(struct hs_service *svc, int status);
@@ -99,7 +99,7 @@ struct hs_template *hs_supervisor_find_template(struct hs_supervisor *sup,
 /* Drop a template: no new instances, running ones keep their clone. */
 void hs_supervisor_forget_template(struct hs_supervisor *sup, const char *name);
 
-/* ExecStartPre=, in exec-pre.c: one child at a time, in order. */
+/* RunBefore=, in exec-pre.c: one child at a time, in order. */
 int hs_exec_pre_step(struct hs_service *svc);
 void hs_exec_pre_exit(struct hs_service *svc, int status);
 
@@ -207,7 +207,7 @@ int hs_supervisor_replace_file(struct hs_supervisor *sup,
                                size_t cap);
 
 /*
- * Defined in forking.c: Type=forking. The launcher's exit is not the unit's,
+ * Defined in forking.c: Ready=pid. The launcher's exit is not the unit's,
  * so it is read here before the ordinary reap logic rather than inside it.
  * Returns true when the exit was the launcher's and has been answered.
  */
@@ -272,7 +272,7 @@ int hs_capture_attach(struct hs_service *svc, int fd);
 void hs_capture_close(struct hs_service *svc);
 size_t hs_capture_tail(struct hs_service *svc, char *buf, size_t cap);
 
-/* Defined in notify.c: the Type=notify readiness channel. open() binds the
+/* Defined in notify.c: the Ready=notify readiness channel. open() binds the
  * path before the fork, watch() hooks the fd into the loop after it, and
  * close() is safe to call at any point (it is also the cleanup after a failed
  * start). */

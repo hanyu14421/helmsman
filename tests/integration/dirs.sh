@@ -2,7 +2,7 @@
 # RuntimeDirectory= / StateDirectory=: directories the unit is given, not
 # directories it has to make for itself.
 #
-# What must hold: they exist before ExecStartPre= runs; the service learns the
+# What must hold: they exist before RunBefore= runs; the service learns the
 # absolute path from $RUNTIME_DIRECTORY / $STATE_DIRECTORY; the runtime ones
 # are gone after the unit stops, the state ones are not; a name that is not
 # relative and clean is refused with a line number.
@@ -49,49 +49,49 @@ units=$wrk/units
 mkdir -p "$units" "$run" "$state" "$cache" "$logs"
 cat >"$units/app.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 RuntimeDirectory=app app/sub
 RuntimeDirectoryMode=0750
 StateDirectory=app
 CacheDirectory=cache/app
 LogsDirectory=log/app
-ExecStartPre=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >"\$d/pre"'
-ExecStart=/bin/sh -c 'printf "%s\\n" "\$RUNTIME_DIRECTORY" >$wrk/runtime.env; printf "%s\\n" "\$STATE_DIRECTORY" >$wrk/state.env; printf "%s\\n" "\$CACHE_DIRECTORY" >$wrk/cache.env; printf "%s\\n" "\$LOGS_DIRECTORY" >$wrk/logs.env; trap "exit 0" TERM; while :; do sleep 1; done'
+RunBefore=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >"\$d/pre"'
+Run=/bin/sh -c 'printf "%s\\n" "\$RUNTIME_DIRECTORY" >$wrk/runtime.env; printf "%s\\n" "\$STATE_DIRECTORY" >$wrk/state.env; printf "%s\\n" "\$CACHE_DIRECTORY" >$wrk/cache.env; printf "%s\\n" "\$LOGS_DIRECTORY" >$wrk/logs.env; trap "exit 0" TERM; while :; do sleep 1; done'
 UNIT
 
 # A restart is not a stop: the unit never went down, so its runtime
 # directory must keep what the last generation left there.
 cat >"$units/keeper.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
+Ready=spawn
+AtBoot=no
 RuntimeDirectory=keeper
 Restart=always
-ExecStart=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; if [ -f "\$d/first" ]; then echo yes >$wrk/kept; else : >"\$d/first"; exit 1; fi; trap "exit 0" TERM; while :; do sleep 1; done'
+Run=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; if [ -f "\$d/first" ]; then echo yes >$wrk/kept; else : >"\$d/first"; exit 1; fi; trap "exit 0" TERM; while :; do sleep 1; done'
 UNIT
 
 cat >"$units/late.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
+Ready=spawn
+AtBoot=no
 RuntimeDirectory=late
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStopPost=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >$wrk/late.seen'
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunStopPost=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >$wrk/late.seen'
 UNIT
 # The two link units are loaded when the manager starts, so they exist already.
 cat >"$units/evil.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
+Ready=spawn
+AtBoot=no
 RuntimeDirectory=evil/sub
-ExecStart=/bin/true
+Run=/bin/true
 UNIT
 cat >"$units/link.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
+Ready=spawn
+AtBoot=no
 RuntimeDirectory=link/sub
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
 UNIT
 
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/ctl.sock" \
@@ -116,9 +116,9 @@ wait_state app.service started
 mode=$(stat -c %a "$run/app" 2>/dev/null || stat -f %Lp "$run/app")
 [ "$mode" = "750" ] || fail "1: mode is $mode, want 750"
 
-# 2: ExecStartPre= could already see the directory, and the service sees the
+# 2: RunBefore= could already see the directory, and the service sees the
 #    same path in its environment.
-[ -f "$run/app/pre" ] || fail "2: ExecStartPre= did not see \$RUNTIME_DIRECTORY"
+[ -f "$run/app/pre" ] || fail "2: RunBefore= did not see \$RUNTIME_DIRECTORY"
 [ "$(cat "$wrk/runtime.env")" = "$run/app:$run/app/sub" ] ||
     fail "2: \$RUNTIME_DIRECTORY was '$(cat "$wrk/runtime.env")'"
 [ "$(cat "$wrk/state.env")" = "$state/app" ] ||
@@ -152,9 +152,9 @@ wait_state app.service stopped
 for bad in "/etc/passwd" "../escape" "." "a/." "a:b"; do
     cat >"$wrk/bad.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 RuntimeDirectory=$bad
-ExecStart=/bin/true
+Run=/bin/true
 UNIT
     if "$chk" "$wrk/bad.service" >"$wrk/chk.out" 2>&1; then
         fail "4: $bad was accepted"
@@ -176,15 +176,15 @@ done
     fail "5: the restart removed the runtime directory"
 "$ctl" --socket="$wrk/ctl.sock" stop keeper.service >/dev/null || fail "5: stop"
 
-# 6: with ExecStopPost= configured the removal waits for it -- the cleanup can
+# 6: with RunStopPost= configured the removal waits for it -- the cleanup can
 #    still see the directory, and the directory is gone once it is done.
 "$ctl" --socket="$wrk/ctl.sock" start late.service >/dev/null || fail "6: start"
 wait_state late.service started
 [ -d "$run/late" ] || fail "6: $run/late was not created"
 "$ctl" --socket="$wrk/ctl.sock" stop late.service >/dev/null || fail "6: stop"
 wait_state late.service stopped
-[ -f "$wrk/late.seen" ] || fail "6: ExecStopPost= did not see its directory"
-[ -e "$run/late" ] && fail "6: the runtime directory outlived ExecStopPost="
+[ -f "$wrk/late.seen" ] || fail "6: RunStopPost= did not see its directory"
+[ -e "$run/late" ] && fail "6: the runtime directory outlived RunStopPost="
 
 # 7: a symlink planted in the middle of a name is not followed. Creating
 #    evil/sub would land outside the root, so the level below the link must not

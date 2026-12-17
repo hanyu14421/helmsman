@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Break Type=forking on purpose and check that the suite notices.
+"""Break Ready=pid on purpose and check that the suite notices.
 
 The unit suite can only be said to cover a decision if a wrong decision fails
 it. `mutate-state.py` does this for the transition table with a single binary;

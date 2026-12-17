@@ -21,16 +21,16 @@ fail() {
 
 cat > "$wrk/chatty.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
+Ready=exit
+AtBoot=false
 StandardOutput=pipe
-ExecStart=/bin/sh -c "printf 'one\ntwo\n'; printf 'err\n' >&2"
+Run=/bin/sh -c "printf 'one\ntwo\n'; printf 'err\n' >&2"
 UNIT
 
 cat > "$wrk/quiet.service" <<UNIT
 [Service]
-Type=internal
-AutoStart=false
+Ready=none
+AtBoot=false
 UNIT
 
 sock=$wrk/control

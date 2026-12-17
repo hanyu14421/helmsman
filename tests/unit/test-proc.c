@@ -122,7 +122,7 @@ static void test_stop_command(void)
     hs_service_config_init(&cfg);
     cfg.exec_start = hs_strdup("/bin/sleep 30");
     HS_REQUIRE(cfg.exec_start != NULL);
-    /* No ExecStop=: the caller gets an errno, not a spawn of the wrong line. */
+    /* No RunStop=: the caller gets an errno, not a spawn of the wrong line. */
     HS_EQ_I64(hs_proc_spawn_stop(&cfg, "test", NULL, &pid), -EINVAL);
 
     cfg.exec_stop = hs_strdup("/bin/true");

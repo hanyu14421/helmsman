@@ -1,5 +1,5 @@
 /*
- * ExecStartPre=: commands that run, in order, before the service's own
+ * RunBefore=: commands that run, in order, before the service's own
  * process. Each is a separate child of PID 1 with the service's environment
  * and working directory -- "prepare the ground" means exactly what it says --
  * and each is waited for asynchronously, because a blocking wait in PID 1 is a
@@ -28,7 +28,7 @@ static void fail_start(struct hs_service *svc,
     svc->pre_done = 0;
     hs_service_after_stop(svc);
     if (rc != 0)
-        hs_log_errno(HS_LOG_ERR, -rc, "service %s: ExecStartPre failed",
+        hs_log_errno(HS_LOG_ERR, -rc, "service %s: RunBefore failed",
                      svc->name);
 }
 
@@ -53,7 +53,7 @@ int hs_exec_pre_step(struct hs_service *svc)
     return 0;
 }
 
-/* An ExecStartPre= child exited: either the next one starts, or the main
+/* An RunBefore= child exited: either the next one starts, or the main
  * process does, or the start is over before it began. */
 void hs_exec_pre_exit(struct hs_service *svc, int status)
 {
@@ -68,7 +68,7 @@ void hs_exec_pre_exit(struct hs_service *svc, int status)
 
     if (st.exit_code != 0 || st.term_signal != 0) {
         hs_log(HS_LOG_WARN,
-               "service %s: ExecStartPre exited (%s%d), not starting it",
+               "service %s: RunBefore exited (%s%d), not starting it",
                svc->name, st.term_signal ? "signal " : "status ",
                st.term_signal ? st.term_signal : st.exit_code);
         fail_start(svc, &st, 0);

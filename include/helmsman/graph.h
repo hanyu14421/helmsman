@@ -6,8 +6,8 @@
  * without a supervisor, and so that PID 1 and the offline checker ask the very
  * same question of the very same code.
  *
- * Edge direction is always "from must be up before to". Requires=/After= are
- * therefore the same edge with a different kind, and Before= is stored as the
+ * Edge direction is always "from must be up before to". Gate=/Order=after  are
+ * therefore the same edge with a different kind, and Order=before  is stored as the
  * reversed edge.
  */
 #ifndef HELMSMAN_GRAPH_H
@@ -16,11 +16,11 @@
 #include "helmsman/compat.h"
 
 enum hs_edge_kind {
-    HS_EDGE_ORDER = 0,  /* After= / Before=: ordering only, no dependency */
-    HS_EDGE_HARD,       /* Requires=: start it, or do not start at all */
-    HS_EDGE_MILESTONE,  /* Depends-ms=: it must reach started once; later
+    HS_EDGE_ORDER = 0,  /* Order=after  / Order=before : ordering only, no dependency */
+    HS_EDGE_HARD,       /* Gate=: start it, or do not start at all */
+    HS_EDGE_MILESTONE,  /* Reach=: it must reach started once; later
                            failure does not affect us */
-    HS_EDGE_SOFT,       /* Wants=: try it, ignore its failure */
+    HS_EDGE_SOFT,       /* Ask=: try it, ignore its failure */
 };
 
 #define HS_GRAPH_NAME_MAX 64

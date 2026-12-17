@@ -3,10 +3,10 @@
 
 Three rules that only exist when more than one unit is waiting:
 
-  - a template's Requires=/After= belong to the template, not to the first
+  - a template's Gate=/Order=after  belong to the template, not to the first
     instance that happens to be cloned from it
   - a requirement that failed fails everyone who waited on it
-  - a unit held back by After= is not started by the same notify pass that
+  - a unit held back by Order=after  is not started by the same notify pass that
     releases it
 
   survived   the suite stayed green, so the rule is not pinned.
@@ -52,7 +52,7 @@ MUTATIONS = [
         "gate-stress.sh+deps-stress.sh",
     ),
     (
-        # After= read and ignored: the ordering hold never parks anybody.
+        # Order=after  read and ignored: the ordering hold never parks anybody.
         "ordering-hold-ignored",
         "src/service/gate.c",
         "        if (ordering_hold(svc->ord[i]))",

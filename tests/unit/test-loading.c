@@ -21,8 +21,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define TEXT_INTERNAL "[Service]\nType=internal\n"
-#define TEXT_BAD "[Service]\nType=sideways\n"
+#define TEXT_INTERNAL "[Service]\nReady=none\n"
+#define TEXT_BAD "[Service]\nReady=sideways\n"
 
 struct fixture {
     struct hs_loop *loop;
@@ -132,7 +132,7 @@ static void test_unload_refusals(void)
 
     /* A unit anything still names stays: dropping it would leave an edge
      * pointing at freed memory. */
-    HS_EQ_ERR(load(&f, "b.service", "[Unit]\nRequires=a\n[Service]\nType=internal\n",
+    HS_EQ_ERR(load(&f, "b.service", "[Unit]\nGate=a\n[Service]\nReady=none\n",
                    err, sizeof(err)), 0);
     HS_EQ_ERR(hs_supervisor_unload(f.sup, "a", err, sizeof(err)), EBUSY);
     HS_EQ_STR(err, "still required by another unit");
@@ -154,7 +154,7 @@ static void test_missing_requirement_revives(void)
         return;
     /* B first, while its requirement does not exist. */
     HS_EQ_ERR(load(&f, "b.service",
-                   "[Unit]\nRequires=a\n[Service]\nType=internal\n", err,
+                   "[Unit]\nGate=a\n[Service]\nReady=none\n", err,
                    sizeof(err)),
               0);
     b = hs_supervisor_find(f.sup, "b");
@@ -222,10 +222,10 @@ static void test_template_stdin_warning(void)
 {
     struct fixture f;
     struct hs_diag_list diags;
-    const char *tmpl = "[Service]\nType=simple\n"
+    const char *tmpl = "[Service]\nReady=spawn\n"
                        "StandardInput=file:/etc/answers\n"
-                       "ExecStart=/bin/true\n";
-    const char *plain = "[Service]\nType=internal\n"
+                       "Run=/bin/true\n";
+    const char *plain = "[Service]\nReady=none\n"
                         "StandardInput=file:/etc/answers\n";
 
     if (!fixture_open(&f))
@@ -256,7 +256,7 @@ static void test_template_lifecycle(void)
 {
     struct fixture f;
     char err[128];
-    const char *tmpl = "[Service]\nType=simple\nExecStart=/bin/true\n";
+    const char *tmpl = "[Service]\nReady=spawn\nRun=/bin/true\n";
 
     if (!fixture_open(&f))
         return;
@@ -279,7 +279,7 @@ static void test_template_lifecycle(void)
     fixture_close(&f);
 }
 
-/* A template's Requires= is the instance's Requires=.
+/* A template's Gate= is the instance's Gate=.
  *
  * Before the link pass in instantiate, an accepted connection ran regardless of
  * what the template named: the instance was started with hs_supervisor_start()
@@ -290,8 +290,8 @@ static void test_instance_inherits_deps(void)
 {
     struct fixture f;
     char err[128];
-    const char *tmpl = "[Unit]\nRequires=db.service\n[Service]\nType=simple\n"
-                       "ExecStart=/bin/true\n";
+    const char *tmpl = "[Unit]\nGate=db.service\n[Service]\nReady=spawn\n"
+                       "Run=/bin/true\n";
 
     if (!fixture_open(&f))
         return;
@@ -323,9 +323,9 @@ static void test_self_reference_refused(void)
     struct fixture f;
     char err[128];
     const char *self_conflict = "[Unit]\nConflicts=self.service\n"
-                                "[Service]\nType=internal\n";
+                                "[Service]\nReady=none\n";
     const char *self_after = "[Unit]\nAfter=self2.service\n"
-                             "[Service]\nType=internal\n";
+                             "[Service]\nReady=none\n";
 
     if (!fixture_open(&f))
         return;
@@ -344,8 +344,8 @@ static void test_restart_limit_floor(void)
 {
     struct fixture f;
     char err[128];
-    const char *bad = "[Service]\nType=internal\nRestartLimit=-5\n";
-    const char *minus_one = "[Service]\nType=internal\nRestartLimit=-1\n";
+    const char *bad = "[Service]\nReady=none\nRestartLimit=-5\n";
+    const char *minus_one = "[Service]\nReady=none\nRestartLimit=-1\n";
 
     if (!fixture_open(&f))
         return;

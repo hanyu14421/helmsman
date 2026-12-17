@@ -73,6 +73,7 @@ core_sources = files(
   'unit/clone.c',
   'unit/escape.c',
   'unit/field.c',
+  'unit/migrate.c',
   'unit/mount-kind.c',
   'unit/section.c',
   'unit/status-set.c',

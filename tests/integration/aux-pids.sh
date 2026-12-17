@@ -2,7 +2,7 @@
 # Every child a unit can own, audited from the outside.
 #
 # A unit owns five kinds of process: the service itself, and the four commands
-# that bracket it (ExecStartPre, ExecStartPost, ExecStop, ExecStopPost). Each
+# that bracket it (RunBefore, RunAfter, RunStop, RunStopPost). Each
 # needs a cancel path -- a second stop, and a forced shutdown -- and each cancel
 # path has to leave nothing running behind it. These tests are the ones that
 # notice when one of the five is forgotten.
@@ -111,16 +111,16 @@ wait_state_any() {
     done
 }
 
-# --- 1. a second stop joins the ExecStop= that is already running -----------
+# --- 1. a second stop joins the RunStop= that is already running -----------
 # Two shutdown scripts on one service is not a slower stop, it is two programs
 # editing the same files -- and the pid of the first one is forgotten, so its
 # exit is reaped as an unknown child.
 mkdir -p "$wrk/stoponce-units"
 cat >"$wrk/stoponce-units/once.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStop=/bin/sh -c 'echo x >>$wrk/stops; echo \$\$ >>$wrk/stoppids; exec sleep 0.4'
+Ready=spawn
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunStop=/bin/sh -c 'echo x >>$wrk/stops; echo \$\$ >>$wrk/stoppids; exec sleep 0.4'
 TimeoutStopSec=5s
 UNIT
 mgr_start stoponce
@@ -133,27 +133,27 @@ sleep 0.1
     fail "the second stop was refused"
 wait_state once.service stopped
 [ "$(wc -l <"$wrk/stops")" -eq 1 ] ||
-    fail "the second stop spawned another ExecStop: $(cat "$wrk/stops")"
-# The ExecStop= command's own pid must never be reported as a stranger. Since
+    fail "the second stop spawned another RunStop: $(cat "$wrk/stops")"
+# The RunStop= command's own pid must never be reported as a stranger. Since
 # the manager became a child subreaper every unattributed child is adopted
 # rather than unknown, so the check names the pid and both messages: a
 # forgotten command would now arrive as "adopted process" and this would still
 # catch it.
 wait_file "$wrk/stoppids"
 stop_pid=$(head -1 "$wrk/stoppids")
-[ -n "$stop_pid" ] || fail "the ExecStop= command wrote no pid"
+[ -n "$stop_pid" ] || fail "the RunStop= command wrote no pid"
 grep -qE "(reaped unknown child|adopted process) $stop_pid\b" "$log" &&
-    fail "an ExecStop pid ($stop_pid) was forgotten"
+    fail "an RunStop pid ($stop_pid) was forgotten"
 kill -TERM "$mgr" 2>/dev/null || true
 wait "$mgr" 2>/dev/null || true
 mgr=""
-# --- 2. a forced shutdown ends an ExecStartPre= that is holding the start ----
+# --- 2. a forced shutdown ends an RunBefore= that is holding the start ----
 mkdir -p "$wrk/forcepre-units"
 cat >"$wrk/forcepre-units/slowpre.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStartPre=/bin/sh -c 'echo \$\$ >$wrk/pre.pid; exec sleep 30'
-ExecStart=/bin/true
+Ready=exit
+RunBefore=/bin/sh -c 'echo \$\$ >$wrk/pre.pid; exec sleep 30'
+Run=/bin/true
 UNIT
 mgr_start forcepre
 "$ctl" --socket="$sock" start slowpre.service >/dev/null 2>&1 ||
@@ -162,15 +162,15 @@ wait_file "$wrk/pre.pid"
 pre=$(cat "$wrk/pre.pid")
 "$rt" "$mgr" 14 || fail "could not send the immediate poweroff signal"
 wait_mgr_exit
-wait_gone "$pre" "ExecStartPre"
+wait_gone "$pre" "RunBefore"
 
-# --- 3. and an ExecStartPost= that is holding a oneshot's start ------------
+# --- 3. and an RunAfter= that is holding a oneshot's start ------------
 mkdir -p "$wrk/forcepost-units"
 cat >"$wrk/forcepost-units/slowpost.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStart=/bin/true
-ExecStartPost=/bin/sh -c 'echo \$\$ >$wrk/post.pid; exec sleep 30'
+Ready=exit
+Run=/bin/true
+RunAfter=/bin/sh -c 'echo \$\$ >$wrk/post.pid; exec sleep 30'
 UNIT
 mgr_start forcepost
 "$ctl" --socket="$sock" start slowpost.service >/dev/null 2>&1 ||
@@ -179,15 +179,15 @@ wait_file "$wrk/post.pid"
 post=$(cat "$wrk/post.pid")
 "$rt" "$mgr" 14 || fail "could not send the immediate poweroff signal"
 wait_mgr_exit
-wait_gone "$post" "ExecStartPost"
+wait_gone "$post" "RunAfter"
 
-# --- 4. and an ExecStopPost= that is the only thing still running ----------
+# --- 4. and an RunStopPost= that is the only thing still running ----------
 mkdir -p "$wrk/forceclean-units"
 cat >"$wrk/forceclean-units/cleany.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStopPost=/bin/sh -c 'echo \$\$ >$wrk/clean.pid; exec sleep 30'
+Ready=spawn
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunStopPost=/bin/sh -c 'echo \$\$ >$wrk/clean.pid; exec sleep 30'
 TimeoutStopSec=5s
 UNIT
 mgr_start forceclean
@@ -200,18 +200,18 @@ wait_file "$wrk/clean.pid"
 clean=$(cat "$wrk/clean.pid")
 "$rt" "$mgr" 14 || fail "could not send the immediate poweroff signal"
 wait_mgr_exit
-wait_gone "$clean" "ExecStopPost"
+wait_gone "$clean" "RunStopPost"
 
 # --- 5. a cleanup that never returns does not hold the machine hostage ------
-# Nothing waits for ExecStopPost=, which is why nothing else will end it: if it
+# Nothing waits for RunStopPost=, which is why nothing else will end it: if it
 # hangs, "settled" never comes true and the machine never powers off. Its
 # budget is the unit's TimeoutStopSec=.
 mkdir -p "$wrk/hangclean-units"
 cat >"$wrk/hangclean-units/hang.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStopPost=/bin/sh -c 'echo \$\$ >$wrk/hang.pid; exec sleep 30'
+Ready=spawn
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunStopPost=/bin/sh -c 'echo \$\$ >$wrk/hang.pid; exec sleep 30'
 TimeoutStopSec=1s
 UNIT
 mgr_start hangclean
@@ -230,23 +230,23 @@ wait_mgr_exit
 after=$(date +%s)
 [ $((after - before)) -lt 15 ] ||
     fail "the manager waited $((after - before))s for a hung cleanup"
-wait_gone "$hang" "ExecStopPost after its budget"
-grep -q "ExecStopPost still running" "$log" ||
+wait_gone "$hang" "RunStopPost after its budget"
+grep -q "RunStopPost still running" "$log" ||
     fail "the hung cleanup was not ended by its budget"
 
 # --- 6. the stop budget is a total, not a delay each step may renew -------
-# ExecStop= and the SIGTERM wait are two steps of one stop, and TimeoutStopSec=
+# RunStop= and the SIGTERM wait are two steps of one stop, and TimeoutStopSec=
 # is what the author gave that stop. A shutdown script that spends all of it
 # leaves the process nothing: the answer is SIGKILL then, not a second budget.
 mkdir -p "$wrk/budget-units"
 cat >"$wrk/budget-units/slowstop.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
+Ready=spawn
+Run=/bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
 # Deliberately longer than the budget: a script that finishes right at the
 # deadline makes this case a race with the timer, and on a fast machine the
 # script wins and the timeout never fires.
-ExecStop=/bin/sh -c 'exec sleep 6'
+RunStop=/bin/sh -c 'exec sleep 6'
 TimeoutStopSec=3s
 UNIT
 mgr_start budget
@@ -261,9 +261,9 @@ wait_state slowstop.service started
 # no good here -- a stop that legitimately took 4.2s can read as 5 across a
 # second boundary, and the machine running this may be busy.
 i=0
-while ! grep -q "ExecStop still running" "$log"; do
+while ! grep -q "RunStop still running" "$log"; do
     i=$((i + 1))
-    [ "$i" -gt 200 ] && fail "the stop budget never ran out on ExecStop"
+    [ "$i" -gt 200 ] && fail "the stop budget never ran out on RunStop"
     sleep 0.05
 done
 sleep 1
@@ -281,9 +281,9 @@ mgr=""
 mkdir -p "$wrk/zero-units"
 cat >"$wrk/zero-units/patient.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
-ExecStop=/bin/sh -c 'sleep 1; : >$wrk/ran'
+Ready=spawn
+Run=/bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
+RunStop=/bin/sh -c 'sleep 1; : >$wrk/ran'
 TimeoutStopSec=0
 UNIT
 mgr_start zero
@@ -294,12 +294,12 @@ wait_state patient.service started
     fail "could not stop patient.service"
 sleep 1.5
 [ -e "$wrk/ran" ] ||
-    fail "TimeoutStopSec=0 killed ExecStop instead of waiting for it"
+    fail "TimeoutStopSec=0 killed RunStop instead of waiting for it"
 "$rt" "$mgr" 14 || fail "could not send the immediate poweroff signal"
 wait_mgr_exit
 
 # --- 8. the cleanup shares that budget, it does not get a second copy ------
-# ExecStopPost= is the last step of the same window: a stop whose ExecStop=
+# RunStopPost= is the last step of the same window: a stop whose RunStop=
 # already spent most of TimeoutStopSec= leaves the cleanup a little, not all
 # of it again. 4s budget, 3s shutdown script, a cleanup that would run 30s:
 # the machine must be done in about 4s, not 7.
@@ -313,10 +313,10 @@ wait_mgr_exit
 mkdir -p "$wrk/share-units"
 cat >"$wrk/share-units/share.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'exec sleep 1000'
-ExecStop=/bin/sh -c 'sleep 3'
-ExecStopPost=/bin/sh -c 'echo \$\$ >$wrk/share.pid; exec sleep 30'
+Ready=spawn
+Run=/bin/sh -c 'exec sleep 1000'
+RunStop=/bin/sh -c 'sleep 3'
+RunStopPost=/bin/sh -c 'echo \$\$ >$wrk/share.pid; exec sleep 30'
 TimeoutStopSec=4s
 UNIT
 mgr_start share
@@ -327,13 +327,13 @@ before=$(date +%s)
 "$ctl" --socket="$sock" stop share.service >/dev/null 2>&1 ||
     fail "could not stop share.service"
 wait_file "$wrk/share.pid"
-wait_gone "$(cat "$wrk/share.pid")" "ExecStopPost after the stop's budget"
+wait_gone "$(cat "$wrk/share.pid")" "RunStopPost after the stop's budget"
 after=$(date +%s)
 # About 4s when the cleanup shares the window; about 7 if it is handed a
 # second copy of TimeoutStopSec= after the 3s shutdown script.
 [ $((after - before)) -lt 6 ] ||
     fail "the cleanup ran on its own $((after - before))s budget, not the stop's"
-grep -q "ExecStopPost still running" "$log" ||
+grep -q "RunStopPost still running" "$log" ||
     fail "the cleanup outlived the stop budget"
 
 echo "aux-pids: ok"

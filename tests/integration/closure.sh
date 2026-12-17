@@ -85,13 +85,13 @@ wait_absent_or_lines() {
 # name was not there, and an hour later it is.
 cat >"$units/app.service" <<UNIT
 [Unit]
-Requires=database.service
+Gate=database.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo app >>$mark.fresh'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo app >>$mark.fresh'
 UNIT
 
 "$ctl" --socket="$ctl_sock" reload >"$wrk/out" 2>&1 || fail "reload failed"
@@ -101,10 +101,10 @@ grep -q "database.service, which is not defined" "$wrk/mgr.log" ||
 
 cat >"$units/database.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo database >>$mark.fresh'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo database >>$mark.fresh'
 UNIT
 
 start_ok app.service || fail "starting app.service failed: $(cat "$wrk/out")"
@@ -114,27 +114,27 @@ sed -n '1p' "$mark.fresh" | grep -qx database ||
 sed -n '2p' "$mark.fresh" | grep -qx app ||
     fail "the dependent did not run: $(cat "$mark.fresh")"
 
-# 2. Depends-ms= is a gate, so its target is pulled in like Requires=. The
+# 2. Reach= is a gate, so its target is pulled in like Gate=. The
 # milestone used to be the one edge the walk did not read.
 cat >"$units/ms-user.service" <<UNIT
 [Unit]
-Depends-ms=milestone.service
+Reach=milestone.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo user >>$mark.ms'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo user >>$mark.ms'
 UNIT
 
 list_out
 grep -q "milestone.service=" "$wrk/list" && fail "the milestone was loaded early"
 cat >"$units/milestone.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo milestone >>$mark.ms'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo milestone >>$mark.ms'
 UNIT
 
 start_ok ms-user.service || fail "starting the dependent failed: $(cat "$wrk/out")"
@@ -143,24 +143,24 @@ sed -n '1p' "$mark.ms" | grep -qx milestone ||
     fail "the milestone did not run first: $(cat "$mark.ms")"
 
 # 3. Chain-to= names the successor, and the successor is read by the same walk.
-# No RemainAfterExit=: a chain hands over when the unit *ends*, so the head has
+# No Stay=: a chain hands over when the unit *ends*, so the head has
 # to end. That is the dinit shape -- boot, run, pass the baton.
 cat >"$units/link-head.service" <<UNIT
 [Unit]
 Chain-to=link-tail.service
 
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo head >>$mark.chain'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo head >>$mark.chain'
 UNIT
 # A minimal successor: started by Chain-to when the head finishes.
 cat >"$units/link-tail.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo tail >>$mark.chain'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo tail >>$mark.chain'
 UNIT
 
 start_ok link-head.service || fail "starting the chain head failed: $(cat "$wrk/out")"
@@ -173,10 +173,10 @@ grep -q "link-tail.service=" "$wrk/list" ||
 # has to read them, or the trigger fires at a name nobody loaded.
 cat >"$units/fire.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo fired >>$mark.trigger'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo fired >>$mark.trigger'
 UNIT
 cat >"$units/fire.timer" <<UNIT
 [Timer]
@@ -210,21 +210,21 @@ while [ "$i" -lt 17 ]; do
     if [ "$next" -lt 17 ]; then
         cat >"$units/$cur" <<UNIT
 [Unit]
-Requires=depth$next.service
+Gate=depth$next.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo depth$i >>$mark.deep'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo depth$i >>$mark.deep'
 UNIT
     else
         cat >"$units/$cur" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo depth$i >>$mark.deep'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo depth$i >>$mark.deep'
 UNIT
     fi
     last=$cur
@@ -249,7 +249,7 @@ grep -q "depth16.service=" "$wrk/list" ||
         printf 'Wibble%02d=yes\n' "$i"
         i=$((i + 1))
     done
-    printf '[Service]\nType=internal\n'
+    printf '[Service]\nReady=none\n'
     printf 'Restart=whenever\n'
 } >"$wrk/many-warnings.service"
 

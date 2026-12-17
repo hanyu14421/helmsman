@@ -94,33 +94,33 @@ struct hs_service {
      * only these are recycled when the table is full, and only these have a
      * template to go back to when they stop. */
     bool is_instance;
-    pid_t stop_pid; /* -1, or the ExecStop= child we are waiting for */
+    pid_t stop_pid; /* -1, or the RunStop= child we are waiting for */
     /* Socket activation health, on a .socket unit: the target failed in exec,
      * which leaves the listener readable, so re-arming at once is a loop. See
      * hs_socket_rearm(). */
     unsigned act_failures;
     uint32_t act_backoff_ms;
     struct hs_loop_timer *act_timer;
-    /* ExecStartPre= runs one child at a time before the main process: pre_pid
+    /* RunBefore= runs one child at a time before the main process: pre_pid
      * is the one alive now (or -1), pre_done how many of the list are spent. */
     pid_t pre_pid;
     size_t pre_done;
-    /* ExecStopPost=: the tail of a stop, one child at a time. post_ran says
+    /* RunStopPost=: the tail of a stop, one child at a time. post_ran says
      * this generation's stop has already been given its commands, so the
      * several paths that reach "stopped" do not run them again. */
     pid_t stop_post_pid;
     size_t stop_post_done;
     bool stop_post_ran;
     bool stop_post_abandoned; /* a forced shutdown stopped the cleanup */
-    /* ExecStartPost=: the head of a start, one child at a time. For oneshot
+    /* RunAfter=: the head of a start, one child at a time. For oneshot
      * the unit waits here before it is reported started, so the exit it is
      * holding is kept until the list is spent. For simple and notify the
      * service is already up; a failure asks it to stop. */
-    /* ExecReload= while it runs: the service stays up, the command is a child
+    /* RunReload= while it runs: the service stays up, the command is a child
      * of ours that decides nothing about the state. */
     pid_t reload_pid;
     bool reload_abandoned; /* a forced shutdown ended it; its exit says nothing */
-    /* RuntimeDirectory= is owed a removal, once ExecStopPost= is spent: the
+    /* RuntimeDirectory= is owed a removal, once RunStopPost= is spent: the
      * cleanup script gets to see its own directory. */
     bool dirs_remove_pending;
     pid_t start_post_pid;
@@ -137,7 +137,7 @@ struct hs_service {
      * spend the same budget, not a fresh copy of it. */
     uint64_t stop_post_budget_ms;
     struct hs_svc_status start_post_status;
-    /* A stop arrived while ExecStartPre= was still running: the child was
+    /* A stop arrived while RunBefore= was still running: the child was
      * killed and its exit must not move the start on. */
     bool pre_abandoned;
     /* .mount / .swap: why the last start or stop ended as it did. Zero means
@@ -160,7 +160,7 @@ struct hs_service {
     bool mount_stop_pending;
     struct hs_loop_timer *deadline;
     struct hs_loop_timer *restart_timer;
-    /* Type=forking: the wait for PIDFile= to appear, and the two readings that
+    /* Ready=pid: the wait for PIDFile= to appear, and the two readings that
      * make the pid in it mean this start's daemon and not a stranger --
      * `start_ticks` when this generation began, `main_start_ticks` what the
      * adopted process said about itself. Zero means "not known", and an
@@ -175,7 +175,7 @@ struct hs_service {
     int out_fd;
     struct hs_loop_source *out_src;
     struct hs_ring out;
-    /* Type=notify: the datagram socket the child reports readiness on. The
+    /* Ready=notify: the datagram socket the child reports readiness on. The
      * path is what goes into $NOTIFY_SOCKET, so it outlives the fd only long
      * enough for the environment to be built. */
     int notify_fd;
@@ -241,11 +241,11 @@ struct hs_service {
     uint64_t other_jitter_ms;
     bool waiting_deps;  /* start is queued behind a dependency */
     /* This unit's gate is being evaluated right now, one frame up the stack.
-     * Wants= starts its target the way anybody does, so a Wants= ring would
+     * Ask= starts its target the way anybody does, so a Ask= ring would
      * otherwise re-enter the gate without end -- the load-time cycle check
      * covers the hard edges and milestones, not the soft ones. */
     bool gating;
-    bool dep_missing;   /* a Requires= named a unit that does not exist */
+    bool dep_missing;   /* a Gate= named a unit that does not exist */
     /* A declared constraint could not be recorded in full -- a conflict with no
      * room on one side, a trigger past the ceiling, a dependent the target
      * cannot remember. A half-built promise is not a weaker promise: the unit
@@ -261,13 +261,13 @@ struct hs_service {
 
     /* Resolved once by hs_supervisor_link_deps(); names never outlive a
      * config, so these are only valid after that call. */
-    struct hs_service *req[HS_DEPS_MAX];  /* Requires=, hard */
+    struct hs_service *req[HS_DEPS_MAX];  /* Gate=, hard */
     size_t nreq;
-    struct hs_service *mil[HS_DEPS_MAX];  /* Depends-ms=, must start once */
+    struct hs_service *mil[HS_DEPS_MAX];  /* Reach=, must start once */
     size_t nmil;
-    struct hs_service *want[HS_DEPS_MAX]; /* Wants=, best effort */
+    struct hs_service *want[HS_DEPS_MAX]; /* Ask=, best effort */
     size_t nwant;
-    /* Ordering edges (After=, and Before= of the other unit, turned around):
+    /* Ordering edges (Order=after , and Order=before  of the other unit, turned around):
      * "do not start me before this one". They never start anything and never
      * stop anything -- they only say "not yet" while that unit is on its way. */
     struct hs_service *ord[HS_DEPS_MAX];
@@ -339,7 +339,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc);
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc);
 
 /*
- * Ask a running service to reload itself (ExecReload=): -EOPNOTSUPP when the
+ * Ask a running service to reload itself (RunReload=): -EOPNOTSUPP when the
  * unit has no such command, -EBUSY when it is not started, -EALREADY while a
  * previous reload is still running. Its exit changes nothing about the unit.
  */
@@ -386,9 +386,9 @@ void hs_supervisor_stop_dependents(struct hs_supervisor *sup,
 
 /*
  * The same edges, for the case where the service did not stop because anyone
- * asked: a service on the other end of a BindsTo=/PartOf= edge goes down just
- * the same, and the log says why. Requires= is not a stop edge, so its failure
- * leaves the dependent running -- use BindsTo= to get the other behaviour.
+ * asked: a service on the other end of a Bound=/Follow= edge goes down just
+ * the same, and the log says why. Gate= is not a stop edge, so its failure
+ * leaves the dependent running -- use Bound= to get the other behaviour.
  */
 void hs_supervisor_fail_dependents(struct hs_supervisor *sup,
                                    struct hs_service *svc);
@@ -478,7 +478,7 @@ int hs_supervisor_signal(struct hs_supervisor *sup, struct hs_service *svc,
 void hs_supervisor_shutdown(struct hs_supervisor *sup);
 
 /*
- * The same, but without asking: no ExecStop=, no SIGTERM, no stop timeout --
+ * The same, but without asking: no RunStop=, no SIGTERM, no stop timeout --
  * SIGKILL to every running service on the spot. This is what the immediate
  * signal verbs mean (SIGRTMIN+13/14/15 in systemd's numbering), for the case
  * where a service is why the machine is not going down. The children still

@@ -1,4 +1,4 @@
 [Service]
-Type=internal
+Ready=none
 [Unit
 key

@@ -16,13 +16,13 @@ fail() {
 sock=$wrk/control
 cat > "$wrk/base.service" <<UNIT
 [Service]
-Type=internal
+Ready=none
 UNIT
 cat > "$wrk/second.service" <<UNIT
 [Unit]
-BindsTo=base
+Bound=base
 [Service]
-Type=internal
+Ready=none
 UNIT
 
 # Units for the environment and signal cases are written before the manager
@@ -34,21 +34,21 @@ SH
 chmod +x "$wrk/envwrite.sh"
 cat > "$wrk/envcheck.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh $wrk/envwrite.sh $wrk/env.out
+Ready=exit
+AtBoot=false
+Run=/bin/sh $wrk/envwrite.sh $wrk/env.out
 UNIT
 cat > "$wrk/envwin.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
+Ready=exit
+AtBoot=false
 Environment=HELMSMAN_TEST_VAR=from-unit
-ExecStart=/bin/sh $wrk/envwrite.sh $wrk/env2.out
+Run=/bin/sh $wrk/envwrite.sh $wrk/env2.out
 UNIT
 cat > "$wrk/sleeper.service" <<UNIT
 [Service]
-AutoStart=false
-ExecStart=/bin/sleep 30
+AtBoot=false
+Run=/bin/sleep 30
 UNIT
 
 "$bin" --allow-non-pid1 --control="$sock" \
@@ -92,7 +92,7 @@ case $out in
 esac
 
 # --- stop takes the dependent, start brings it back -------------------------
-# second.service says BindsTo=base, so the stop reaches it. Requires= alone
+# second.service says Bound=base, so the stop reaches it. Gate= alone
 # would not: that is a start gate, and systemd behaves the same way.
 "$ctl" --socket="$sock" stop base >/dev/null || fail "stop failed"
 out=$("$ctl" --socket="$sock" status second)
@@ -221,9 +221,9 @@ esac
 # --- load and unload at run time -------------------------------------------
 cat > "$wrk/late.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh $wrk/envwrite.sh $wrk/late.out
+Ready=exit
+AtBoot=false
+Run=/bin/sh $wrk/envwrite.sh $wrk/late.out
 UNIT
 out=$("$ctl" --socket="$sock" load "$wrk/late.service") || fail "load failed"
 case $out in

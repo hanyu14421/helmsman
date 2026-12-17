@@ -70,7 +70,7 @@ static void run_briefly(struct fixture *f)
     hs_loop_clear_quit(f->loop);
 }
 
-/* Same, but for as long as the test needs: an ExecStop= that sleeps 200 ms is
+/* Same, but for as long as the test needs: an RunStop= that sleeps 200 ms is
  * not over in 150. */
 static void run_ms(struct fixture *f, unsigned ms)
 {

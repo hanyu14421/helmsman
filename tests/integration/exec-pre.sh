@@ -1,5 +1,5 @@
 #!/bin/sh
-# ExecStartPre= runs in order, and a failure stops the start before the main
+# RunBefore= runs in order, and a failure stops the start before the main
 # process exists.
 #
 # The three things this asserts are the three things that can go wrong:
@@ -35,10 +35,10 @@ mark=$wrk/mark
 # process only starts if both did.
 cat >"$units/prep.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStartPre=/bin/sh -c 'echo one >>$mark'
-ExecStartPre=/bin/sh -c 'grep -q one $mark && echo two >>$mark'
-ExecStart=/bin/sh -c 'echo main >>$mark'
+Ready=exit
+RunBefore=/bin/sh -c 'echo one >>$mark'
+RunBefore=/bin/sh -c 'grep -q one $mark && echo two >>$mark'
+Run=/bin/sh -c 'echo main >>$mark'
 UNIT
 
 # The start budget is over once the main process is up: a later stop must
@@ -48,18 +48,18 @@ UNIT
 # SIGTERM sat in STOPPING forever.
 cat >"$units/stubborn.service" <<UNIT4
 [Service]
-Type=simple
-ExecStartPre=/bin/sh -c 'echo pre >>$wrk/mark4'
-ExecStart=/bin/sh -c 'trap "" TERM; while :; do :; done'
+Ready=spawn
+RunBefore=/bin/sh -c 'echo pre >>$wrk/mark4'
+Run=/bin/sh -c 'trap "" TERM; while :; do :; done'
 TimeoutStopSec=1s
 UNIT4
 
 # The preparation fails; the main process must never run.
 cat >"$units/broken.service" <<UNIT
 [Service]
-Type=simple
-ExecStartPre=/bin/false
-ExecStart=/bin/sh -c 'echo leaked >>$mark'
+Ready=spawn
+RunBefore=/bin/false
+Run=/bin/sh -c 'echo leaked >>$mark'
 UNIT
 
 # A stop that arrives while the preparation is still running ends the
@@ -67,9 +67,9 @@ UNIT
 # still alive behind it.
 cat >"$units/slowpre.service" <<UNIT2
 [Service]
-Type=simple
-ExecStartPre=/bin/sh -c 'sleep 30'
-ExecStart=/bin/sh -c 'echo leaked >>$wrk/mark2'
+Ready=spawn
+RunBefore=/bin/sh -c 'sleep 30'
+Run=/bin/sh -c 'echo leaked >>$wrk/mark2'
 UNIT2
 
 # The start budget covers the preparation too: a command that never returns
@@ -77,10 +77,10 @@ UNIT2
 # never appear.
 cat >"$units/latepre.service" <<UNIT3
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStartSec=1s
-ExecStartPre=/bin/sh -c 'sleep 30'
-ExecStart=/bin/sh -c 'echo leaked >>$wrk/mark3'
+RunBefore=/bin/sh -c 'sleep 30'
+Run=/bin/sh -c 'echo leaked >>$wrk/mark3'
 UNIT3
 
 ctl_sock=$wrk/control
@@ -112,9 +112,9 @@ wait_state "prep.service=stopped"
 wait_state "broken.service=failed"
 
 # Order, all of it, exactly once.
-grep -qx one "$mark" || fail "the first ExecStartPre= did not run"
+grep -qx one "$mark" || fail "the first RunBefore= did not run"
 sed -n '2p' "$mark" | grep -qx two ||
-    fail "the second ExecStartPre= did not run second: $(cat "$mark")"
+    fail "the second RunBefore= did not run second: $(cat "$mark")"
 sed -n '3p' "$mark" | grep -qx main ||
     fail "the main process did not run last: $(cat "$mark")"
 [ "$(wc -l <"$mark")" -eq 3 ] ||
@@ -152,7 +152,7 @@ grep -q "ignored SIGTERM" "$wrk/mgr.log" ||
     fail "the stop timeout did not escalate to SIGKILL"
 
 # The record names the reason rather than a bare failure.
-grep -q "ExecStartPre exited" "$wrk/mgr.log" ||
+grep -q "RunBefore exited" "$wrk/mgr.log" ||
     fail "the failed preparation was not reported"
 
 echo "exec-pre: ok"

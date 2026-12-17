@@ -196,7 +196,7 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
     /* And then read what it names, whether or not this manager had already read
      * it. This used to happen only for a name that was not loaded yet, which
      * made the whole rule apply once, at the worst possible moment: `app` is
-     * loaded at boot with Requires=database.service, database.service is
+     * loaded at boot with Gate=database.service, database.service is
      * installed an hour later, and `ctl start app` then failed on a dependency
      * that is sitting on disk because the closure had already been "done". */
     added = hs_supervisor_pull_in_refs(ctl->sup, &ctl->dirs);
@@ -518,7 +518,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             rrc = hs_supervisor_reload_unit(ctl->sup, svc);
             if (rrc != 0) {
                 const char *why =
-                    rrc == -EOPNOTSUPP ? "no ExecReload="
+                    rrc == -EOPNOTSUPP ? "no RunReload="
                     : rrc == -EBUSY    ? "not running"
                     : rrc == -EALREADY ? "already reloading"
                                        : hs_strerror(-rrc, whybuf,

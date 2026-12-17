@@ -99,7 +99,7 @@ static const char *parent_name(const struct hs_fstab *f,
  * name comes back so the log line and the unit agree by construction.
  *
  * `parent` is the name of the mount unit this entry sits inside, or NULL. It
- * becomes Requires= and After=: a child of a mount that failed must not be
+ * becomes Gate= and Order=after : a child of a mount that failed must not be
  * mounted onto the directory the missing filesystem was supposed to cover,
  * and the file already says the child belongs inside the parent. S5.5 skips
  * such a line; a unit has to be told, because a unit is started on its own. */
@@ -118,7 +118,7 @@ int hs_fstab_unit_text(const struct hs_fstab_entry *e, const char *parent,
     if (n < 0 || (size_t)n >= name_cap)
         return -ENAMETOOLONG;
     /* No [Install]: this unit is not enabled, it exists because the line
-     * exists. AutoStart= defaults to yes, and that is the whole of "mount it
+     * exists. AtBoot= defaults to yes, and that is the whole of "mount it
      * at boot" -- the same flag every other unit uses, not a second mechanism
      * for one kind.
      *
@@ -135,8 +135,8 @@ int hs_fstab_unit_text(const struct hs_fstab_entry *e, const char *parent,
                  "Type=%s\n"
                  "Options=%s\n",
                  e->where,
-                 parent ? "Requires=" : "", parent ? parent : "",
-                 parent ? "\nAfter=" : "", parent ? parent : "", e->what,
+                 parent ? "Gate=" : "", parent ? parent : "",
+                 parent ? "\nOrder=after " : "", parent ? parent : "", e->what,
                  e->where, e->fstype, e->options);
     if (n < 0 || (size_t)n >= text_cap)
         return -ENAMETOOLONG;

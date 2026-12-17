@@ -1,5 +1,5 @@
 #!/bin/sh
-# Units from a directory: enable links become Wants=, a masked unit is not
+# Units from a directory: enable links become Ask=, a masked unit is not
 # loaded, and enable/disable over the control socket change the tree on disk.
 set -eu
 
@@ -23,13 +23,13 @@ mkdir -p "$units/base.service.wants"
 
 cat > "$units/base.service" <<UNIT
 [Service]
-Type=internal
+Ready=none
 UNIT
 cat > "$units/child.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c "printf ran > $wrk/child.out"
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c "printf ran > $wrk/child.out"
 UNIT
 ln -s ../child.service "$units/base.service.wants/child.service"
 ln -s /dev/null "$units/off.service"

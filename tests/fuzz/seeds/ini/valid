@@ -1,6 +1,6 @@
 [Unit]
 Description=fuzz
 [Service]
-Type=simple
-ExecStart=/bin/true --flag
+Ready=spawn
+Run=/bin/true --flag
 Restart=always

@@ -15,7 +15,7 @@ fail() {
 # Unknown key: rejected, and the suggestion is the key we meant.
 out="$("$check" "$fixtures/bad-key.service" 2>&1)" && fail "bad-key.service was accepted"
 case "$out" in
-    *"error: unknown key"*ExecStart*) ;;
+    *"error: unknown key"*"(Run)"*) ;;
     *) echo "$out" >&2; fail "unknown key diagnostic is wrong" ;;
 esac
 
@@ -26,14 +26,14 @@ case "$out" in
     *) echo "$out" >&2; fail "syntax error did not point at line 3" ;;
 esac
 
-out="$("$check" "$fixtures/missing-exec.service" 2>&1)" && fail "a service without ExecStart was accepted"
+out="$("$check" "$fixtures/missing-exec.service" 2>&1)" && fail "a service without Run was accepted"
 case "$out" in
-    *ExecStart*required*) ;;
-    *) echo "$out" >&2; fail "missing ExecStart diagnostic is wrong" ;;
+    *Run*required*) ;;
+    *) echo "$out" >&2; fail "missing Run diagnostic is wrong" ;;
 esac
 
 # The suffix decides the rules. A .timer used to be checked as if it were a
-# service, which reported "ExecStart is required" about a file that may not
+# service, which reported "Run is required" about a file that may not
 # have one, and never looked at its triggers.
 "$check" "$fixtures/good.timer" >/dev/null || fail "good.timer was rejected"
 
@@ -46,7 +46,7 @@ case "$out" in
 esac
 
 # The field list is the single source of truth and must be printable.
-"$check" --fields | grep -q "ExecStart" || fail "--fields does not list ExecStart"
+"$check" --fields | grep -q "Run" || fail "--fields does not list Run"
 
 # KillMode= wider than `process` is a claim about the machine, not about the
 # file: without a delegated cgroup the stop only reaches the process group, and
@@ -57,14 +57,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat >"$tmp/wide.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 KillMode=control-group
-ExecStart=/bin/true
+Run=/bin/true
 UNIT
 cat >"$tmp/narrow.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/true
+Ready=spawn
+Run=/bin/true
 UNIT
 
 # A root whose parent does not exist is a machine that has no cgroup to give:

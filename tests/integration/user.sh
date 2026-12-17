@@ -40,31 +40,31 @@ chmod 700 "$private"
 
 cat >"$units/who.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 User=nobody
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/who.log
-ExecStart=/bin/sh -c 'id -un; id -gn; echo "HOME=\$HOME"; echo "USER=\$USER"; env | grep -E "^(UID|GID|SHELL)="; sleep 300'
+Run=/bin/sh -c 'id -un; id -gn; echo "HOME=\$HOME"; echo "USER=\$USER"; env | grep -E "^(UID|GID|SHELL)="; sleep 300'
 UNIT
 
 cat >"$units/private.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 User=nobody
 WorkingDirectory=$private
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/private.log
-ExecStart=/bin/sh -c 'pwd; sleep 300'
+Run=/bin/sh -c 'pwd; sleep 300'
 UNIT
 
 cat >"$units/override.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 User=nobody
 Environment=HOME=/declared
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/override.log
-ExecStart=/bin/sh -c 'echo "HOME=\$HOME"; sleep 300'
+Run=/bin/sh -c 'echo "HOME=\$HOME"; sleep 300'
 UNIT
 
 # A number with no passwd entry: the id is the identity, the environment says
@@ -72,30 +72,30 @@ UNIT
 # up -- an account somewhere in NSS named the same digits is not this service.
 cat >"$units/bare.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 User=1000001
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/bare.log
-ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; env | grep -c "^SHELL=" || true; grep "^Groups:" /proc/self/status; sleep 300'
+Run=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; env | grep -c "^SHELL=" || true; grep "^Groups:" /proc/self/status; sleep 300'
 UNIT
 
 # ExportPasswdVars=no: the whole passwd layer is skipped, not half of it. The
 # program sees the manager's HOME, which is how "not injected" is visible.
 cat >"$units/plain.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 User=nobody
 ExportPasswdVars=no
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/plain.log
-ExecStart=/bin/sh -c 'env | grep -E "^(HOME|USER|LOGNAME|SHELL|UID|GID)=" | sort; sleep 300'
+Run=/bin/sh -c 'env | grep -E "^(HOME|USER|LOGNAME|SHELL|UID|GID)=" | sort; sleep 300'
 UNIT
 
 cat >"$units/ghost.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 User=hs-no-such-user-2471
-ExecStart=/bin/true
+Run=/bin/true
 UNIT
 
 ctl_sock=$wrk/control

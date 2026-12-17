@@ -110,7 +110,7 @@ static void rejects(void)
         "[Timer]\nOnActiveSec=nonsense\n",
         "[Timer]\nOnCalendar=Mon..Funday 00:00\n",
         "[Timer]\nDescription=no triggers\n",     /* nothing to fire on */
-        "[Timer]\nOnActiveSec=1\n[Service]\nExecStart=/bin/true\n",
+        "[Timer]\nOnActiveSec=1\n[Service]\nRun=/bin/true\n",
         "[Timer]\nOnActiveSec=1\n[Socket]\nListenStream=/tmp/x.sock\n",
         "[Timer]\nOnCalendar=daily\nPersistent=maybe\n",
         "[Timer]\nOnCalendar=daily\nUnit=other.timer\n",
@@ -135,7 +135,7 @@ static void rejects(void)
         struct hs_service_config cfg;
         struct hs_diag_list diags;
 
-        HS_REQUIRE(load("[Service]\nType=internal\nOnCalendar=daily\n", &cfg,
+        HS_REQUIRE(load("[Service]\nReady=none\nOnCalendar=daily\n", &cfg,
                         &diags, HS_UNIT_SERVICE) != 0);
         hs_service_config_free(&cfg);
     }

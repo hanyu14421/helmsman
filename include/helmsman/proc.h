@@ -24,7 +24,7 @@
  * PID 1 is already the reaper of everything in its namespace; the call exists
  * for every other mode, where a daemonized grandchild would otherwise be
  * reparented to the host's init and `waitpid()` would never answer. That is
- * the whole mechanism Type=forking needs, and the reason it is not optional:
+ * the whole mechanism Ready=pid needs, and the reason it is not optional:
  * a manager that cannot reap what its services leave behind cannot report when
  * those processes end.
  *
@@ -37,7 +37,7 @@ int hs_proc_become_subreaper(void);
 /*
  * The kernel's own answer to "is this the same process": field 22 of
  * /proc/<pid>/stat, the start time in clock ticks since boot. A pid is a name
- * the kernel reuses; this number is not. It is how Type=forking decides that
+ * the kernel reuses; this number is not. It is how Ready=pid decides that
  * the pid in a pid file is the daemon this start produced rather than a
  * stranger that inherited the number.
  *
@@ -107,21 +107,21 @@ int hs_proc_spawn_conn(const struct hs_service_config *cfg, const char *name,
                        const char *cgroup);
 
 /*
- * Same contract for the unit's ExecStop= command. The environment, working
+ * Same contract for the unit's RunStop= command. The environment, working
  * directory and StandardOutput= are the service's: a shutdown command runs in
- * the same world the service ran in. -EINVAL when the unit has no ExecStop=.
+ * the same world the service ran in. -EINVAL when the unit has no RunStop=.
  */
 int hs_proc_spawn_stop(const struct hs_service_config *cfg, const char *name,
                        const struct hs_strvec *manager_env, pid_t *pid_out);
 
 /*
- * The unit's ExecReload= command: the same world as ExecStop=, run while the
- * service keeps running. -EINVAL when the unit has no ExecReload=.
+ * The unit's RunReload= command: the same world as RunStop=, run while the
+ * service keeps running. -EINVAL when the unit has no RunReload=.
  */
 int hs_proc_spawn_reload(const struct hs_service_config *cfg, const char *name,
                          const struct hs_strvec *manager_env, pid_t *pid_out);
 /*
- * One ExecStartPre= line. No inherited descriptors and no readiness channel:
+ * One RunBefore= line. No inherited descriptors and no readiness channel:
  * a preparation command is not the service, and whatever it opens is for the
  * filesystem, not for fd 3.
  */
@@ -130,7 +130,7 @@ int hs_proc_spawn_pre(const struct hs_service_config *cfg, const char *line,
                       pid_t *pid_out, const char *cgroup);
 
 /*
- * Any single line that is not the service: ExecStartPre=, ExecStopPost=. Same
+ * Any single line that is not the service: RunBefore=, RunStopPost=. Same
  * environment, working directory and StandardOutput= as the service, no
  * inherited descriptors, no readiness channel.
  */

@@ -1,5 +1,5 @@
 /*
- * ExecStopPost=: what runs after a service is gone -- cleanly, by crash, by a
+ * RunStopPost=: what runs after a service is gone -- cleanly, by crash, by a
  * start that failed before it ever ran, or by a stop somebody asked for. It is
  * the one hook that sees every way a generation can end, which is exactly what
  * cleanup wants: release the lock, remove the socket file, tell the outside
@@ -57,7 +57,7 @@ void hs_stop_post_begin(struct hs_service *svc)
     rc = hs_stop_post_step(svc);
     if (rc < 0) {
         hs_log_errno(HS_LOG_WARN, -rc,
-                     "service %s: cannot run ExecStopPost", svc->name);
+                     "service %s: cannot run RunStopPost", svc->name);
         return;
     }
     /* The cleanup runs under the same clock the stop had: it is the unit
@@ -85,14 +85,14 @@ void hs_stop_post_exit(struct hs_service *svc, int status)
         int code = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
         int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
 
-        hs_log(HS_LOG_WARN, "service %s: ExecStopPost exited (%s%d)",
+        hs_log(HS_LOG_WARN, "service %s: RunStopPost exited (%s%d)",
                svc->name, sig ? "signal " : "status ",
                sig ? sig : code);
     }
     rc = hs_stop_post_step(svc);
     if (rc < 0) {
         hs_log_errno(HS_LOG_WARN, -rc,
-                     "service %s: cannot run ExecStopPost", svc->name);
+                     "service %s: cannot run RunStopPost", svc->name);
         return;
     }
     if (rc == 0) {

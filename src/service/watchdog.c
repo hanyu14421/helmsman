@@ -73,7 +73,7 @@ void hs_service_watchdog_expire(struct hs_loop *loop, void *user)
      * crash handler can still catch, so the core and the last words survive. */
     if (svc->pid > 0 && kill(svc->pid, SIGABRT) != 0 && errno != ESRCH)
         hs_log_errno(HS_LOG_WARN, errno, "service %s: cannot end it", svc->name);
-    /* The kill is not a stop request, so there is no ExecStop= to run -- but
+    /* The kill is not a stop request, so there is no RunStop= to run -- but
      * the process still has to leave. Give it the stop budget, or a process
      * that ignores SIGABRT stays STOPPING forever. */
     hs_service_deadline_stop(svc);

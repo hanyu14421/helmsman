@@ -58,9 +58,9 @@ stubborn() {
 ${3:-}
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/$1.pid; while :; do sleep 0.2; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/$1.pid; while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 }
@@ -74,9 +74,9 @@ waiter() {
 ${2:-}
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'o=\$(cat $wrk/$3.pid 2>/dev/null); if [ -n "\$o" ] && kill -0 "\$o" 2>/dev/null; then echo "\$o" > $wrk/both-up; fi; echo \$\$ > $wrk/$1.pid; while :; do sleep 0.2; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'o=\$(cat $wrk/$3.pid 2>/dev/null); if [ -n "\$o" ] && kill -0 "\$o" 2>/dev/null; then echo "\$o" > $wrk/both-up; fi; echo \$\$ > $wrk/$1.pid; while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 }
@@ -89,9 +89,9 @@ plain() {
 ${2:-}
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'while :; do sleep 0.2; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 }
@@ -111,9 +111,9 @@ Conflicts=slow2.service
 Conflicts=slow3.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'for f in $wrk/slow.pid $wrk/slow2.pid $wrk/slow3.pid; do o=\$(cat \$f 2>/dev/null); if [ -n "\$o" ] && kill -0 "\$o" 2>/dev/null; then echo "\$o" > $wrk/both-up; fi; done; echo \$\$ > $wrk/third.pid; while :; do sleep 0.2; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'for f in $wrk/slow.pid $wrk/slow2.pid $wrk/slow3.pid; do o=\$(cat \$f 2>/dev/null); if [ -n "\$o" ] && kill -0 "\$o" 2>/dev/null; then echo "\$o" > $wrk/both-up; fi; done; echo \$\$ > $wrk/third.pid; while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 
@@ -122,12 +122,12 @@ UNIT
 cat >"$units/both.service" <<UNIT
 [Unit]
 Conflicts=slow.service
-Requires=dep.service
+Gate=dep.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'echo \$\$ > $wrk/both.pid; while :; do sleep 0.2; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'echo \$\$ > $wrk/both.pid; while :; do sleep 0.2; done'
 TimeoutStopSec=3
 UNIT
 

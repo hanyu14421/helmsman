@@ -1,8 +1,8 @@
 #!/bin/sh
-# RemainAfterExit=: a one-shot that stays up after its process is gone.
+# Stay=: a one-shot that stays up after its process is gone.
 #
 # The unit is a record of completed work, so "started" has to survive the
-# exit, its ExecStop= has to run when somebody stops it, and a failed run has
+# exit, its RunStop= has to run when somebody stops it, and a failed run has
 # to fail -- "it stayed up" must never turn a failure into a success.
 set -eu
 
@@ -55,30 +55,30 @@ units=$wrk/units
 mkdir -p "$units"
 cat >"$units/once.service" <<EOF
 [Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'echo ran >$wrk/a'
-ExecStop=/bin/sh -c 'echo undone >$wrk/b'
-RemainAfterExit=yes
+Ready=exit
+Run=/bin/sh -c 'echo ran >$wrk/a'
+RunStop=/bin/sh -c 'echo undone >$wrk/b'
+Stay=yes
 EOF
 cat >"$units/broken.service" <<EOF
 [Service]
-Type=oneshot
-ExecStart=/bin/false
-RemainAfterExit=yes
+Ready=exit
+Run=/bin/false
+Stay=yes
 EOF
 cat >"$units/plain.service" <<EOF
 [Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'echo plain >$wrk/c'
+Ready=exit
+Run=/bin/sh -c 'echo plain >$wrk/c'
 EOF
 
 # A one-shot that finishes just after a stop was asked for: its exit must not
 # be read as "started" when the unit is already stopping.
 cat >"$units/racy.service" <<EOF
 [Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'trap "" TERM; sleep 0.5; exit 0'
-RemainAfterExit=yes
+Ready=exit
+Run=/bin/sh -c 'trap "" TERM; sleep 0.5; exit 0'
+Stay=yes
 # Longer than the test's patience: a unit that does get stuck here must still
 # be stuck when the assertion looks, not recovered by its stop budget.
 TimeoutStopSec=30s
@@ -87,21 +87,21 @@ EOF
 # left to reap, so nothing else can ever close the stop.
 cat >"$units/slowundo.service" <<EOF
 [Service]
-Type=oneshot
-ExecStart=/bin/true
-ExecStop=/bin/sh -c 'exec sleep 30'
-RemainAfterExit=yes
+Ready=exit
+Run=/bin/true
+RunStop=/bin/sh -c 'exec sleep 30'
+Stay=yes
 TimeoutStopSec=1s
 EOF
-# RemainAfterExit= behind an ExecStartPost= gate: the unit is up only when the
+# Stay= behind an RunAfter= gate: the unit is up only when the
 # tail has run, and its undo runs on a stop that has no process to signal.
 cat >"$units/staged.service" <<EOF
 [Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'echo main >$wrk/s1'
-ExecStartPost=/bin/sh -c 'echo post >$wrk/s2'
-ExecStop=/bin/sh -c 'echo undo >$wrk/s3'
-RemainAfterExit=yes
+Ready=exit
+Run=/bin/sh -c 'echo main >$wrk/s1'
+RunAfter=/bin/sh -c 'echo post >$wrk/s2'
+RunStop=/bin/sh -c 'echo undo >$wrk/s3'
+Stay=yes
 EOF
 
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/ctl.sock" \
@@ -116,12 +116,12 @@ done
 
 # 1: it ran, and it is still up although nothing is running.
 wait_state once.service started
-[ "$(cat "$wrk/a")" = "ran" ] || fail "1: ExecStart did not run"
-# 2: stopping it is what runs ExecStop=.
+[ "$(cat "$wrk/a")" = "ran" ] || fail "1: Run did not run"
+# 2: stopping it is what runs RunStop=.
 "$ctl" --socket="$wrk/ctl.sock" stop once.service >/dev/null ||
     fail "2: stop failed"
 wait_state once.service stopped
-[ "$(cat "$wrk/b")" = "undone" ] || fail "2: ExecStop did not run"
+[ "$(cat "$wrk/b")" = "undone" ] || fail "2: RunStop did not run"
 # 3: and it can be started again, doing its work again.
 rm -f "$wrk/a"
 "$ctl" --socket="$wrk/ctl.sock" start once.service >/dev/null ||
@@ -148,12 +148,12 @@ wait_state racy.service stopped
 "$ctl" --socket="$wrk/ctl.sock" start staged.service >/dev/null ||
     fail "7: start failed"
 wait_state staged.service started
-[ "$(cat "$wrk/s1") " = "main " ] || fail "7: ExecStart did not run"
-[ "$(cat "$wrk/s2") " = "post " ] || fail "7: ExecStartPost did not run"
+[ "$(cat "$wrk/s1") " = "main " ] || fail "7: Run did not run"
+[ "$(cat "$wrk/s2") " = "post " ] || fail "7: RunAfter did not run"
 "$ctl" --socket="$wrk/ctl.sock" stop staged.service >/dev/null ||
     fail "7: stop failed"
 wait_state staged.service stopped
-[ "$(cat "$wrk/s3") " = "undo " ] || fail "7: ExecStop did not run"
+[ "$(cat "$wrk/s3") " = "undo " ] || fail "7: RunStop did not run"
 # 8: an undo that outlives its budget closes the stop itself; without that the
 # unit sits in stopping with no child to wait for, and a shutdown waits with
 # it.

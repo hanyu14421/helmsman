@@ -37,19 +37,19 @@ mkdir -p "$units" "$wrk/notify"
 # that the unit comes up.
 cat >"$units/rep.service" <<UNIT
 [Service]
-Type=notify
-AutoStart=no
+Ready=notify
+AtBoot=no
 TimeoutStartSec=30s
-ExecStart=/bin/sh -c 'while :; do :; done'
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 
 # The name this one wants is already taken by a plain file.
 cat >"$units/taken.service" <<UNIT
 [Service]
-Type=notify
-AutoStart=no
+Ready=notify
+AtBoot=no
 TimeoutStartSec=5s
-ExecStart=/bin/sh -c 'while :; do :; done'
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 : >"$wrk/notify/taken.service"
 echo "not a socket" >"$wrk/notify/taken.service"

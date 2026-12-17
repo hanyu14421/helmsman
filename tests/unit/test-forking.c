@@ -1,5 +1,5 @@
 /*
- * Type=forking, as far as it can be read on paper: the key is only meaningful
+ * Ready=pid, as far as it can be read on paper: the key is only meaningful
  * with a pid file, and the pid file is only meaningful with the key.
  *
  * The live half -- which process the file names, and whether it is still the
@@ -68,8 +68,8 @@ static void test_forking_parses(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=forking\nPIDFile=/run/d.pid\n"
-                   "ExecStart=/usr/sbin/d\n"),
+                   "[Service]\nReady=pid\nPIDFile=/run/d.pid\n"
+                   "Run=/usr/sbin/d\n"),
               0);
     HS_EQ_I64(cfg.type, HS_SVC_TYPE_FORKING);
     HS_EQ_STR(cfg.pid_file, "/run/d.pid");
@@ -84,10 +84,10 @@ static void test_forking_needs_pidfile(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=forking\nExecStart=/usr/sbin/d\n"),
+                   "[Service]\nReady=pid\nRun=/usr/sbin/d\n"),
               0);
     HS_CHECK_MSG(diags.errors > 0, "a forking unit without PIDFile= was taken");
-    HS_CHECK_MSG(has_error(&diags, "Type=forking needs PIDFile="),
+    HS_CHECK_MSG(has_error(&diags, "Ready=pid needs PIDFile="),
                  "the refusal does not name the missing key");
     hs_service_config_free(&cfg);
 }
@@ -99,8 +99,8 @@ static void test_pidfile_must_be_absolute(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=forking\nPIDFile=d.pid\n"
-                   "ExecStart=/usr/sbin/d\n"),
+                   "[Service]\nReady=pid\nPIDFile=d.pid\n"
+                   "Run=/usr/sbin/d\n"),
               0);
     HS_CHECK_MSG(has_error(&diags, "absolute"),
                  "a relative PIDFile= was accepted: it is resolved by whoever "
@@ -117,10 +117,10 @@ static void test_pidfile_without_forking_warns(void)
     /* Legal, and useless here: naming it is not the same as reading it, and a
      * unit that expects the file to be honoured should be told it is not. */
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nPIDFile=/run/d.pid\n"
-                   "ExecStart=/usr/sbin/d\n"),
+                   "[Service]\nReady=spawn\nPIDFile=/run/d.pid\n"
+                   "Run=/usr/sbin/d\n"),
               0);
-    HS_CHECK_MSG(has_warning(&diags, "PIDFile= is read only for Type=forking"),
+    HS_CHECK_MSG(has_warning(&diags, "PIDFile= is read only for Ready=pid"),
                  "a PIDFile= nobody reads was accepted in silence");
     hs_service_config_free(&cfg);
 }
@@ -467,8 +467,8 @@ static void test_accept_yes_is_refused(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=forking\nPIDFile=/run/d.pid\n"
-                   "ExecStart=/usr/sbin/d\n"),
+                   "[Service]\nReady=pid\nPIDFile=/run/d.pid\n"
+                   "Run=/usr/sbin/d\n"),
               0);
     /* Accept= is a .socket key; what reaches the service is the loader's
      * decision to hand an accepted connection to it, which this test sets by

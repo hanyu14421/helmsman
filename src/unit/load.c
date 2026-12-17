@@ -328,6 +328,7 @@ static int apply_scalar(struct hs_service_config *cfg,
         return -EINVAL;
     }
     case HS_FIELD_STRVEC:
+    case HS_FIELD_ORDER: /* never reaches apply_scalar: it is a list key */
         return 0;
     }
     return -EINVAL;
@@ -417,8 +418,9 @@ static bool already_seen(const struct hs_field *const *seen, size_t n,
     return false;
 }
 
-/* One command line, two keys: the checks and the quoting are identical, and a
- * unit that wrote ExecStop= must be able to use every quote ExecStart= can. */
+/* One command line, many keys: the checks and the quoting are identical, and a
+ * unit that wrote RunStop= must be able to use every quote Run= can. The key
+ * is an argument because the message has to name the line the unit wrote. */
 static void check_command(const char *key, const char *line,
                           struct hs_cmdline *cmd, struct hs_diag_list *diags)
 {
@@ -439,7 +441,7 @@ static void check_command(const char *key, const char *line,
         (void)snprintf(msg, sizeof(msg), "%s: %s", key, why);
         hs_diag_add(diags, 0, HS_DIAG_ERROR, msg,
                     "quote an argument to keep its spaces: "
-                    "ExecStart=/bin/echo \"a b\"");
+                    "Run=/bin/echo \"a b\"");
     }
 }
 
@@ -447,8 +449,8 @@ static void check_required(struct hs_service_config *cfg,
                            struct hs_diag_list *diags)
 {
     /* A mount unit's required keys are What=/Where=, checked with the rest of
-     * its rules; running ExecStart= past this point would only report the
-     * consequence ("Type=internal ignores ExecStart") of the real mistake. */
+     * its rules; running Run= past this point would only report the
+     * consequence ("Ready=none ignores Run") of the real mistake. */
     if (cfg->kind == HS_UNIT_MOUNT)
         return;
     /* A socket unit has no process of its own: its .service runs. */
@@ -456,38 +458,37 @@ static void check_required(struct hs_service_config *cfg,
                       cfg->type != HS_SVC_TYPE_INTERNAL;
 
     if (needs_exec && (!cfg->exec_start || cfg->exec_start[0] == '\0')) {
-        hs_diag_add(diags, 0, HS_DIAG_ERROR, "ExecStart is required", NULL);
+        hs_diag_add(diags, 0, HS_DIAG_ERROR, "Run= is required", NULL);
     } else if (!needs_exec && cfg->exec_start) {
-        hs_diag_add(diags, 0, HS_DIAG_WARN,
-                    "Type=internal ignores ExecStart", NULL);
+        hs_diag_add(diags, 0, HS_DIAG_WARN, "Ready=none ignores Run=", NULL);
     }
     if (cfg->exec_stop && !needs_exec)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
-                    "Type=internal has no process: ExecStop will never run",
+                    "Ready=none has no process: RunStop= will never run",
                     NULL);
     if (cfg->exec_start_pre.len > 0 && !needs_exec)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "this unit runs no process of its own: "
-                    "ExecStartPre will never run",
+                    "RunBefore= will never run",
                     NULL);
     if (cfg->exec_start_post.len > 0 && !needs_exec)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "this unit runs no process of its own: "
-                    "ExecStartPost will never run",
+                    "RunAfter= will never run",
                     NULL);
-    /* Type=internal never runs ExecStart, so its spelling is not checked
-     * either: warning about a line we documented as ignored is enough. */
-    check_command("ExecStart", needs_exec ? cfg->exec_start : NULL, &cfg->cmd,
+    /* Ready=none never runs a command, so its spelling is not checked either:
+     * warning about a line we documented as ignored is enough. */
+    check_command("Run", needs_exec ? cfg->exec_start : NULL, &cfg->cmd,
                   diags);
-    check_command("ExecStop", cfg->exec_stop, &cfg->cmd_stop, diags);
-    check_command("ExecReload", cfg->exec_reload, &cfg->cmd_reload, diags);
+    check_command("RunStop", cfg->exec_stop, &cfg->cmd_stop, diags);
+    check_command("RunReload", cfg->exec_reload, &cfg->cmd_reload, diags);
     /* The three list keys are split at spawn time, so their lines never reach
      * check_command(); the dialect checks read the text and do not need the
      * split. Running a line that begins with '-' is exactly the case that
      * reached execve() with a literal "-/bin/false" before this. */
-    hs_unit_check_lines("ExecStartPre", &cfg->exec_start_pre, diags);
-    hs_unit_check_lines("ExecStartPost", &cfg->exec_start_post, diags);
-    hs_unit_check_lines("ExecStopPost", &cfg->exec_stop_post, diags);
+    hs_unit_check_lines("RunBefore", &cfg->exec_start_pre, diags);
+    hs_unit_check_lines("RunAfter", &cfg->exec_start_post, diags);
+    hs_unit_check_lines("RunStopPost", &cfg->exec_stop_post, diags);
     /* Chain-to= is the one scalar that names a unit, and it was checked
      * nowhere: a path in it was accepted at load time and failed at handover,
      * where the line number is gone. */
@@ -587,26 +588,42 @@ int hs_unit_load(const char *text, size_t len, struct hs_service_config *cfg,
         }
         field = hs_field_find(e->section, e->key);
         if (!field) {
+            const char *why = NULL;
+            const char *moved = hs_field_rename(e->section, e->key, &why);
             const char *hint = suggest_key(e->section, e->key);
             char buf[192];
 
+            if (moved) {
+                /* A key that used to be right and is now a different word.
+                 * Saying "unknown" would send the reader looking for a typo
+                 * in a spelling that was correct yesterday. */
+                (void)snprintf(buf, sizeof(buf), "renamed: write %s", moved);
+                hs_diag_add(diags, e->lineno, HS_DIAG_ERROR, buf,
+                            "this dialect renamed the key; `helmsman-check "
+                            "--migrate` rewrites a unit file");
+                continue;
+            }
             (void)snprintf(buf, sizeof(buf), "unknown key \"%s\"", e->key);
             hs_diag_add(diags, e->lineno, HS_DIAG_ERROR, buf,
                         hint ? hint : "run `helmsman-check --fields` for the list");
             continue;
         }
         if (field->kind != HS_FIELD_STRVEC &&
+            field->kind != HS_FIELD_ORDER &&
             already_seen(seen, nseen, field))
             dup = true;
         if (dup)
             hs_diag_add(diags, e->lineno, HS_DIAG_WARN,
                         "key repeated, the last value wins", field->name);
         else if (field->kind != HS_FIELD_STRVEC &&
+                 field->kind != HS_FIELD_ORDER &&
                  nseen < HS_ARRAY_LEN(seen))
             seen[nseen++] = field;
 
         if (field->kind == HS_FIELD_STRVEC)
             rc = apply_strvec(cfg, field, e->value, e->lineno, diags);
+        else if (field->kind == HS_FIELD_ORDER)
+            rc = hs_value_order(cfg, e->value, e->lineno, diags);
         else
             rc = apply_scalar(cfg, field, e->value, e->lineno, diags);
         if (rc == -ENOMEM) {

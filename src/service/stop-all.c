@@ -70,13 +70,13 @@ void hs_supervisor_shutdown_force(struct hs_supervisor *sup)
          * addresses are the thing to let go of. */
         if (svc->cfg.kind == HS_UNIT_SOCKET)
             hs_socket_close(svc);
-        /* An ExecStop= that is running is part of "not going down": kill the
+        /* An RunStop= that is running is part of "not going down": kill the
          * command too, and let its own reap path notice. */
         if (svc->stop_pid > 0)
             (void)kill(svc->stop_pid, SIGKILL);
         /* The same for every other command a unit can own. Each is marked
          * spent before the signal, so its exit cannot restart a chain -- a
-         * second ExecStartPre=, the main process, the next cleanup -- on a
+         * second RunBefore=, the main process, the next cleanup -- on a
          * unit that is already on its way down. "Stop now" means now. */
         if (svc->pre_pid > 0) {
             svc->pre_abandoned = true;

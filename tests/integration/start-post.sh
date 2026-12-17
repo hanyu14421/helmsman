@@ -1,5 +1,5 @@
 #!/bin/sh
-# ExecStartPost= runs once the main process is up, and its exit decides.
+# RunAfter= runs once the main process is up, and its exit decides.
 #
 # Three shapes: a oneshot, where "started" must wait for the commands; a
 # simple service that stays up when they succeed; and a simple service whose
@@ -33,39 +33,39 @@ mkdir -p "$units"
 # fact the test should hold open, not a window it has to win a race against.
 cat >"$units/staged.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo ran >>$wrk/staged'
-ExecStartPost=/bin/sh -c 'echo one >>$wrk/staged; while [ ! -e $wrk/gate ]; do sleep 0.05; done'
-ExecStartPost=/bin/sh -c 'echo two >>$wrk/staged'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo ran >>$wrk/staged'
+RunAfter=/bin/sh -c 'echo one >>$wrk/staged; while [ ! -e $wrk/gate ]; do sleep 0.05; done'
+RunAfter=/bin/sh -c 'echo two >>$wrk/staged'
 UNIT
 
 # A oneshot whose start-up command fails: the unit never reaches started.
 cat >"$units/broken.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo ran >>$wrk/broken'
-ExecStartPost=/bin/false
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo ran >>$wrk/broken'
+RunAfter=/bin/false
 UNIT
 
 # A simple service that stays up when its start-up command succeeds.
 cat >"$units/up.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStartPost=/bin/sh -c 'echo up >>$wrk/up'
+Ready=spawn
+AtBoot=no
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunAfter=/bin/sh -c 'echo up >>$wrk/up'
 UNIT
 
 # A simple service whose start-up command fails: it cannot be un-started, so it
 # is stopped, and the reason names the start-up command.
 cat >"$units/down.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStartPost=/bin/false
+Ready=spawn
+AtBoot=no
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunAfter=/bin/false
 TimeoutStopSec=5s
 UNIT
 
@@ -73,10 +73,10 @@ UNIT
 # to end that command too, not just the ones it knew about first.
 cat >"$units/slowpost.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo ran >>$wrk/slow'
-ExecStartPost=/bin/sh -c 'echo \$\$ >>$wrk/slowpid; exec sleep 30'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo ran >>$wrk/slow'
+RunAfter=/bin/sh -c 'echo \$\$ >>$wrk/slowpid; exec sleep 30'
 TimeoutStartSec=1s
 UNIT
 
@@ -84,10 +84,10 @@ UNIT
 # list.
 cat >"$units/noprog.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/true
-ExecStartPost=/nonexistent/start-post-helper
+Ready=exit
+AtBoot=no
+Run=/bin/true
+RunAfter=/nonexistent/start-post-helper
 UNIT
 
 ctl_sock=$wrk/control
@@ -153,7 +153,7 @@ while :; do
     [ "$i" -gt 100 ] && fail "a failing start-up command did not fail the unit: $(cat "$wrk/list")"
     sleep 0.05
 done
-grep -q "ExecStartPost failed (status 1)" "$wrk/mgr.log" ||
+grep -q "RunAfter failed (status 1)" "$wrk/mgr.log" ||
     fail "the failing start-up command was not reported"
 
 start up.service
@@ -183,7 +183,7 @@ done
 after=$(date +%s)
 [ $((after - before)) -lt 20 ] ||
     fail "the start took $((after - before))s: the command outlived its budget"
-grep -q "ExecStartPost still running" "$wrk/mgr.log" ||
+grep -q "RunAfter still running" "$wrk/mgr.log" ||
     fail "the budget did not end the start-up command"
 # And the command is really gone, not merely ignored: its pid must be dead.
 spid=$(head -n 1 "$wrk/slowpid" 2>/dev/null)
@@ -207,7 +207,7 @@ while :; do
     [ "$i" -gt 100 ] && fail "an uncreatable start-up command kept the unit up: $(cat "$wrk/list")"
     sleep 0.05
 done
-grep -q "cannot run ExecStartPost" "$wrk/mgr.log" ||
+grep -q "cannot run RunAfter" "$wrk/mgr.log" ||
     fail "the uncreatable command was not reported"
 
 echo "start-post: ok"

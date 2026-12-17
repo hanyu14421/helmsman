@@ -18,7 +18,7 @@ static void test_basic(void)
         "[Unit]\n"
         "Description = hello world\n"
         "[Service]\n"
-        "ExecStart=/bin/true\n";
+        "Run=/bin/true\n";
     struct hs_ini ini;
     struct hs_ini_error err;
 
@@ -63,7 +63,7 @@ static void test_crlf(void)
 
 static void test_empty_value_and_no_trailing_newline(void)
 {
-    const char *text = "[Service]\nExecStart=\nDescription=tail";
+    const char *text = "[Service]\nRun=\nDescription=tail";
 
     struct hs_ini ini;
     struct hs_ini_error err;

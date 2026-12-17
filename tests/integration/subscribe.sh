@@ -37,8 +37,8 @@ mkdir -p "$units"
 
 cat > "$units/idle.service" <<UNIT
 [Service]
-Type=internal
-AutoStart=false
+Ready=none
+AtBoot=false
 UNIT
 
 # The stop itself takes time: SIGTERM is ignored until TimeoutStopSec runs out.
@@ -46,17 +46,17 @@ UNIT
 # about it cannot tell a stop that was asked for from one that fell over.
 cat > "$units/slow.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/slow.pid; while :; do sleep 0.05; done'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'trap "" TERM; echo \$\$ > $wrk/slow.pid; while :; do sleep 0.05; done'
 TimeoutStopSec=1
 UNIT
 
 cat > "$units/boom.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c "exit 3"
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c "exit 3"
 UNIT
 
 sock=$wrk/control
@@ -223,10 +223,10 @@ fi
 if command -v python3 >/dev/null 2>&1; then
     cat > "$units/noisy.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
+Ready=exit
+AtBoot=false
 StandardOutput=pipe
-ExecStart=/bin/sh -c "dd if=/dev/urandom bs=1024 count=32 2>/dev/null"
+Run=/bin/sh -c "dd if=/dev/urandom bs=1024 count=32 2>/dev/null"
 UNIT
     "$ctl" --socket="$sock" reload >/dev/null 2>&1 || fail "reload noisy failed"
     "$ctl" --socket="$sock" start noisy >/dev/null 2>&1 || fail "start noisy failed"

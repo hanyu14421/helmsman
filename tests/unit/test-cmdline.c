@@ -1,4 +1,4 @@
-/* Splitting ExecStart= into argv: what is accepted, and what is refused. */
+/* Splitting Run= into argv: what is accepted, and what is refused. */
 #include "helmsman/compat.h"
 #include "helmsman/unit.h"
 

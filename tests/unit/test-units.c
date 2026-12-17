@@ -1,6 +1,6 @@
 /*
  * Loading a directory: mask is respected, one broken unit does not stop the
- * rest, and enable links turn into Wants= edges.
+ * rest, and enable links turn into Ask= edges.
  *
  * The tree is built in /tmp, so this runs anywhere -- including a CI cell with
  * no /etc/helmsman at all, which is the normal state of a test container.
@@ -49,13 +49,13 @@ static void fresh(void)
     HS_REQUIRE(mkdir(lib, 0755) == 0);
 
     (void)snprintf(path, sizeof(path), "%s/base.service", lib);
-    write_file(path, "[Service]\nType=internal\n");
+    write_file(path, "[Service]\nReady=none\n");
     (void)snprintf(path, sizeof(path), "%s/child.service", lib);
     write_file(path,
-               "[Service]\nType=oneshot\nAutoStart=false\n"
-               "ExecStart=/bin/true\n");
+               "[Service]\nReady=exit\nAtBoot=false\n"
+               "Run=/bin/true\n");
     (void)snprintf(path, sizeof(path), "%s/broken.service", lib);
-    write_file(path, "[Service]\nType=sideways\n");
+    write_file(path, "[Service]\nReady=sideways\n");
     (void)snprintf(path, sizeof(path), "%s/off.service", etc);
     HS_REQUIRE(symlink(HS_MASK_TARGET, path) == 0);
     /* base wants child, and also a unit that is not there at all. */
@@ -103,7 +103,7 @@ static void test_load_dirs(void)
     HS_EQ_PTR(hs_supervisor_find(sup, "off.service"), NULL);
     HS_EQ_PTR(hs_supervisor_find(sup, "broken.service"), NULL);
 
-    /* The enable link is a Wants= edge now, and the dangling one was skipped
+    /* The enable link is a Ask= edge now, and the dangling one was skipped
      * instead of creating a unit nothing can start. */
     base = hs_supervisor_find(sup, "base.service");
     child = hs_supervisor_find(sup, "child.service");

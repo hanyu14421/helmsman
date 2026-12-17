@@ -1,5 +1,5 @@
 #!/bin/sh
-# After= and Before= in the real start order, not only in a unit test.
+# Order=after  and Order=before  in the real start order, not only in a unit test.
 #
 # The key says "not before", and nothing else: it does not start the unit it
 # names, and a unit nobody asked for never holds anybody back. What it does do
@@ -34,60 +34,60 @@ mark=$wrk/order
 # `zzz`, so any order that agrees with the scan instead of the key fails here.
 cat >"$units/aaa.service" <<UNIT
 [Unit]
-After=zzz.service
+Order=after zzz.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=yes
-ExecStart=/bin/sh -c 'echo aaa >>$mark.boot'
+Ready=exit
+Stay=yes
+AtBoot=yes
+Run=/bin/sh -c 'echo aaa >>$mark.boot'
 UNIT
 cat >"$units/zzz.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=yes
-ExecStart=/bin/sh -c 'echo zzz >>$mark.boot'
+Ready=exit
+Stay=yes
+AtBoot=yes
+Run=/bin/sh -c 'echo zzz >>$mark.boot'
 UNIT
 
-# After= that names a unit nobody starts: no wait, no start, no error.
+# Order=after  that names a unit nobody starts: no wait, no start, no error.
 cat >"$units/solo.service" <<UNIT
 [Unit]
-After=idle.service
+Order=after idle.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=yes
-ExecStart=/bin/sh -c 'echo solo >>$mark.boot'
+Ready=exit
+Stay=yes
+AtBoot=yes
+Run=/bin/sh -c 'echo solo >>$mark.boot'
 UNIT
 cat >"$units/idle.service" <<UNIT
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=no
-ExecStart=/bin/sh -c 'echo idle >>$mark.never'
+Ready=exit
+Stay=yes
+AtBoot=no
+Run=/bin/sh -c 'echo idle >>$mark.never'
 UNIT
 
 # A ring of ordering edges is a start that waits for itself, and it is refused
 # at link time -- as a cycle, not as a hang.
 cat >"$units/ring-a.service" <<UNIT
 [Unit]
-After=ring-b.service
+Order=after ring-b.service
 
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+AtBoot=no
+Run=/bin/true
 UNIT
 cat >"$units/ring-b.service" <<UNIT
 [Unit]
-After=ring-a.service
+Order=after ring-a.service
 
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/true
+Ready=exit
+AtBoot=no
+Run=/bin/true
 UNIT
 
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/control" \
@@ -116,16 +116,16 @@ apos=$(grep -n '^aaa$' "$mark.boot" | cut -d: -f1 || true)
 [ -n "$apos" ] || fail "aaa never ran: $(cat "$mark.boot")"
 [ "$zpos" -lt "$apos" ] ||
     fail "aaa ran before the unit it says it comes after: $(cat "$mark.boot")"
-grep -qx solo "$mark.boot" || fail "a unit with After= never ran: $(cat "$mark.boot")"
-[ -f "$mark.never" ] && fail "After= started the unit it named"
+grep -qx solo "$mark.boot" || fail "a unit with Order=after  never ran: $(cat "$mark.boot")"
+[ -f "$mark.never" ] && fail "Order=after  started the unit it named"
 "$ctl" --socket="$wrk/control" list >"$wrk/list" 2>/dev/null ||
     fail "list failed"
 grep -q "idle.service=stopped" "$wrk/list" ||
-    fail "the unit named by After= is not sitting stopped: $(cat "$wrk/list")"
+    fail "the unit named by Order=after  is not sitting stopped: $(cat "$wrk/list")"
 
 # The ring: refused, and refused for the honest reason.
 "$ctl" --socket="$wrk/control" start ring-a.service >"$wrk/out" 2>&1 &&
-    fail "a ring of After= started anyway"
+    fail "a ring of Order=after  started anyway"
 grep -q "dependency cycle" "$wrk/mgr.log" ||
     fail "the ring was not reported as a cycle: $(cat "$wrk/out")"
 

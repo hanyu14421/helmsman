@@ -2,7 +2,7 @@
  * Accept= and the template spelling.
  *
  * A template unit is not a service: "foo@.service" names a factory, and
- * "foo@3.service" names one product. The factory has no ExecStart= of its own
+ * "foo@3.service" names one product. The factory has no Run= of its own
  * to run at boot, so the loader has to recognise it, and the socket that
  * accepts connections has to be told to point at one.
  */

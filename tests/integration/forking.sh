@@ -1,5 +1,5 @@
 #!/bin/sh
-# Type=forking: the unit is a daemon the program handed off to, and the only
+# Ready=pid: the unit is a daemon the program handed off to, and the only
 # question a start has to answer is which process that is.
 #
 # The launcher's exit is not the unit's exit, so every cell here is one answer
@@ -39,26 +39,26 @@ mkdir -p "$units"
 # 1. The plain shape: fork once, name the child, exit 0.
 cat >"$units/handed.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/handed.pid
-ExecStart=/bin/sh -c 'sleep 30 & echo \$! >$wrk/handed.pid; exit 0'
+Run=/bin/sh -c 'sleep 30 & echo \$! >$wrk/handed.pid; exit 0'
 UNIT
 
 # 2. A launcher that fails: the daemon it claims never appears.
 cat >"$units/broken.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/broken.pid
-ExecStart=/bin/sh -c 'exit 3'
+Run=/bin/sh -c 'exit 3'
 UNIT
 
 # 3. A launcher that exits 0 and writes nothing.
 cat >"$units/silent.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/silent.pid
 TimeoutStartSec=1
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 4. A pid file that names a process already gone: the file is written from a
@@ -66,9 +66,9 @@ UNIT
 # manager reads it.
 cat >"$units/deadpid.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/dead.pid
-ExecStart=/bin/sh -c 'sleep 0.02 & dead=\$!; wait \$dead; echo \$dead >$wrk/dead.pid; exit 0'
+Run=/bin/sh -c 'sleep 0.02 & dead=\$!; wait \$dead; echo \$dead >$wrk/dead.pid; exit 0'
 UNIT
 
 # 5. A pid file that names a process older than this start. $$ of the manager's
@@ -77,45 +77,45 @@ UNIT
 stale_pid=$$
 cat >"$units/stale.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/stale.pid
-ExecStart=/bin/sh -c 'echo $stale_pid >$wrk/stale.pid; exit 0'
+Run=/bin/sh -c 'echo $stale_pid >$wrk/stale.pid; exit 0'
 UNIT
 
 # 6. A launcher that stays: nothing has forked, and a stop ends it.
 cat >"$units/lingering.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/lingering.pid
 TimeoutStartSec=30
-ExecStart=/bin/sleep 30
+Run=/bin/sleep 30
 UNIT
 
 # 9. A launcher that dies of a signal: the launcher's own death is the answer,
 # and it is not a timeout.
 cat >"$units/signalled.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/signalled.pid
-ExecStart=/bin/sh -c 'kill -TERM \$\$'
+Run=/bin/sh -c 'kill -TERM \$\$'
 UNIT
 
 # 10. A stop that arrives while the start is waiting for its pid file: there is
 # nothing to signal, and the stop must finish rather than wait out the budget.
 cat >"$units/waiting.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/waiting.pid
 TimeoutStartSec=30
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 11. A pid file with something else in it: not a race, and not waited out.
 cat >"$units/junk.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/junk.pid
-ExecStart=/bin/sh -c 'echo abc >$wrk/junk.pid; exit 0'
+Run=/bin/sh -c 'echo abc >$wrk/junk.pid; exit 0'
 UNIT
 
 # 12. A daemon the manager cannot reap, because its parent is still alive: the
@@ -135,9 +135,9 @@ HELPER
 chmod +x "$wrk/stray.sh"
 cat >"$units/notours.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/notours.pid
-ExecStart=/bin/sh -c '$wrk/stray.sh $wrk/notours.pid & exit 0'
+Run=/bin/sh -c '$wrk/stray.sh $wrk/notours.pid & exit 0'
 UNIT
 
 # 8. The file exists and is empty before the pid arrives: a daemon that
@@ -145,17 +145,17 @@ UNIT
 # start must wait rather than reject what it read.
 cat >"$units/latewrite.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/late.pid
-ExecStart=/bin/sh -c ': >$wrk/late.pid; (sleep 0.3; sleep 30 & echo \$! >$wrk/late.pid) & exit 0'
+Run=/bin/sh -c ': >$wrk/late.pid; (sleep 0.3; sleep 30 & echo \$! >$wrk/late.pid) & exit 0'
 UNIT
 
 # 7. A daemon that ends on its own, soon after the handover.
 cat >"$units/shortlived.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/short.pid
-ExecStart=/bin/sh -c 'sleep 3 & echo \$! >$wrk/short.pid; exit 0'
+Run=/bin/sh -c 'sleep 3 & echo \$! >$wrk/short.pid; exit 0'
 UNIT
 
 # 13. A daemon two forks away: the pid the file names was never this manager's
@@ -173,9 +173,9 @@ HELPER
 chmod +x "$wrk/deep.sh"
 cat >"$units/deep.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/deep.pid
-ExecStart=/bin/sh $wrk/deep.sh $wrk/deep.pid
+Run=/bin/sh $wrk/deep.sh $wrk/deep.pid
 UNIT
 
 # 14. A pid file path that can never hold a pid: a directory. It exists, so it
@@ -183,20 +183,20 @@ UNIT
 mkdir -p "$wrk/isdir.pid"
 cat >"$units/isdir.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/isdir.pid
 TimeoutStartSec=30
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 15. The same answer for a file that never ends: /dev/zero has no pid in it and
 # the reader must stop at its bound instead of reading forever.
 cat >"$units/zero.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=/dev/zero
 TimeoutStartSec=30
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 16. A second generation. The daemon of the first is the one whose start time
@@ -204,21 +204,21 @@ UNIT
 # the second daemon would call it a stranger and refuse to end it.
 cat >"$units/reborn.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/reborn.pid
 Restart=always
 RestartSec=50ms
-ExecStart=/bin/sh -c 'sleep 30 & echo \$! >$wrk/reborn.pid; exit 0'
+Run=/bin/sh -c 'sleep 30 & echo \$! >$wrk/reborn.pid; exit 0'
 UNIT
 
-# 17. The daemon is adopted and then ExecStartPost= fails: the start failed, so
+# 17. The daemon is adopted and then RunAfter= fails: the start failed, so
 # the daemon it adopted is not left running unowned.
 cat >"$units/postfail.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/postfail.pid
-ExecStart=/bin/sh -c 'sleep 30 & echo \$! >$wrk/postfail.pid; exit 0'
-ExecStartPost=/bin/false
+Run=/bin/sh -c 'sleep 30 & echo \$! >$wrk/postfail.pid; exit 0'
+RunAfter=/bin/false
 UNIT
 
 # 18. A daemon that names itself after the start budget is over. A start that
@@ -226,10 +226,10 @@ UNIT
 # "failed" -- and the stop that follows must not signal it.
 cat >"$units/toolate.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/toolate.pid
 TimeoutStartSec=1
-ExecStart=/bin/sh -c '(sleep 2; sleep 30 & echo \$! >$wrk/toolate.pid) & exit 0'
+Run=/bin/sh -c '(sleep 2; sleep 30 & echo \$! >$wrk/toolate.pid) & exit 0'
 UNIT
 
 # 19. A pid file naming the manager itself: older than any start it makes, so
@@ -237,9 +237,9 @@ UNIT
 # is that the manager is still there afterwards.
 cat >"$units/selfnamed.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/selfnamed.pid
-ExecStart=/bin/sh -c 'echo \$PPID >$wrk/selfnamed.pid; exit 0'
+Run=/bin/sh -c 'echo \$PPID >$wrk/selfnamed.pid; exit 0'
 UNIT
 
 # 20. A second start of a unit that already had a daemon: the new launcher is
@@ -264,10 +264,10 @@ chmod +x "$wrk/twice.sh"
 mkdir -p "$wrk/twice"
 cat >"$units/twice.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/twice/pidfile
 TimeoutStartSec=30
-ExecStart=/bin/sh $wrk/twice.sh $wrk/twice
+Run=/bin/sh $wrk/twice.sh $wrk/twice
 UNIT
 
 # 21. A pid file that is not a file. A FIFO has no writer until somebody opens
@@ -278,10 +278,10 @@ UNIT
 mkfifo "$wrk/pipe.pid"
 cat >"$units/pipe.service" <<UNIT
 [Service]
-Type=forking
+Ready=pid
 PIDFile=$wrk/pipe.pid
 TimeoutStartSec=5
-ExecStart=/bin/sh -c 'exit 0'
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 sock=$wrk/control
@@ -504,8 +504,8 @@ wait_state "postfail.service=failed"
 wait_file "$wrk/postfail.pid"
 postp=$(cat "$wrk/postfail.pid")
 wait_gone "$postp"
-grep -q "postfail.service: ExecStartPost failed" "$log" ||
-    fail "the failed ExecStartPost= was not reported"
+grep -q "postfail.service: RunAfter failed" "$log" ||
+    fail "the failed RunAfter= was not reported"
 
 # 18. Too late is not "adopted later". The start failed for want of a pid file;
 # a daemon that writes one after that is a stranger to this start, so the state

@@ -49,30 +49,30 @@ mkdir -p "$units"
 # and the crash lands in the middle of setting the scene.
 cat > "$units/base.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'while [ ! -e $wrk/crash ]; do sleep 0.05; done; exit 3'
+Ready=spawn
+Run=/bin/sh -c 'while [ ! -e $wrk/crash ]; do sleep 0.05; done; exit 3'
 Restart=no
 UNIT
 
 cat > "$units/req.service" <<UNIT
 [Unit]
-Requires=base.service
+Gate=base.service
 [Service]
-Type=internal
+Ready=none
 UNIT
 
 cat > "$units/bound.service" <<UNIT
 [Unit]
-BindsTo=base.service
+Bound=base.service
 [Service]
-Type=internal
+Ready=none
 UNIT
 
 cat > "$units/part.service" <<UNIT
 [Unit]
-PartOf=base.service
+Follow=base.service
 [Service]
-Type=internal
+Ready=none
 UNIT
 
 sock=$wrk/control
@@ -87,7 +87,7 @@ while [ ! -S "$sock" ]; do
     sleep 0.05
 done
 
-# Requires= pulls the target in; the two stop-edge keys do not, so base is
+# Gate= pulls the target in; the two stop-edge keys do not, so base is
 # started on its own after its dependents are already up.
 start() {
     out=$("$ctl" --socket="$sock" start "$1" 2>&1) || fail "start $1 failed: $out"
@@ -104,11 +104,11 @@ start base
 # parallel, 1.2s of wall clock is not always 1.2s of manager progress, and a
 # flaky gate teaches people to rerun instead of read.
 wait_for base failed "base was expected to be failed"
-# Requires= is a start gate: the dependent keeps running when the target dies.
-wait_for req started "Requires= failure stopped its dependent"
-# BindsTo= and PartOf= are stop edges: they go down, crash or not.
-wait_for bound stopped "BindsTo= failure did not stop its dependent"
-wait_for part stopped "PartOf= failure did not stop its dependent"
+# Gate= is a start gate: the dependent keeps running when the target dies.
+wait_for req started "Gate= failure stopped its dependent"
+# Bound= and Follow= are stop edges: they go down, crash or not.
+wait_for bound stopped "Bound= failure did not stop its dependent"
+wait_for part stopped "Follow= failure did not stop its dependent"
 
 grep -q "service bound.service: stopping, base.service failed" "$wrk/mgr.log" ||
     fail "the bound dependent was not stopped for the failure"

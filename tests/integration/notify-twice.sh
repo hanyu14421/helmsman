@@ -34,10 +34,10 @@ mkdir -p "$units"
 
 cat >"$units/twice.service" <<UNIT
 [Service]
-Type=notify
-AutoStart=no
+Ready=notify
+AtBoot=no
 Environment=NOTIFY_TWICE=1
-ExecStart=$ready
+Run=$ready
 UNIT
 
 ctl_sock=$wrk/control
@@ -73,7 +73,7 @@ grep -q "READY=1 while" "$wrk/mgr.log" &&
     fail "a second READY=1 was reported as a problem"
 
 # One ready line, not two: the second message must not re-run the transition,
-# which would also run ExecStartPost= a second time.
+# which would also run RunAfter= a second time.
 n=$(grep -c "service twice\.service: ready" "$wrk/mgr.log" || true)
 [ "$n" = 1 ] || fail "expected exactly one ready line, found $n"
 

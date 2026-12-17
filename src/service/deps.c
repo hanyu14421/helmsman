@@ -3,9 +3,9 @@
  * dependents before what they depend on.
  *
  * Semantics are dinit's, spelled with systemd's keys:
- *   Requires=    start it first; if it fails, we do not start at all
- *   Depends-ms=  it must reach started once; later failure does not matter
- *   Wants=       try it; failure is logged and ignored
+ *   Gate=    start it first; if it fails, we do not start at all
+ *   Reach=  it must reach started once; later failure does not matter
+ *   Ask=       try it; failure is logged and ignored
  *
  * A dependency that has not reached its target state does not block the loop:
  * the dependent is parked with waiting_deps and every state change calls
@@ -30,7 +30,7 @@
 #define HS_SERVICE_SUFFIX ".service"
 
 /* "sshd" and "sshd.service" name the same unit: the file name keeps the
- * suffix, but nobody wants to type it in Requires=. */
+ * suffix, but nobody wants to type it in Gate=. */
 bool hs_unit_name_eq(const char *a, const char *b)
 {
     size_t la = strlen(a);
@@ -94,12 +94,12 @@ static int link_list(struct hs_supervisor *sup, struct hs_service *svc,
                 svc->dep_missing = true;
                 rc = -ENOSPC;
             } else {
-                /* Wants= is the one list whose meaning is "try": a unit that
+                /* Ask= is the one list whose meaning is "try": a unit that
                  * was started anyway has honoured the word. It is still an
                  * error to log -- dropping a name in silence is how a limit
                  * becomes a behaviour nobody can see. */
                 hs_log(HS_LOG_ERR,
-                       "service %s: Wants= is full, %s was not recorded; the "
+                       "service %s: Ask= is full, %s was not recorded; the "
                        "unit will start without trying it",
                        svc->name, name);
             }
@@ -211,11 +211,11 @@ static void link_triggers(struct hs_supervisor *sup, struct hs_service *svc,
 }
 
 
-/* RequiresMountsFor= names paths, and a path is not a unit: what the unit
+/* GatePath= names paths, and a path is not a unit: what the unit
  * needs is whoever mounts that path, or any of its parents, because opening
  * /srv/data walks through /srv. The name for a path is exactly what a mount
  * unit's own name would be (hs_unit_mount_name: the escaped Where=), so the
- * resolution is the one Requires= already does once the translation is made.
+ * resolution is the one Gate= already does once the translation is made.
  *
  * A path with no unit behind it is skipped, not refused: systemd ignores it
  * too, and a tree whose fstab does not mount half the paths a unit mentions
@@ -234,14 +234,14 @@ static int link_mounts_for(struct hs_supervisor *sup, struct hs_service *svc)
 
         if (path[0] != '/') {
             hs_log(HS_LOG_WARN,
-                   "service %s: RequiresMountsFor= wants an absolute path, "
+                   "service %s: GatePath= wants an absolute path, "
                    "ignoring %s",
                    svc->name, path);
             continue;
         }
         if (strlen(path) >= sizeof(dir)) {
             hs_log(HS_LOG_WARN,
-                   "service %s: RequiresMountsFor= path too long, ignoring %s",
+                   "service %s: GatePath= path too long, ignoring %s",
                    svc->name, path);
             continue;
         }
@@ -257,7 +257,7 @@ static int link_mounts_for(struct hs_supervisor *sup, struct hs_service *svc)
                 break;
             if (!hs_unit_name_escape(dir, esc, sizeof(esc))) {
                 hs_log(HS_LOG_WARN,
-                       "service %s: RequiresMountsFor= path does not fit a "
+                       "service %s: GatePath= path does not fit a "
                        "unit name, ignoring %s",
                        svc->name, dir);
                 break;
@@ -291,7 +291,7 @@ static int link_mounts_for(struct hs_supervisor *sup, struct hs_service *svc)
 }
 
 /* One ordering edge: `waiter` may not start before `first` has. Deduped,
- * because a unit may say it twice (After=a and, from a, Before=this). */
+ * because a unit may say it twice (Order=after a and, from a, Order=before this). */
 static void add_order(struct hs_service *waiter, struct hs_service *first)
 {
     size_t i;
@@ -309,7 +309,7 @@ static void add_order(struct hs_service *waiter, struct hs_service *first)
     waiter->ord[waiter->nord++] = first;
 }
 
-/* After= and Before= are the same statement seen from two sides: "A comes
+/* Order=after  and Order=before  are the same statement seen from two sides: "A comes
  * after B" is "B comes before A". Storing it as one directed list on the waiter
  * means the gate has one shape to read and the cycle walk one kind of edge. */
 static void link_order(struct hs_supervisor *sup, struct hs_service *svc)
@@ -320,18 +320,18 @@ static void link_order(struct hs_supervisor *sup, struct hs_service *svc)
         struct hs_service *dep = hs_service_find_by_name(sup, svc->cfg.after.items[i]);
 
         if (!dep) {
-            hs_log(HS_LOG_DEBUG, "service %s: After= names %s, which is not "
+            hs_log(HS_LOG_DEBUG, "service %s: Order=after  names %s, which is not "
                                  "loaded yet", svc->name, svc->cfg.after.items[i]);
             continue;
         }
         add_order(svc, dep);
     }
-    /* My Before= is somebody else's After=: the waiter is that unit. */
+    /* My Order=before  is somebody else's Order=after : the waiter is that unit. */
     for (i = 0; i < svc->cfg.before.len; i++) {
         struct hs_service *dep = hs_service_find_by_name(sup, svc->cfg.before.items[i]);
 
         if (!dep) {
-            hs_log(HS_LOG_DEBUG, "service %s: Before= names %s, which is not "
+            hs_log(HS_LOG_DEBUG, "service %s: Order=before  names %s, which is not "
                                  "loaded yet", svc->name, svc->cfg.before.items[i]);
             continue;
         }
@@ -339,7 +339,7 @@ static void link_order(struct hs_supervisor *sup, struct hs_service *svc)
     }
 }
 
-/* Record "when that unit stops, this one stops too". PartOf= names are not
+/* Record "when that unit stops, this one stops too". Follow= names are not
  * gates, so a missing target is a warning, not a start blocker. */
 static int add_reverse(struct hs_supervisor *sup, struct hs_service *svc,
                        const struct hs_strvec *names)
@@ -361,7 +361,7 @@ static int add_reverse(struct hs_supervisor *sup, struct hs_service *svc,
         if (dep->nrdep >= HS_DEPS_MAX) {
             /* The target cannot remember that this unit goes down with it, so
              * this unit must not come up: it would be the one left running
-             * under a BindsTo= its target has no record of. */
+             * under a Bound= its target has no record of. */
             hs_log(HS_LOG_ERR,
                    "service %s: %s cannot record one more dependent (%d full); "
                    "%s will not start", dep->name, dep->name, HS_DEPS_MAX,
@@ -391,8 +391,8 @@ static bool cycle_visit(struct hs_supervisor *sup, size_t v,
     size_t k;
 
     color[v] = CYCLE_GRAY;
-    /* Ordering edges are part of the walk: a ring of After= is a start that
-     * waits for itself, which is exactly as unstartable as a ring of Requires=
+    /* Ordering edges are part of the walk: a ring of Order=after  is a start that
+     * waits for itself, which is exactly as unstartable as a ring of Gate=
      * -- and it would be found by a hang rather than by a message. */
     for (k = 0; k < svc->nreq + svc->nmil + svc->nord; k++) {
         struct hs_service *dep;
@@ -485,14 +485,14 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
         r = link_list(sup, svc, &svc->cfg.requires, svc->req, &svc->nreq, true);
         if (rc == 0 && r < 0)
             rc = r;
-        /* BindsTo= is a Requires= that also drags you down: same gate, and an
+        /* Bound= is a Gate= that also drags you down: same gate, and an
          * edge in the stop table below. Appending to req is deliberate -- the
          * gate cares that it is started, not which key asked for it. */
         r = link_list(sup, svc, &svc->cfg.binds_to, svc->req, &svc->nreq, true);
         if (rc == 0 && r < 0)
             rc = r;
-        /* RequiresMountsFor= appends to req before the other gates are read:
-         * the mount is a hard requirement like any other Requires=, and a
+        /* GatePath= appends to req before the other gates are read:
+         * the mount is a hard requirement like any other Gate=, and a
          * path that resolves to nothing adds nothing. */
         r = link_mounts_for(sup, svc);
         if (rc == 0 && r < 0)
@@ -512,10 +512,10 @@ int hs_supervisor_link_deps(struct hs_supervisor *sup)
     for (i = 0; i < sup->count; i++)
         link_order(sup, sup->services[i]);
     hs_supervisor_resolve_chains(sup);
-    /* Reverse stop edges come from BindsTo= and PartOf= only. Requires= is a
+    /* Reverse stop edges come from Bound= and Follow= only. Gate= is a
      * start gate: the dependent keeps running if the dependency is stopped,
-     * which is what systemd does and what a reader of Requires= expects. A
-     * Depends-ms= is satisfied once, and a Wants= is not binding at all. */
+     * which is what systemd does and what a reader of Gate= expects. A
+     * Reach= is satisfied once, and a Ask= is not binding at all. */
     for (i = 0; i < sup->count; i++) {
         struct hs_service *svc = sup->services[i];
 

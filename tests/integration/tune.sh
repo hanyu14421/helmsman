@@ -31,34 +31,34 @@ mkdir -p "$units"
 
 cat >"$units/nice.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 Nice=7
 OOMScoreAdjust=500
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/nice.log
-ExecStart=$show
+Run=$show
 UNIT
 
 # An unconfigured unit inherits the manager's numbers, which are this script's
 # numbers: the manager does not reset what the unit never mentioned.
 cat >"$units/plain.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/plain.log
-ExecStart=$show
+Run=$show
 UNIT
 
 # Out of range is clamped rather than rejected: the kernel has no nice 99, and
 # a unit that asks for the most it can get means 19.
 cat >"$units/clamped.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 Nice=99
 OOMScoreAdjust=4000
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/clamped.log
-ExecStart=$show
+Run=$show
 UNIT
 
 before=$($show)
@@ -115,12 +115,12 @@ if [ "$(id -u)" = 0 ]; then
     # be tested as root: without the privilege there is nothing to set.
     cat >"$units/denied.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 User=nobody
 Nice=-5
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/denied.log
-ExecStart=$show
+Run=$show
 UNIT
     "$ctl" --socket="$ctl_sock" reload >/dev/null 2>&1 ||
         fail "reloading the unit directory failed"

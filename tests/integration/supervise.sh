@@ -3,7 +3,7 @@
 set -eu
 
 bin="$1"
-# ExecStart must be absolute, and a caller may hand us a relative path.
+# Run must be absolute, and a caller may hand us a relative path.
 helper="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 wrk="$(mktemp -d)"
 trap 'rm -rf "$wrk"' EXIT
@@ -34,8 +34,8 @@ wait_for() {
 log="$wrk/oneshot.log"
 cat > "$wrk/one.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStart=/bin/true
+Ready=exit
+Run=/bin/true
 UNIT
 "$bin" --allow-non-pid1 --unit="$wrk/one.service" >"$log" 2>&1 || fail "oneshot exited nonzero"
 grep -q "stopped (normal)" "$log" || fail "oneshot did not report a normal stop"
@@ -44,7 +44,7 @@ grep -q "stopped (normal)" "$log" || fail "oneshot did not report a normal stop"
 log="$wrk/internal.log"
 cat > "$wrk/internal.service" <<UNIT
 [Service]
-Type=internal
+Ready=none
 UNIT
 "$bin" --allow-non-pid1 --unit="$wrk/internal.service" >"$log" 2>&1 &
 mgr=$!
@@ -57,8 +57,8 @@ grep -q "stopped (stop-requested)" "$log" || fail "internal service did not stop
 log="$wrk/badunit.log"
 cat > "$wrk/bad.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/true
+Ready=spawn
+Run=/bin/true
 Nonsense=1
 UNIT
 rc=0
@@ -70,8 +70,8 @@ grep -q "Nonsense" "$log" || fail "the rejection did not name the bad key"
 log="$wrk/fast.log"
 cat > "$wrk/fast.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStart=/bin/false
+Ready=exit
+Run=/bin/false
 Restart=on-failure
 RestartLimit=1
 RestartSec=0s
@@ -85,8 +85,8 @@ grep -q "giving up after 1 restart(s)" "$log" || fail "immediate restart path di
 log="$wrk/execfail.log"
 cat > "$wrk/execfail.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStart=/nonexistent/program
+Ready=exit
+Run=/nonexistent/program
 UNIT
 if "$bin" --allow-non-pid1 --unit="$wrk/execfail.service" >"$log" 2>&1; then
     fail "a service whose exec failed reported success"
@@ -98,8 +98,8 @@ grep -q "stopped (exec-failed)" "$log" || fail "exec failure did not reach the s
 log="$wrk/restart.log"
 cat > "$wrk/restart.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStart=/bin/false
+Ready=exit
+Run=/bin/false
 Restart=on-failure
 RestartLimit=2
 RestartSec=10ms
@@ -115,8 +115,8 @@ runs=$(grep -c "stopped (exited-nonzero)" "$log" || true)
 log="$wrk/stop.log"
 cat > "$wrk/stop.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=/bin/sleep 30
+Ready=spawn
+Run=/bin/sleep 30
 TimeoutStopSec=5s
 UNIT
 "$bin" --allow-non-pid1 --unit="$wrk/stop.service" >"$log" 2>&1 &
@@ -141,8 +141,8 @@ grep -q "stopped (stop-requested)" "$log" || fail "child did not die from SIGTER
 log="$wrk/kill.log"
 cat > "$wrk/kill.service" <<UNIT
 [Service]
-Type=simple
-ExecStart=$helper
+Ready=spawn
+Run=$helper
 TimeoutStopSec=300ms
 UNIT
 "$bin" --allow-non-pid1 --unit="$wrk/kill.service" >"$log" 2>&1 &

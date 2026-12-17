@@ -30,16 +30,16 @@ mkdir -p "$units"
 
 cat > "$units/idle.service" <<UNIT
 [Service]
-Type=internal
-AutoStart=false
+Ready=none
+AtBoot=false
 UNIT
 
 cat > "$units/noisy.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
+Ready=exit
+AtBoot=false
 StandardOutput=pipe
-ExecStart=/bin/sh -c "dd if=/dev/urandom bs=1024 count=32 2>/dev/null"
+Run=/bin/sh -c "dd if=/dev/urandom bs=1024 count=32 2>/dev/null"
 UNIT
 
 sock=$wrk/control

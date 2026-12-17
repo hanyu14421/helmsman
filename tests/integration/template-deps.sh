@@ -1,7 +1,7 @@
 #!/bin/sh
 # A template's dependencies belong to the template, not to the first instance.
 #
-# `worker@.service` with `Requires=database.service` says something about every
+# `worker@.service` with `Gate=database.service` says something about every
 # instance that will ever exist, and no instance exists when the socket is
 # started: the clone is made at accept time. The name closure used to walk the
 # service table only, so the dependency was never read -- and the first
@@ -19,7 +19,7 @@
 #
 # The order of events is the whole test. Put database.service in the directory
 # before the manager scans it and every cell below passes with the defect still
-# in place: the scan loaded it, so the template's Requires= had nothing to do.
+# in place: the scan loaded it, so the template's Gate= had nothing to do.
 #
 # Usage: tests/integration/template-deps.sh <helmsman> <helmsmanctl>
 set -eu
@@ -52,13 +52,13 @@ mkdir -p "$units"
 
 cat >"$units/worker@.service" <<UNIT
 [Unit]
-Requires=database.service
-After=database.service
+Gate=database.service
+Order=after database.service
 
 [Service]
-Type=simple
+Ready=spawn
 Environment=MARK=$mark
-ExecStart=/bin/sh -c 'read line; echo worker >> "\$MARK"'
+Run=/bin/sh -c 'read line; echo worker >> "\$MARK"'
 UNIT
 
 cat >"$units/worker.socket" <<UNIT
@@ -85,10 +85,10 @@ list_out() { "$ctl" --socket="$ctl_sock" list 2>"$wrk/err"; }
 #    it: no reload, no second scan, no other unit naming it.
 cat >"$units/database.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
+Ready=spawn
+AtBoot=false
 Environment=MARK=$mark
-ExecStart=/bin/sh -c 'echo database >> "\$MARK"; sleep 300'
+Run=/bin/sh -c 'echo database >> "\$MARK"; sleep 300'
 UNIT
 "$ctl" --socket="$ctl_sock" start worker.socket >"$wrk/out" 2>&1 ||
     grep -q "already" "$wrk/out" ||
@@ -123,7 +123,7 @@ while [ ! -f "$mark" ] || [ "$(wc -l <"$mark")" -lt 2 ]; do
     sleep 0.05
 done
 # Which of the two children wrote first is not the manager's to promise: both
-# are `Type=simple`, so "started" means exec'd, and the write happens after the
+# are `Ready=spawn`, so "started" means exec'd, and the write happens after the
 # exec -- the scheduler can put the second child's write first and it means
 # nothing. The order the gate does promise is the order it announces, and the
 # log has one writer, so that is where the ordering cell reads it.

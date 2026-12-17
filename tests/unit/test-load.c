@@ -42,7 +42,7 @@ static void test_exec_type(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=exec\nExecStart=/bin/true\n"),
+                   "[Service]\nReady=exec\nRun=/bin/true\n"),
               0);
     HS_EQ_I64(cfg.type, HS_SVC_TYPE_EXEC);
     HS_EQ_U64(diags.count, 0);
@@ -57,7 +57,7 @@ static void test_internal_unit(void)
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
                    "[Unit]\nDescription=early setup\n"
-                   "[Service]\nType=internal\n"),
+                   "[Service]\nReady=none\n"),
               0);
     HS_EQ_STR(cfg.description, "early setup");
     HS_EQ_I64(cfg.type, HS_SVC_TYPE_INTERNAL);
@@ -73,28 +73,28 @@ static void test_full_service(void)
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
                    "[Unit]\n"
-                   "After=local-fs\n"
-                   "Before=network\n"
-                   "Requires=local-fs\n"
-                   "Wants=logger\n"
+                   "Order=after local-fs\n"
+                   "Order=before network\n"
+                   "Gate=local-fs\n"
+                   "Ask=logger\n"
                    "[Service]\n"
-                   "Type=simple\n"
-                   "ExecStart=/usr/sbin/sshd -D\n"
-                   "ExecStopPost=/bin/rm -f /run/sshd.pid\n"
+                   "Ready=spawn\n"
+                   "Run=/usr/sbin/sshd -D\n"
+                   "RunStopPost=/bin/rm -f /run/sshd.pid\n"
                    "WorkingDirectory=/run\n"
                    "Environment=HOME=/root\n"
                    "Environment=PATH=/bin\n"
-                   "ExecStartPre=/bin/mkdir -p /run/sshd\n"
-                   "ExecStartPre=/bin/sh -c 'chmod 0755 /run/sshd'\n"
+                   "RunBefore=/bin/mkdir -p /run/sshd\n"
+                   "RunBefore=/bin/sh -c 'chmod 0755 /run/sshd'\n"
                    /* Not "%i": a specifier is a warning now (dialect.c), and
                     * this case is about every field kind parsing cleanly. */
-                   "ExecStartPost=/bin/sh -c 'echo sshd started'\n"
+                   "RunAfter=/bin/sh -c 'echo sshd started'\n"
                    "Restart=on-failure\n"
                    "RestartSec=250ms\n"
                    "RestartLimit=3\n"
                    "TimeoutStopSec=2s\n"
                    "StandardOutput=append:/var/log/sshd.log\n"
-                   "AutoStart=no\n"),
+                   "AtBoot=no\n"),
               0);
     HS_EQ_U64(diags.count, 0);
     HS_EQ_STR(cfg.exec_start, "/usr/sbin/sshd -D");
@@ -141,7 +141,7 @@ static void test_durations(void)
         struct hs_diag_list diags;
 
         (void)snprintf(text, sizeof(text),
-                       "[Service]\nType=internal\nTimeoutStopSec=%s\n",
+                       "[Service]\nReady=none\nTimeoutStopSec=%s\n",
                        good[i].value);
         hs_service_config_init(&cfg);
         HS_EQ_I64(load(&cfg, &diags, text), 0);
@@ -158,11 +158,11 @@ static void test_bad_values(void)
         "TimeoutStopSec=x",
         "TimeoutStopSec=1week",
         "TimeoutStopSec=99999999999999999999999999s",
-        "AutoStart=maybe",
+        "AtBoot=maybe",
         "RestartLimit=99999999999",
         "RestartLimit=1.5",
         "Restart=sometimes",
-        "Type=daemon",
+        "Ready=daemon",
     };
     size_t i;
 
@@ -172,7 +172,7 @@ static void test_bad_values(void)
         struct hs_diag_list diags;
 
         (void)snprintf(text, sizeof(text),
-                       "[Service]\nType=internal\n%s\n", bad[i]);
+                       "[Service]\nReady=none\n%s\n", bad[i]);
         hs_service_config_init(&cfg);
         HS_EQ_I64(load(&cfg, &diags, text), -EINVAL);
         HS_CHECK_MSG(diags.errors >= 1, "case %zu should be an error", i);
@@ -189,12 +189,12 @@ static void test_unknown_key_suggests(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nExeStart=/bin/true\n"),
+                   "[Service]\nReady=none\nRunn=/bin/true\n"),
               -EINVAL);
     for (i = 0; i < diags.count; i++) {
-        if (strstr(diags.items[i].message, "ExeStart") != NULL) {
+        if (strstr(diags.items[i].message, "Runn") != NULL) {
             found = true;
-            HS_EQ_STR(diags.items[i].hint, "ExecStart");
+            HS_EQ_STR(diags.items[i].hint, "Run");
             HS_EQ_U64(diags.items[i].lineno, 3);
         }
     }
@@ -209,7 +209,7 @@ static void test_duplicate_scalar_warns_last_wins(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nTimeoutStopSec=1s\n"
+                   "[Service]\nReady=none\nTimeoutStopSec=1s\n"
                    "TimeoutStopSec=3s\n"),
               0);
     HS_EQ_U64(diags.warnings, 1);
@@ -223,21 +223,21 @@ static void test_required_exec(void)
     struct hs_diag_list diags;
 
     hs_service_config_init(&cfg);
-    HS_EQ_I64(load(&cfg, &diags, "[Service]\nType=simple\n"), -EINVAL);
+    HS_EQ_I64(load(&cfg, &diags, "[Service]\nReady=spawn\n"), -EINVAL);
     HS_CHECK(diags.errors >= 1);
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=uptime\n"),
+                   "[Service]\nReady=spawn\nRun=uptime\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nExecStart=/bin/true\n"),
+                   "[Service]\nReady=none\nRun=/bin/true\n"),
               0);
-    HS_EQ_U64(diags.warnings, 1); /* internal ignores ExecStart */
+    HS_EQ_U64(diags.warnings, 1); /* internal ignores Run */
     hs_service_config_free(&cfg);
 }
 
@@ -251,10 +251,10 @@ static void test_exec_start_pre_accumulates(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=oneshot\n"
-                   "ExecStartPre=/bin/a\n"
-                   "ExecStartPre=/bin/b --flag\n"
-                   "ExecStart=/bin/c\n"),
+                   "[Service]\nReady=exit\n"
+                   "RunBefore=/bin/a\n"
+                   "RunBefore=/bin/b --flag\n"
+                   "Run=/bin/c\n"),
               0);
     HS_EQ_U64(cfg.exec_start_pre.len, 2);
     HS_EQ_STR(cfg.exec_start_pre.items[1], "/bin/b --flag");
@@ -263,10 +263,10 @@ static void test_exec_start_pre_accumulates(void)
     /* An empty value clears the list, like every other list key. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=oneshot\n"
-                   "ExecStartPre=/bin/a\n"
-                   "ExecStartPre=\n"
-                   "ExecStart=/bin/c\n"),
+                   "[Service]\nReady=exit\n"
+                   "RunBefore=/bin/a\n"
+                   "RunBefore=\n"
+                   "Run=/bin/c\n"),
               0);
     HS_EQ_U64(cfg.exec_start_pre.len, 0);
     hs_service_config_free(&cfg);
@@ -281,12 +281,12 @@ static void test_exec_start_pre_never_runs(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nExecStartPre=/bin/a\n"),
+                   "[Service]\nReady=none\nRunBefore=/bin/a\n"),
               0);
     HS_EQ_U64(diags.warnings, 1);
     HS_EQ_STR(diags.items[0].message,
               "this unit runs no process of its own: "
-              "ExecStartPre will never run");
+              "RunBefore= will never run");
     hs_service_config_free(&cfg);
 }
 
@@ -297,12 +297,12 @@ static void test_exec_start_post_never_runs(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nExecStartPost=/bin/a\n"),
+                   "[Service]\nReady=none\nRunAfter=/bin/a\n"),
               0);
     HS_EQ_U64(diags.warnings, 1);
     HS_EQ_STR(diags.items[0].message,
               "this unit runs no process of its own: "
-              "ExecStartPost will never run");
+              "RunAfter= will never run");
     hs_service_config_free(&cfg);
 }
 
@@ -313,7 +313,7 @@ static void test_environment_needs_equals(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nEnvironment=HOME\n"),
+                   "[Service]\nReady=none\nEnvironment=HOME\n"),
               -EINVAL);
     HS_EQ_STR(diags.items[0].hint, "write it as KEY=value");
     hs_service_config_free(&cfg);
@@ -331,31 +331,31 @@ static void test_environment_names_are_checked(void)
      * survive execve() is refused here, not at start. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nEnvironment==x\n"),
+                   "[Service]\nReady=none\nEnvironment==x\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nEnvironment=A B=1\n"),
+                   "[Service]\nReady=none\nEnvironment=A B=1\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nEnvironment=1ABC=1\n"),
+                   "[Service]\nReady=none\nEnvironment=1ABC=1\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 
     /* A value may be empty; an empty value is not an empty assignment. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nEnvironment=EMPTY=\n"),
+                   "[Service]\nReady=none\nEnvironment=EMPTY=\n"),
               0);
     hs_service_config_free(&cfg);
 
     /* One entry over the table limit. */
-    n = (size_t)snprintf(many, sizeof(many), "[Service]\nType=internal\n");
+    n = (size_t)snprintf(many, sizeof(many), "[Service]\nReady=none\n");
     for (i = 0; i <= (size_t)HS_ENV_MAX; i++)
         n += (size_t)snprintf(many + n, sizeof(many) - n, "Environment=K%zu=1\n", i);
     hs_service_config_init(&cfg);
@@ -371,7 +371,7 @@ static void test_empty_value_resets(void)
     /* "Key=" unsets a scalar ... */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\n"
+                   "[Service]\nReady=none\n"
                    "WorkingDirectory=/run\n"
                    "WorkingDirectory=\n"),
               0);
@@ -382,10 +382,10 @@ static void test_empty_value_resets(void)
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
                    "[Unit]\n"
-                   "Requires=a\n"
-                   "Requires=b\n"
-                   "Requires=\n"
-                   "[Service]\nType=internal\n"
+                   "Gate=a\n"
+                   "Gate=b\n"
+                   "Gate=\n"
+                   "[Service]\nReady=none\n"
                    "Environment=A=1\n"
                    "Environment=B=2\n"
                    "Environment=\n"),
@@ -403,7 +403,7 @@ static void test_stdout_values(void)
     /* file: truncates. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\n"
+                   "[Service]\nReady=none\n"
                    "StandardOutput=file:/var/log/a.log\n"),
               0);
     HS_EQ_I64(cfg.log_type, HS_LOG_FILE_TRUNC);
@@ -413,7 +413,7 @@ static void test_stdout_values(void)
     /* A relative path is refused: the child's cwd is not ours to guess. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nStandardOutput=file:rel.log\n"),
+                   "[Service]\nReady=none\nStandardOutput=file:rel.log\n"),
               -EINVAL);
     HS_CHECK(diags.errors > 0);
     hs_service_config_free(&cfg);
@@ -421,7 +421,7 @@ static void test_stdout_values(void)
     /* No path, and no second key to supply one. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nStandardOutput=file\n"),
+                   "[Service]\nReady=none\nStandardOutput=file\n"),
               -EINVAL);
     HS_EQ_STR(diags.items[0].hint,
               "expected one of: none, console, pipe, file:PATH, append:PATH");
@@ -429,7 +429,7 @@ static void test_stdout_values(void)
 
     /* pipe: captured by the manager, read back with `catlog`. */
     hs_service_config_init(&cfg);
-    HS_EQ_I64(load(&cfg, &diags, "[Service]\nType=internal\n"
+    HS_EQ_I64(load(&cfg, &diags, "[Service]\nReady=none\n"
                                  "StandardOutput=pipe\n"), 0);
     HS_EQ_I64(cfg.log_type, HS_LOG_PIPE);
     HS_CHECK(cfg.log_file == NULL);
@@ -438,7 +438,7 @@ static void test_stdout_values(void)
     /* The last statement wins, and the old path must not leak. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\n"
+                   "[Service]\nReady=none\n"
                    "StandardOutput=file:/var/log/a.log\n"
                    "StandardOutput=console\n"),
               0);
@@ -456,8 +456,8 @@ static void test_exec_quoting(void)
      * to re-derive it from a string. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\n"
-                   "ExecStart=/bin/echo \"two words\" plain\n"),
+                   "[Service]\nReady=spawn\n"
+                   "Run=/bin/echo \"two words\" plain\n"),
               0);
     HS_EQ_U64(cfg.cmd.argc, 3);
     HS_EQ_STR(cfg.cmd.argv[1], "two words");
@@ -468,13 +468,13 @@ static void test_exec_quoting(void)
      * guess at: say so at load time, not at the first start. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=/bin/echo \"open\n"),
+                   "[Service]\nReady=spawn\nRun=/bin/echo \"open\n"),
               -EINVAL);
     HS_CHECK(diags.errors >= 1);
     hs_service_config_free(&cfg);
 }
 
-/* ExecStop= is the same command line as ExecStart=, split the same way, with
+/* RunStop= is the same command line as Run=, split the same way, with
  * the same refusal for a relative path. Two keys, one set of rules. */
 static void test_exec_stop(void)
 {
@@ -483,18 +483,18 @@ static void test_exec_stop(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"
-                   "ExecStop=/bin/sh -c \"echo 'a b'\"\n"),
+                   "[Service]\nReady=spawn\nRun=/bin/sleep 30\n"
+                   "RunStop=/bin/sh -c \"echo 'a b'\"\n"),
               0);
     HS_EQ_U64(cfg.cmd_stop.argc, 3);
     HS_EQ_STR(cfg.cmd_stop.argv[1], "-c");
     HS_EQ_STR(cfg.cmd_stop.argv[2], "echo 'a b'");
     hs_service_config_free(&cfg);
 
-    /* No ExecStop= at all: cmd_stop is empty, not half-built. */
+    /* No RunStop= at all: cmd_stop is empty, not half-built. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"),
+                   "[Service]\nReady=spawn\nRun=/bin/sleep 30\n"),
               0);
     HS_EQ_U64(cfg.cmd_stop.argc, 0);
     HS_EQ_PTR(cfg.cmd_stop.buf, NULL);
@@ -502,26 +502,26 @@ static void test_exec_stop(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"
-                   "ExecStop=stop-now\n"),
+                   "[Service]\nReady=spawn\nRun=/bin/sleep 30\n"
+                   "RunStop=stop-now\n"),
               -EINVAL);
     HS_CHECK(diags.errors >= 1);
     hs_service_config_free(&cfg);
 
-    /* An unterminated quote in ExecStop is refused at load time, not at the
+    /* An unterminated quote in RunStop is refused at load time, not at the
      * first stop -- which might be the only stop the machine ever does. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=simple\nExecStart=/bin/sleep 30\n"
-                   "ExecStop=/bin/echo \"open\n"),
+                   "[Service]\nReady=spawn\nRun=/bin/sleep 30\n"
+                   "RunStop=/bin/echo \"open\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 
-    /* internal has no process, so ExecStop can never run: a warning, not a
+    /* internal has no process, so RunStop can never run: a warning, not a
      * refusal, and the unit still loads. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Service]\nType=internal\nExecStop=/bin/true\n"),
+                   "[Service]\nReady=none\nRunStop=/bin/true\n"),
               0);
     HS_CHECK(diags.warnings >= 1);
     hs_service_config_free(&cfg);
@@ -538,7 +538,7 @@ static void test_hints_point_at_the_fix(void)
     /* A section with the wrong case silently drops its keys; the hint has to
      * name the section that was meant. */
     hs_service_config_init(&cfg);
-    (void)load(&cfg, &diags, "[service]\nType=internal\n");
+    (void)load(&cfg, &diags, "[service]\nReady=none\n");
     for (i = 0; i < diags.count; i++) {
         if (strstr(diags.items[i].hint, "did you mean [Service]") != NULL)
             saw_section_hint = true;
@@ -549,9 +549,9 @@ static void test_hints_point_at_the_fix(void)
     /* An enum value that is not in the table gets the table. */
     hs_service_config_init(&cfg);
     (void)load(&cfg, &diags,
-               "[Service]\nType=Simple\nExecStart=/bin/true\n");
+               "[Service]\nReady=bogus\nRun=/bin/true\n");
     for (i = 0; i < diags.count; i++) {
-        if (strstr(diags.items[i].hint, "simple, exec, oneshot, internal") !=
+        if (strstr(diags.items[i].hint, "spawn, exec, notify, exit, pid, none") !=
             NULL)
             saw_choices_hint = true;
     }
@@ -567,9 +567,9 @@ static void test_dependency_keys(void)
     /* One spelling only: the systemd keys. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\nRequires=a\nWants=b\nDepends-ms=c\n"
-                   "After=d\nBefore=e\n"
-                   "[Service]\nType=internal\n"),
+                   "[Unit]\nGate=a\nAsk=b\nReach=c\n"
+                   "Order=after d\nOrder=before e\n"
+                   "[Service]\nReady=none\n"),
               0);
     HS_EQ_U64(cfg.requires.len, 1);
     HS_EQ_U64(cfg.wants.len, 1);
@@ -582,7 +582,7 @@ static void test_dependency_keys(void)
      * names the key it thinks was meant. */
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\ndepends-on=a\n[Service]\nType=internal\n"),
+                   "[Unit]\ndepends-on=a\n[Service]\nReady=none\n"),
               -EINVAL);
     HS_EQ_U64(cfg.requires.len, 0);
     HS_CHECK(diags.errors > 0);
@@ -596,20 +596,20 @@ static void test_dependency_names_are_checked(void)
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\nRequires=/usr/bin/foo\n[Service]\nType=internal\n"),
+                   "[Unit]\nGate=/usr/bin/foo\n[Service]\nReady=none\n"),
               -EINVAL);
     HS_CHECK(diags.errors > 0);
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\nWants=.hidden\n[Service]\nType=internal\n"),
+                   "[Unit]\nAsk=.hidden\n[Service]\nReady=none\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags,
-                   "[Unit]\nRequires=@flag\n[Service]\nType=internal\n"),
+                   "[Unit]\nGate=@flag\n[Service]\nReady=none\n"),
               -EINVAL);
     hs_service_config_free(&cfg);
 }
@@ -620,7 +620,7 @@ static void test_syntax_error_reports_line(void)
     struct hs_diag_list diags;
 
     hs_service_config_init(&cfg);
-    HS_EQ_I64(load(&cfg, &diags, "[Service]\nType=internal\ngarbage\n"),
+    HS_EQ_I64(load(&cfg, &diags, "[Service]\nReady=none\ngarbage\n"),
               -EINVAL);
     HS_EQ_U64(diags.items[0].lineno, 3);
     HS_CHECK(strstr(diags.items[0].message, "syntax error") != NULL);
@@ -629,7 +629,7 @@ static void test_syntax_error_reports_line(void)
 
 /*
  * The diagnostic cap bounds memory and must not bound the verdict: 40 bad keys
- * followed by a relative ExecStart is still a rejected unit, and the loader
+ * followed by a relative Run is still a rejected unit, and the loader
  * must not hand back a config it already complained about.
  */
 static void test_diag_cap_does_not_change_verdict(void)
@@ -644,7 +644,7 @@ static void test_diag_cap_does_not_change_verdict(void)
     for (i = 0; i < 40; i++)
         off += (size_t)snprintf(text + off, sizeof(text) - off,
                                 "NoSuchKey%d=x\n", i);
-    (void)snprintf(text + off, sizeof(text) - off, "ExecStart=uptime\n");
+    (void)snprintf(text + off, sizeof(text) - off, "Run=uptime\n");
 
     hs_service_config_init(&cfg);
     HS_EQ_I64(load(&cfg, &diags, text), -EINVAL);

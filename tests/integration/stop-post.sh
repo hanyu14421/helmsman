@@ -1,5 +1,5 @@
 #!/bin/sh
-# ExecStopPost= is the one hook that sees every way a generation can end.
+# RunStopPost= is the one hook that sees every way a generation can end.
 #
 # Four ends, one tail: a oneshot that finished, a service that crashed, a
 # service somebody stopped, and a start that failed before its main process
@@ -36,42 +36,42 @@ nev=$wrk/nev
 # A oneshot that finishes: two commands, in order.
 cat >"$units/finisher.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'echo run >>$fin'
-ExecStopPost=/bin/sh -c 'echo first >>$fin'
-ExecStopPost=/bin/sh -c 'echo second >>$fin'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'echo run >>$fin'
+RunStopPost=/bin/sh -c 'echo first >>$fin'
+RunStopPost=/bin/sh -c 'echo second >>$fin'
 UNIT
 
 # A crash. Same tail.
 cat >"$units/crasher.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=no
-ExecStart=/bin/sh -c 'exit 5'
-ExecStopPost=/bin/sh -c 'echo crashed >>$cra'
+Ready=exit
+AtBoot=no
+Run=/bin/sh -c 'exit 5'
+RunStopPost=/bin/sh -c 'echo crashed >>$cra'
 UNIT
 
 # A requested stop, with the cleanup failing: the unit is stopped, and the
 # failure is only said out loud.
 cat >"$units/stopper.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
-ExecStart=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-ExecStopPost=/bin/sh -c 'echo stopped >>$sto'
-ExecStopPost=/bin/false
+Ready=spawn
+AtBoot=no
+Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+RunStopPost=/bin/sh -c 'echo stopped >>$sto'
+RunStopPost=/bin/false
 TimeoutStopSec=5s
 UNIT
 
 # A start that never reached the main process: the preparation failed.
 cat >"$units/never.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
-ExecStartPre=/bin/false
-ExecStart=/bin/true
-ExecStopPost=/bin/sh -c 'echo never-ran >>$nev'
+Ready=spawn
+AtBoot=no
+RunBefore=/bin/false
+Run=/bin/true
+RunStopPost=/bin/sh -c 'echo never-ran >>$nev'
 UNIT
 
 ctl_sock=$wrk/control
@@ -153,8 +153,8 @@ wait_line "$nev" never-ran
 
 # The failing cleanup changed nothing: the unit is stopped, not failed.
 grep -qE "(^|;)stopper.service=stopped(;|$)" "$wrk/list" ||
-    fail "a failing ExecStopPost changed the state: $(cat "$wrk/list")"
-grep -q "ExecStopPost exited (status 1)" "$wrk/mgr.log" ||
+    fail "a failing RunStopPost changed the state: $(cat "$wrk/list")"
+grep -q "RunStopPost exited (status 1)" "$wrk/mgr.log" ||
     fail "the failing cleanup was not reported"
 
 echo "stop-post: ok"

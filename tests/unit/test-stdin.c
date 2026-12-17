@@ -61,7 +61,7 @@ static void parse_values(void)
 {
     struct hs_service_config cfg;
     struct hs_diag_list diags;
-    const char *text = "[Service]\nType=internal\n";
+    const char *text = "[Service]\nReady=none\n";
 
     /* Not named: null. The manager's descriptor is never inherited by
      * accident, because the accidentally-inheriting default is the bug this
@@ -72,9 +72,9 @@ static void parse_values(void)
     HS_CHECK(cfg.stdin_file == NULL);
 
     /* A file: the path lands beside the enum. */
-    HS_EQ_I64(hs_unit_load("[Service]\nType=internal\n"
+    HS_EQ_I64(hs_unit_load("[Service]\nReady=none\n"
                            "StandardInput=file:/etc/answers\n",
-                           strlen("[Service]\nType=internal\n"
+                           strlen("[Service]\nReady=none\n"
                                   "StandardInput=file:/etc/answers\n"),
                            &cfg, &diags),
               0);
@@ -83,10 +83,10 @@ static void parse_values(void)
 
     /* The last statement wins and the old path does not leak: null after a
      * file must clear the path, not keep it for a later clone to copy. */
-    HS_EQ_I64(hs_unit_load("[Service]\nType=internal\n"
+    HS_EQ_I64(hs_unit_load("[Service]\nReady=none\n"
                            "StandardInput=file:/etc/answers\n"
                            "StandardInput=null\n",
-                           strlen("[Service]\nType=internal\n"
+                           strlen("[Service]\nReady=none\n"
                                   "StandardInput=file:/etc/answers\n"
                                   "StandardInput=null\n"),
                            &cfg, &diags),
@@ -96,9 +96,9 @@ static void parse_values(void)
     hs_service_config_free(&cfg);
 
     hs_service_config_init(&cfg);
-    HS_EQ_I64(hs_unit_load("[Service]\nType=internal\n"
+    HS_EQ_I64(hs_unit_load("[Service]\nReady=none\n"
                            "StandardInput=inherit\n",
-                           strlen("[Service]\nType=internal\n"
+                           strlen("[Service]\nReady=none\n"
                                   "StandardInput=inherit\n"),
                            &cfg, &diags),
               0);
@@ -115,9 +115,9 @@ static void parse_rejects(void)
     /* A relative path is refused for the same reason StandardOutput= refuses
      * one: the child's cwd is not ours to guess. */
     hs_service_config_init(&cfg);
-    HS_EQ_I64(hs_unit_load("[Service]\nType=internal\n"
+    HS_EQ_I64(hs_unit_load("[Service]\nReady=none\n"
                            "StandardInput=file:rel\n",
-                           strlen("[Service]\nType=internal\n"
+                           strlen("[Service]\nReady=none\n"
                                   "StandardInput=file:rel\n"),
                            &cfg, &diags),
               -EINVAL);
@@ -127,8 +127,8 @@ static void parse_rejects(void)
     /* tty is RunAsConsole='s job, and the hint says so instead of leaving the
      * reader to wonder whether the key is spelled wrong. */
     hs_service_config_init(&cfg);
-    HS_EQ_I64(hs_unit_load("[Service]\nType=internal\nStandardInput=tty\n",
-                           strlen("[Service]\nType=internal\n"
+    HS_EQ_I64(hs_unit_load("[Service]\nReady=none\nStandardInput=tty\n",
+                           strlen("[Service]\nReady=none\n"
                                   "StandardInput=tty\n"),
                            &cfg, &diags),
               -EINVAL);

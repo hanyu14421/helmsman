@@ -1,5 +1,5 @@
 /*
- * ExecReload=: the refusals, and the fact that the command's exit is a message.
+ * RunReload=: the refusals, and the fact that the command's exit is a message.
  *
  * The interesting part of this feature is what it does *not* do: it does not
  * change the unit's state, and it does not touch the service's pid. Those are
@@ -43,7 +43,7 @@ static void test_no_command(void)
     struct hs_service svc;
 
     prime(&sup, &svc);
-    /* No ExecReload=: say so rather than guessing a signal is wanted. */
+    /* No RunReload=: say so rather than guessing a signal is wanted. */
     HS_EQ_ERR(hs_supervisor_reload_unit(&sup, &svc), EOPNOTSUPP);
 }
 

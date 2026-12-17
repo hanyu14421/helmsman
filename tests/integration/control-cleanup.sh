@@ -26,7 +26,7 @@ fail() {
 mkdir -p "$wrk/units"
 cat >"$wrk/units/idle.service" <<UNIT
 [Service]
-Type=internal
+Ready=none
 UNIT
 
 sock=$wrk/control

@@ -56,30 +56,30 @@ cat >"$units/ok.service" <<UNIT
 Chain-to=after-ok.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'exit 0'
 UNIT
 cat >"$units/after-ok.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/bad.service" <<UNIT
 [Unit]
 Chain-to=after-bad.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 7'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'exit 7'
 UNIT
 cat >"$units/after-bad.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # 3. Ended by request: names a unit nobody else names, and started first, so a
@@ -89,33 +89,33 @@ cat >"$units/keep.service" <<UNIT
 Chain-to=never.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/never.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # 4. The successor is already up: the chain is a no-op, and the count of
 # "starting" lines for it stays one.
 cat >"$units/already.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/hand.service" <<UNIT
 [Unit]
 Chain-to=already.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 5. A ring, written as a ring: x hands to y, y hands back to x. The loader
@@ -127,18 +127,18 @@ cat >"$units/x.service" <<UNIT
 Chain-to=y.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo x >>$wrk/x-runs; exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo x >>$wrk/x-runs; exit 0'
 UNIT
 cat >"$units/y.service" <<UNIT
 [Unit]
 Chain-to=x.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo y >>$wrk/y-runs; exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo y >>$wrk/y-runs; exit 0'
 UNIT
 
 # 6. A chain to itself.
@@ -147,9 +147,9 @@ cat >"$units/self.service" <<UNIT
 Chain-to=self.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'exit 0'
 UNIT
 
 # 7. A tail into a ring: `tain` hands to `ring1`, which hands to `ring2`, which
@@ -162,27 +162,27 @@ cat >"$units/tain.service" <<UNIT
 Chain-to=ring1.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo t >>$wrk/tain-runs; exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo t >>$wrk/tain-runs; exit 0'
 UNIT
 cat >"$units/ring1.service" <<UNIT
 [Unit]
 Chain-to=ring2.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo 1 >>$wrk/ring1-runs; exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo 1 >>$wrk/ring1-runs; exit 0'
 UNIT
 cat >"$units/ring2.service" <<UNIT
 [Unit]
 Chain-to=ring1.service
 
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo 2 >>$wrk/ring2-runs; exit 0'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo 2 >>$wrk/ring2-runs; exit 0'
 UNIT
 
 sock=$wrk/control

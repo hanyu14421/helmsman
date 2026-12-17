@@ -1,7 +1,7 @@
 /*
- * ExecStartPost=: what runs after the main process is up -- register with a
+ * RunAfter=: what runs after the main process is up -- register with a
  * discovery service, write a readiness file, warm a cache. It is the head of a
- * start, the mirror of ExecStopPost=, and the two are deliberately not
+ * start, the mirror of RunStopPost=, and the two are deliberately not
  * symmetric in what their exit means: a cleanup command that fails is a
  * message, a start-up command that fails means the start did not happen.
  *
@@ -60,7 +60,7 @@ int hs_start_post_begin(struct hs_service *svc)
     svc->start_post_done = 0;
     rc = hs_start_post_step(svc);
     if (rc < 0) {
-        hs_log_errno(HS_LOG_WARN, -rc, "service %s: cannot run ExecStartPost",
+        hs_log_errno(HS_LOG_WARN, -rc, "service %s: cannot run RunAfter",
                      svc->name);
         return rc;
     }
@@ -85,7 +85,7 @@ void hs_start_post_fail(struct hs_service *svc, const struct hs_svc_status *st)
 }
 
 /* The one-shot has finished its work. Succeeding is the only case where
- * RemainAfterExit= keeps the unit up: a record of completed work with no
+ * Stay= keeps the unit up: a record of completed work with no
  * process behind it, stopped later on purpose -- and a failed run is still a
  * failure, so "it stayed up" can never hide one. */
 int hs_oneshot_done(struct hs_service *svc, const struct hs_svc_status *st)
@@ -142,14 +142,14 @@ void hs_start_post_exit(struct hs_service *svc, int status)
         int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
         struct hs_svc_status st = { code, sig };
 
-        hs_log(HS_LOG_ERR, "service %s: ExecStartPost failed (%s%d)",
+        hs_log(HS_LOG_ERR, "service %s: RunAfter failed (%s%d)",
                svc->name, sig ? "signal " : "status ", sig ? sig : code);
         hs_start_post_fail(svc, &st);
         return;
     }
     rc = hs_start_post_step(svc);
     if (rc < 0) {
-        hs_log_errno(HS_LOG_WARN, -rc, "service %s: cannot run ExecStartPost",
+        hs_log_errno(HS_LOG_WARN, -rc, "service %s: cannot run RunAfter",
                      svc->name);
         /* The next command never existed: that is a start that did not
          * finish, not a list that ran out. */

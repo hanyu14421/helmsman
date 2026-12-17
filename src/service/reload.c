@@ -1,5 +1,5 @@
 /*
- * ExecReload=: asking a running service to read its configuration again.
+ * RunReload=: asking a running service to read its configuration again.
  *
  * This is not a restart with a smaller word. Nothing about the unit changes
  * state: the process is the same process before and after, and a reload that
@@ -71,9 +71,9 @@ void hs_reload_exit(struct hs_service *svc, int status)
         return;
     }
     if (WIFSIGNALED(status))
-        hs_log(HS_LOG_WARN, "service %s: ExecReload killed by signal %d",
+        hs_log(HS_LOG_WARN, "service %s: RunReload killed by signal %d",
                svc->name, WTERMSIG(status));
     else
-        hs_log(HS_LOG_WARN, "service %s: ExecReload exited (%d)", svc->name,
+        hs_log(HS_LOG_WARN, "service %s: RunReload exited (%d)", svc->name,
                WIFEXITED(status) ? WEXITSTATUS(status) : status);
 }

@@ -2,8 +2,8 @@
  * One spelling for paths that become names.
  *
  * A mount point is an identity: /srv/data and srv-data.mount have to be the
- * same fact written twice, because the unit name is what Requires= and
- * Wants= refer to. The cgroup leaf name is the same problem one level down --
+ * same fact written twice, because the unit name is what Gate= and
+ * Ask= refer to. The cgroup leaf name is the same problem one level down --
  * a unit name that has to survive as a directory entry. Both go through this
  * function so there is one escape dialect in the tree, not two (DESIGN 10.5:
  * faro kept systemd's \x20 in mounts and its own in cgroups, and had to

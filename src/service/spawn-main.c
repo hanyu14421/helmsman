@@ -22,7 +22,7 @@
 
 /*
  * Spawn the service's own process. Split out of hs_supervisor_start() because
- * ExecStartPre= has to run first and then arrive here: "start" becomes two
+ * RunBefore= has to run first and then arrive here: "start" becomes two
  * steps, and the second one is this.
  */
 int hs_supervisor_spawn_main(struct hs_service *svc)
@@ -94,7 +94,7 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
         }
         svc->pid = pid;
         svc->started_ms = hs_clock_monotonic_msec();
-        /* Type=forking accepts a pid only if the process behind it began no
+        /* Ready=pid accepts a pid only if the process behind it began no
          * earlier than this one: the launcher's own start time is the bound,
          * read from the same field the check uses later, so the two numbers
          * are the same clock and no tolerance is needed. Zero means "could
@@ -111,7 +111,7 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
         svc->cfg.type == HS_SVC_TYPE_EXEC) {
         (void)hs_state_apply(&svc->rt, HS_EV_STARTED, NULL);
         (void)hs_service_watchdog_arm(svc);
-        /* The start is over: the budget that covered ExecStartPre= and the
+        /* The start is over: the budget that covered RunBefore= and the
          * fork has nothing left to wait for. Leaving it armed would put a
          * start clock on a running service -- and its stop, arriving later,
          * would have to displace it. */
@@ -126,7 +126,7 @@ int hs_supervisor_spawn_main(struct hs_service *svc)
      * which is the only place that sees it. */
     /* oneshot stays STARTING until it exits by itself -- and that is the only
      * state a start deadline can catch. */
-    /* Already armed while ExecStartPre= ran: the budget covers the whole
+    /* Already armed while RunBefore= ran: the budget covers the whole
      * start, and restarting it here would silently extend it. */
     if (svc->rt.state == HS_SVC_STARTING && svc->cfg.start_timeout_ms > 0 &&
         !svc->deadline)

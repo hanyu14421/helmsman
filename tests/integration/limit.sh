@@ -1,6 +1,6 @@
 #!/bin/sh
 # LimitNOFILE=: both limits, before exec, and inherited by every command the
-# unit runs -- including ExecStartPre=, which is a different fork.
+# unit runs -- including RunBefore=, which is a different fork.
 set -eu
 
 bin=$1
@@ -28,42 +28,42 @@ mkdir -p "$units"
 
 cat >"$units/capped.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 LimitNOFILE=64
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/capped.log
-ExecStart=$show NOFILE
+Run=$show NOFILE
 UNIT
 
 # The control: no key, so the manager's own limit passes through untouched.
 cat >"$units/plain.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/plain.log
-ExecStart=$show NOFILE
+Run=$show NOFILE
 UNIT
 
-# ExecStartPre= is a fork of its own; the limit must be set there too.
+# RunBefore= is a fork of its own; the limit must be set there too.
 cat >"$units/pre.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 LimitNOFILE=32
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/pre.log
-ExecStartPre=$show NOFILE
-ExecStart=/bin/sh -c 'sleep 300'
+RunBefore=$show NOFILE
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # Zero is a value, not "unset": the ordinary way to say "no core file".
 cat >"$units/core.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 LimitCORE=0
 LimitNPROC=777
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/core.log
-ExecStart=/bin/sh -c '$show CORE; $show NPROC; sleep 300'
+Run=/bin/sh -c '$show CORE; $show NPROC; sleep 300'
 UNIT
 
 before=$($show NOFILE)
@@ -111,7 +111,7 @@ wait_log "$wrk/plain.log"
 
 wait_log "$wrk/pre.log"
 [ "$(sed -n 1p "$wrk/pre.log")" = "32 32" ] ||
-    fail "ExecStartPre= ran without the limit: $(cat "$wrk/pre.log")"
+    fail "RunBefore= ran without the limit: $(cat "$wrk/pre.log")"
 
 wait_log "$wrk/core.log"
 [ "$(sed -n 1p "$wrk/core.log")" = "0 0" ] ||

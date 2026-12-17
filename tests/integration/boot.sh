@@ -18,14 +18,14 @@ cat > "$wrk/base.service" <<UNIT
 [Unit]
 Description=base
 [Service]
-Type=internal
+Ready=none
 UNIT
 cat > "$wrk/app.service" <<UNIT
 [Unit]
-Requires=base
+Gate=base
 [Service]
-Type=oneshot
-ExecStart=/bin/true
+Ready=exit
+Run=/bin/true
 UNIT
 log=$wrk/order.log
 "$bin" --allow-non-pid1 --once --unit="$wrk/app.service" --unit="$wrk/base.service" \
@@ -43,14 +43,14 @@ app_line=$(grep -n "service app.service: starting" "$log" | cut -d: -f1)
 # --- a failed requirement blocks the dependent ------------------------------
 cat > "$wrk/bad.service" <<UNIT
 [Service]
-Type=oneshot
-ExecStart=/bin/false
+Ready=exit
+Run=/bin/false
 UNIT
 cat > "$wrk/dependent.service" <<UNIT
 [Unit]
-Requires=bad
+Gate=bad
 [Service]
-Type=internal
+Ready=none
 UNIT
 log=$wrk/blocked.log
 if "$bin" --allow-non-pid1 --once --unit="$wrk/dependent.service" \
@@ -64,9 +64,9 @@ grep -q "service dependent.service: starting" "$log" && \
 # --- a requirement that does not exist is named -----------------------------
 cat > "$wrk/orphan.service" <<UNIT
 [Unit]
-Requires=ghost
+Gate=ghost
 [Service]
-Type=internal
+Ready=none
 UNIT
 log=$wrk/orphan.log
 if "$bin" --allow-non-pid1 --once --unit="$wrk/orphan.service" >"$log" 2>&1; then
@@ -77,9 +77,9 @@ grep -q "requires ghost, which is not defined" "$log" || fail "the missing name 
 # --- names are accepted with or without the .service suffix -----------------
 cat > "$wrk/suffix.service" <<UNIT
 [Unit]
-Requires=base.service
+Gate=base.service
 [Service]
-Type=internal
+Ready=none
 UNIT
 log=$wrk/suffix.log
 "$bin" --allow-non-pid1 --once --unit="$wrk/suffix.service" --unit="$wrk/base.service" \

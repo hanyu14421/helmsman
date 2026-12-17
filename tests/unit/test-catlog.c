@@ -100,8 +100,8 @@ static void test_capture_round_trip(void)
 
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "chatty.service",
-               "[Service]\nType=simple\nAutoStart=false\nStandardOutput=pipe\n"
-               "ExecStart=/bin/sh -c \"echo one; echo two; sleep 30\"\n");
+               "[Service]\nReady=spawn\nAtBoot=false\nStandardOutput=pipe\n"
+               "Run=/bin/sh -c \"echo one; echo two; sleep 30\"\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
     HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
 
@@ -128,8 +128,8 @@ static void test_capture_tail_request(void)
 
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "tail.service",
-               "[Service]\nType=simple\nAutoStart=false\nStandardOutput=pipe\n"
-               "ExecStart=/bin/sh -c \"printf '0123456789abcdef'; sleep 30\"\n");
+               "[Service]\nReady=spawn\nAtBoot=false\nStandardOutput=pipe\n"
+               "Run=/bin/sh -c \"printf '0123456789abcdef'; sleep 30\"\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
     pump(&f, 300);
     /* A five-byte buffer holds four bytes and a terminator: the cut is on the
@@ -155,8 +155,8 @@ static void test_capture_bounded(void)
     HS_REQUIRE(buf != NULL);
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "flood.service",
-               "[Service]\nType=simple\nAutoStart=false\nStandardOutput=pipe\n"
-               "ExecStart=/bin/sh -c \"i=0; while [ $i -lt 2000 ]; do "
+               "[Service]\nReady=spawn\nAtBoot=false\nStandardOutput=pipe\n"
+               "Run=/bin/sh -c \"i=0; while [ $i -lt 2000 ]; do "
                "echo 0123456789012345678901234567890123456789; "
                "i=$((i+1)); done; sleep 30\"\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
@@ -196,7 +196,7 @@ static void test_catlog_missing_and_plain(void)
     HS_EQ_U64(dropped, 0);
 
     svc = load(&f, "quiet.service",
-               "[Service]\nType=internal\nAutoStart=false\n");
+               "[Service]\nReady=none\nAtBoot=false\n");
     HS_REQUIRE(svc != NULL);
     HS_EQ_U64(hs_supervisor_catlog(f.sup, "quiet.service", buf, sizeof(buf),
                                    NULL), 0);
@@ -220,9 +220,9 @@ static void test_capture_survives_exit(void)
 
     HS_REQUIRE(fixture_open(&f));
     svc = load(&f, "dying.service",
-               "[Service]\nType=simple\nAutoStart=false\n"
+               "[Service]\nReady=spawn\nAtBoot=false\n"
                "StandardOutput=pipe\n"
-               "ExecStart=/bin/sh -c \"echo last words\"\n");
+               "Run=/bin/sh -c \"echo last words\"\n");
     HS_EQ_I64(hs_supervisor_start(f.sup, svc), 0);
     /* Let it run to its own exit: the reap is where the last read happens, so
      * waiting here is what the case is about. No stop request, no race. */

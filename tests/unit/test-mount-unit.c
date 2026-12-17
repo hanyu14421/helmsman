@@ -196,14 +196,14 @@ static void swap_is_the_same_kind(void)
 static void mount_refuses_service_keys(void)
 {
     expect_refused("[Mount]\nWhat = /dev/sdb1\nWhere = /srv/data\n"
-                   "[Service]\nExecStart = /bin/true\n",
+                   "[Service]\nRun = /bin/true\n",
                    HS_UNIT_MOUNT, "[Service] keys belong in a .service unit");
 }
 
 
 static void service_refuses_mount_keys(void)
 {
-    expect_refused("[Service]\nExecStart = /bin/true\n"
+    expect_refused("[Service]\nRun = /bin/true\n"
                    "[Mount]\nWhat = /dev/sdb1\nWhere = /srv/data\n",
                    HS_UNIT_SERVICE, "[Mount] keys belong in a .mount");
 }

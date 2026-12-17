@@ -38,9 +38,9 @@ OnActiveSec=1
 UNIT
 cat > "$units/tick.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo tick >> $wrk/tick.log'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo tick >> $wrk/tick.log'
 UNIT
 
 cat > "$units/boot.timer" <<UNIT
@@ -49,9 +49,9 @@ OnBootSec=1
 UNIT
 cat > "$units/boot.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo boot >> $wrk/boot.log'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo boot >> $wrk/boot.log'
 UNIT
 
 # One first run from OnActiveSec=, then every second after the service last
@@ -63,9 +63,9 @@ OnUnitActiveSec=1
 UNIT
 cat > "$units/cycle.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo cycle >> $wrk/cycle.log'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo cycle >> $wrk/cycle.log'
 UNIT
 
 # Unit= breaks the name mapping: a timer may start a service called anything.
@@ -79,9 +79,9 @@ OnUnitActiveSec=1
 UNIT
 cat > "$units/renamed.service" <<UNIT
 [Service]
-Type=oneshot
-AutoStart=false
-ExecStart=/bin/sh -c 'echo indirect >> $wrk/indirect.log'
+Ready=exit
+AtBoot=false
+Run=/bin/sh -c 'echo indirect >> $wrk/indirect.log'
 UNIT
 
 # A timer whose service does not exist: a warning, not a crash, and the timer

@@ -81,7 +81,7 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
             return;
         svc = service_by_pid(sup, pid);
         if (!svc) {
-            /* An ExecStop=, ExecStartPre=, ExecStopPost= or ExecStartPost=
+            /* An RunStop=, RunBefore=, RunStopPost= or RunAfter=
              * child: each has its own owner and its own answer. */
             if (hs_reap_aux(sup, pid, status))
                 continue;
@@ -107,7 +107,7 @@ void hs_service_on_reap(struct hs_loop *loop, int fd, uint32_t events,
             st.term_signal = WTERMSIG(status);
         else
             st.exit_code = -1;
-        /* Type=forking: the process that exited may be the launcher, not the
+        /* Ready=pid: the process that exited may be the launcher, not the
          * unit. Its exit is answered there -- the pid file decides -- and the
          * status sets below must not read it as the unit's own end. */
         if (hs_forking_launcher_exit(svc, status))

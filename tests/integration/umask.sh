@@ -32,30 +32,30 @@ mkdir -p "$units"
 # principle be reporting something else.
 cat >"$units/tight.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 UMask=0077
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/tight.log
-ExecStart=/bin/sh -c 'umask; : >'"$wrk/tight-file"
+Run=/bin/sh -c 'umask; : >'"$wrk/tight-file"
 UNIT
 
 cat >"$units/plain.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/plain.log
-ExecStart=/bin/sh -c 'umask; : >'"$wrk/plain-file"
+Run=/bin/sh -c 'umask; : >'"$wrk/plain-file"
 UNIT
 
 # Zero is a mask, not "unset": files come out exactly as wide as the program
 # asked.
 cat >"$units/open.service" <<UNIT
 [Service]
-Type=simple
+Ready=spawn
 UMask=0000
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/open.log
-ExecStart=/bin/sh -c 'umask; : >'"$wrk/open-file"
+Run=/bin/sh -c 'umask; : >'"$wrk/open-file"
 UNIT
 
 before=$(umask)

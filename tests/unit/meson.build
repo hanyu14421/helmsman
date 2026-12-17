@@ -91,6 +91,7 @@ unit_tests = {
   'cred': {'src': files('test-cred.c')},
   'limit': {'src': files('test-limit.c')},
   'dialect': {'src': files('test-dialect.c')},
+  'migrate': {'src': files('test-migrate.c')},
   'kill-mode': {'src': files('test-kill-mode.c')},
   'forking': {'src': files('test-forking.c'),
               'inc': include_directories('../../src/service')},

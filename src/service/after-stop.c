@@ -116,7 +116,7 @@ void hs_service_after_stop(struct hs_service *svc)
 
     /* Whatever ended it, the question "does it still answer" is over. */
     hs_service_watchdog_clear(svc);
-    /* Type=forking: this generation's process identity dies with it. A pid
+    /* Ready=pid: this generation's process identity dies with it. A pid
      * and a start time carried into the next start would describe a process
      * that is not the one the next start produces -- and the stop of that
      * generation would then refuse to signal its own daemon. */
@@ -134,7 +134,7 @@ void hs_service_after_stop(struct hs_service *svc)
     if (svc->stop_started_ms == 0)
         svc->stop_started_ms = hs_clock_monotonic_msec();
 
-    /* The service was brought down by its own ExecStartPost=, not by a
+    /* The service was brought down by its own RunAfter=, not by a
      * request and not by its own exit: say so, and let the restart policy
      * treat it as the failure it is. */
     if (svc->start_post_broke && svc->rt.state == HS_SVC_STOPPED) {
@@ -196,7 +196,7 @@ void hs_service_after_stop(struct hs_service *svc)
     if (svc->stop_requested)
         action = HS_RESTART_NONE;
     if (action == HS_RESTART_NOW && svc->stop_pid > 0) {
-        /* The process died while its ExecStop= was still running. Restarting
+        /* The process died while its RunStop= was still running. Restarting
          * now would put two generations of the service in one stop command's
          * hands; wait for it to be reaped. */
         svc->rt.restarts++;
@@ -230,7 +230,7 @@ void hs_service_after_stop(struct hs_service *svc)
         return;
     }
     /* The unit is not coming back, so its runtime directories are owed a
-     * removal -- but after ExecStopPost= has had its look at them, because a
+     * removal -- but after RunStopPost= has had its look at them, because a
      * cleanup script that wants to remove its own socket file needs the
      * directory to still be there. Without a cleanup this removes them now. */
     svc->dirs_remove_pending = true;
@@ -238,8 +238,8 @@ void hs_service_after_stop(struct hs_service *svc)
 
     /* This stop is final: it is not a restart, and nothing is waiting to bring
      * the service back. Whatever sits on the other end of a stop edge follows
-     * it down now -- and a failure is a stop too, which is why Requires= being
-     * a start gate does not silence this: Requires= is not a stop edge. */
+     * it down now -- and a failure is a stop too, which is why Gate= being
+     * a start gate does not silence this: Gate= is not a stop edge. */
     if (hs_state_is_failed(&svc->rt))
         hs_supervisor_fail_dependents(sup, svc);
     else

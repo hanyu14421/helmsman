@@ -9,13 +9,13 @@ Status: **M4 in progress** — what is in the tree and tested:
   unit loader with its checker (`helmsman-check`), the four-state machine with
   its derived `failed`, and process supervision: fork/exec, reaping, the
   TERM→KILL escalation, `KillMode=`/`KillSignal=`, restart policy with its
-  budget, `Type=simple|exec|oneshot|internal|notify|forking`.
-- **Dependencies**: `Requires=` `Wants=` `BindsTo=` `PartOf=` `Depends-ms=`
-  `After=` `Before=` `RequiresMountsFor=`, cycle detection, stop propagation,
+  budget, `Ready=spawn|exec|notify|exit|pid|none`.
+- **Dependencies**: `Gate=` `Ask=` `Bound=` `Follow=` `Reach=`
+  `Order=after … before …` `GatePath=`, cycle detection, stop propagation,
   and failure propagation: `Conflicts=` (both directions), `OnFailure=`,
   `OnSuccess=`, and dinit's `Chain-to=` (one edge, both verdicts).
-- **Stop lifecycle**: `ExecStartPre=` `ExecStartPost=` `ExecStop=` `ExecStopPost=`,
-  stop budgets, `RemainAfterExit=`, `Runtime/State/Cache/LogsDirectory=`.
+- **Stop lifecycle**: `RunBefore=` `RunAfter=` `RunStop=` `RunStopPost=`,
+  stop budgets, `Stay=`, `Runtime/State/Cache/LogsDirectory=`.
 - **Activation**: `.socket` (stream, datagram, `Accept=`, the three sockopts,
   backoff on failed activation) and `.timer` (monotonic and calendar, persistent,
   accuracy and random delay).
@@ -119,7 +119,7 @@ early boot lands):
 ```
 
 `--unit` may repeat; dependencies are resolved between whatever was given, and
-anything they `Requires=` is started first. `--once` exits as soon as startup
+anything they `Gate=` is started first. `--once` exits as soon as startup
 has settled. Without it the manager runs until every service has stopped. The
 exit status is nonzero when any unit ended failed.
 
@@ -153,20 +153,20 @@ thing, and nothing that silently does nothing.
 ```ini
 [Unit]
 Description=OpenSSH server
-After=local-fs
-Requires=local-fs
-BindsTo=network
+Order=after local-fs
+Gate=local-fs
+Bound=network
 
 [Service]
-Type=simple
-ExecStart=/usr/sbin/sshd -D -e "LogLevel VERBOSE"
+Ready=spawn
+Run=/usr/sbin/sshd -D -e "LogLevel VERBOSE"
 Environment=PATH=/usr/sbin:/bin
 Restart=on-failure
 RuntimeDirectory=sshd
-ExecStartPre=/bin/sh -c 'sshd -t || exit 1'
-ExecStartPost=/bin/sh -c 'echo started >> /run/sshd.state'
-ExecStop=/usr/sbin/sshd -T -t
-ExecStopPost=/bin/rm -f /run/sshd.pid
+RunBefore=/bin/sh -c 'sshd -t || exit 1'
+RunAfter=/bin/sh -c 'echo started >> /run/sshd.state'
+RunStop=/usr/sbin/sshd -T -t
+RunStopPost=/bin/rm -f /run/sshd.pid
 RestartSec=1s
 TimeoutStopSec=10s
 StandardOutput=append:/var/log/sshd.log
@@ -175,25 +175,25 @@ StandardOutput=append:/var/log/sshd.log
 WantedBy=multi-user
 ```
 
-`ExecStartPre=` runs one command per line, in the order written, before
-`ExecStart=`. Each is a child of its own, waited for without blocking the
+`RunBefore=` runs one command per line, in the order written, before
+`Run=`. Each is a child of its own, waited for without blocking the
 manager; the main process is spawned only after the last one has exited
 successfully. The first non-zero exit (or signal) ends the start there: the
-unit goes to `failed` and `ExecStart=` never runs. They share `ExecStart=`'s
+unit goes to `failed` and `Run=` never runs. They share `Run=`'s
 quoting, environment, `WorkingDirectory=` and `StandardOutput=`, and
 `TimeoutStartSec=` covers them -- a preparation step that hangs holds the
-start budget, not the boot, and the budget ends the moment a `Type=simple`
+start budget, not the boot, and the budget ends the moment a `Ready=spawn`
 service is up, so the stop timeout that comes later gets its own clock.
-A unit with no process of its own (`Type=internal`, a `.socket`, a
+A unit with no process of its own (`Ready=none`, a `.socket`, a
 `.timer`) cannot run them: the loader warns instead of ignoring the lines.
 
 `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=` and `LogsDirectory=`
 name directories the manager makes for the unit instead: `/run/<name>`,
 `/var/lib/<name>`, `/var/cache/<name>` and `/var/log/<name>` before
-`ExecStartPre=` runs, with the absolute paths in `$RUNTIME_DIRECTORY`,
+`RunBefore=` runs, with the absolute paths in `$RUNTIME_DIRECTORY`,
 `$STATE_DIRECTORY`, `$CACHE_DIRECTORY` and `$LOGS_DIRECTORY` (`a:b` when there
 are several, and `a/b` in a name makes both levels). The runtime ones are
-removed when the unit finally stops -- after `ExecStopPost=`, so a cleanup
+removed when the unit finally stops -- after `RunStopPost=`, so a cleanup
 script still sees its own directory -- and kept across a `Restart=`, because
 the unit never went down. The other three are never removed by us: state has
 to survive, a cache is worth keeping even though it can be rebuilt, and logs
@@ -211,10 +211,10 @@ There is no `User=` yet, so nothing is chowned: the directory belongs to
 whoever the manager is. `--runtime-dir=`, `--state-dir=`, `--cache-dir=` and
 `--log-dir=` move the roots for tests and containers.
 
-`ExecStartPost=` runs once the main process is up: after the fork for
-`Type=simple`, after `READY=1` for `Type=notify`, and after a successful
-`ExecStart=` for `Type=oneshot`. One command per line, in order, same
-environment and `WorkingDirectory=`. A `Type=oneshot` unit is not reported
+`RunAfter=` runs once the main process is up: after the fork for
+`Ready=spawn`, after `READY=1` for `Ready=notify`, and after a successful
+`Run=` for `Ready=exit`. One command per line, in order, same
+environment and `WorkingDirectory=`. A `Ready=exit` unit is not reported
 started until the list is spent -- the commands are part of the start. A
 failing command fails the start: the oneshot unit goes to `failed` without ever
 running, and a `simple`/`notify` service that is already up is stopped, with
@@ -225,23 +225,23 @@ killed when the budget that covered the start runs out, and the unit goes to
 process's exit rather than starting over. A unit with no process of its own
 cannot run them either, and is warned about.
 
-`RemainAfterExit=yes` keeps a `Type=oneshot` unit `started` after its process
+`Stay=yes` keeps a `Ready=exit` unit `started` after its process
 has exited 0: the unit is a record that the work is done, not a process.
-Stopping it runs its `ExecStop=` -- the only thing left that can undo what it
+Stopping it runs its `RunStop=` -- the only thing left that can undo what it
 did -- and then it is `stopped`, `exec-stop` skipped only when there is no
 command to run. A failed run still fails: staying up is a way to keep a
 success, never to hide a failure. A stop that arrives while the process is
 still finishing ends it as a stop, not as a start that completed after the
-fact; and an `ExecStop=` that outlives its budget is closed by the manager,
+fact; and an `RunStop=` that outlives its budget is closed by the manager,
 because there is no process left whose exit could close it. The key is
 meaningful only for `oneshot`, and the loader warns on any other type.
 
-`ExecReload=` is what `helmsmanctl reload <unit>` runs: the service keeps
+`RunReload=` is what `helmsmanctl reload <unit>` runs: the service keeps
 running, the command is a child of ours whose exit is a message and not a
 verdict. A failed reload leaves the service as up as it was -- that is the
 difference between reloading and restarting, and the reason the key exists.
 
-`ExecStopPost=` runs after the unit has stopped, however it stopped: a clean
+`RunStopPost=` runs after the unit has stopped, however it stopped: a clean
 exit, a crash, a requested stop, or a start that failed before the main
 process existed. One command per line, in order, with the service's
 environment and `WorkingDirectory=`; a failing one is logged and changes
@@ -252,14 +252,14 @@ bounded by what is left of the unit's `TimeoutStopSec=` -- the cleanup is the
 last step of the stop, not a fresh window: a cleanup that hangs is killed, or a
 machine would refuse to power off because of a script nobody was waiting for.
 
-`Requires=` is a start gate: if the dependency stops, this service keeps
-running. `BindsTo=` is the same plus "stop with it". `PartOf=` only stops.
-`ExecStop=` runs first when the service is asked to stop, and the process is
-signalled only after it exits; it takes the same quoting as `ExecStart=` (the
+`Gate=` is a start gate: if the dependency stops, this service keeps
+running. `Bound=` is the same plus "stop with it". `Follow=` only stops.
+`RunStop=` runs first when the service is asked to stop, and the process is
+signalled only after it exits; it takes the same quoting as `Run=` (the
 two keys are split by the same code, so they cannot drift apart).
 `TimeoutStopSec=` is the budget for the whole stop, not for each step in it: a
 shutdown script that uses all of it leaves the process nothing and the
-process is killed at once. `0` means no deadline at all. `ExecStart`
+process is killed at once. `0` means no deadline at all. `Run`
 quotes group arguments the way systemd's do (`"..."`, `'...'`,
 `\` before a quote, a backslash or a space); an unclosed quote is a load-time
 error.
@@ -323,8 +323,8 @@ MaxConnections=8
 ```ini
 # echo@.service -- the template; nothing starts it at boot
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'cat; echo bye'
+Ready=spawn
+Run=/bin/sh -c 'cat; echo bye'
 ```
 
 The instance's stdin and stdout are the connection itself, and nothing else is
@@ -395,7 +395,7 @@ helmsmanctl unmask sshd
 `enable` writes nothing into the unit: it creates
 `/etc/helmsman/<owner>.wants/<unit>` (a relative link for a unit in `/etc`, an
 absolute one for a vendor unit), and the boot loader reads those directories as
-`Wants=` entries. Masking creates the one file that shadows a vendor unit
+`Ask=` entries. Masking creates the one file that shadows a vendor unit
 without touching it, and a unit that is a real file in `/etc` is refused rather
 than replaced. These verbs change the tree on disk; the running graph changes
 at the next load, the same as systemd needs a `daemon-reload` for this.
@@ -427,7 +427,7 @@ service said is kept on purpose.
 new files are added, deleted ones are unloaded, a quiet service picks up its
 edited definition, and a running one is only counted (`N active`) — restart it
 to apply the change. With a unit name the verb does something else:
-`helmsmanctl reload sshd` runs that unit's `ExecReload=`, which is the way a
+`helmsmanctl reload sshd` runs that unit's `RunReload=`, which is the way a
 running service re-reads its own configuration without being restarted.
 
 ## Checking unit files
@@ -442,7 +442,7 @@ usage or I/O problems. The checker runs the same loader PID 1 runs, so there is
 no second opinion to disagree with:
 
 ```
-sshd.service:12: error: unknown key "ExeStart" (ExecStart)
+sshd.service:12: error: unknown key "ExeStart" (Run)
 sshd.service:14: error: expected a duration such as 200ms, 1s or 1min 30s
 ```
 

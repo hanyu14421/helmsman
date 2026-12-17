@@ -59,7 +59,7 @@ static int wait_for(struct hs_supervisor *sup, struct hs_service *dep,
         return -HS_EDEPFAILED;
     if (dep->rt.state == HS_SVC_STOPPED) {
         /* A requirement is started the way anybody starts a service, gate and
-         * all: its own Requires= must hold before it runs, or this service
+         * all: its own Gate= must hold before it runs, or this service
          * would come up on top of something that never had its own ground.
          * -EAGAIN means the requirement is itself parked on a dependency: it
          * is on its way, and hs_deps_notify() will wake both. */
@@ -84,11 +84,11 @@ static int wait_for(struct hs_supervisor *sup, struct hs_service *dep,
 }
 
 /*
- * Ordering, not requesting: After=/Before= say "not before", and the only thing
+ * Ordering, not requesting: Order=after /Order=before  say "not before", and the only thing
  * they can wait for is a start that is already happening. A unit that nobody
  * asked to start is not a reason to wait -- systemd draws the line the same way,
- * and it is what keeps `After=db.service` from turning into an implicit
- * Requires= that a debug session cannot see. A unit on its way (starting, or
+ * and it is what keeps `Order=after db.service` from turning into an implicit
+ * Gate= that a debug session cannot see. A unit on its way (starting, or
  * parked on its own gate) is the case that matters: two units asked for in the
  * same breath come up in the order the files asked for.
  */
@@ -130,12 +130,12 @@ static int gate_body(struct hs_supervisor *sup, struct hs_service *svc)
         if (ordering_hold(svc->ord[i]))
             waiting = true;
     }
-    /* Wants= is attempted, never awaited: fire and forget. But "attempted"
+    /* Ask= is attempted, never awaited: fire and forget. But "attempted"
      * means attempted the way anybody attempts it -- through the gate -- or a
-     * wanted unit whose own Requires= cannot be met comes up anyway, in a
+     * wanted unit whose own Gate= cannot be met comes up anyway, in a
      * state that says running about a service that has no ground under it.
      * The return value is still ignored: not waiting is the whole of what
-     * Wants= means. */
+     * Ask= means. */
     for (i = 0; i < svc->nwant; i++) {
         struct hs_service *w = svc->want[i];
 
@@ -158,7 +158,7 @@ int hs_deps_gate(struct hs_supervisor *sup, struct hs_service *svc)
     /* Deciding this unit's gate again while it is being decided is not a
      * second question, it is the same one: answer it where it is already
      * being answered. Refusing instead of re-entering is what keeps a ring of
-     * Wants= from being an unbounded recursion. */
+     * Ask= from being an unbounded recursion. */
     if (svc->gating)
         return -EAGAIN;
     svc->gating = true;
@@ -236,10 +236,10 @@ int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
 }
 
 /*
- * The stop edges are rdep, and rdep is built from BindsTo= and PartOf= only
- * (hs_supervisor_link_deps). Requires= is a start gate -- the dependent keeps
+ * The stop edges are rdep, and rdep is built from Bound= and Follow= only
+ * (hs_supervisor_link_deps). Gate= is a start gate -- the dependent keeps
  * running when the requirement is stopped, and it keeps running when the
- * requirement fails: systemd says the same, and BindsTo= exists for the other
+ * requirement fails: systemd says the same, and Bound= exists for the other
  * wish. So there is exactly one rule here and one edge set: whatever is on the
  * other end of a stop edge goes down when this service does, and it makes no
  * difference whether it was asked to stop or died.

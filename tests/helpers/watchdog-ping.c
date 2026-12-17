@@ -1,5 +1,5 @@
 /*
- * A Type=notify service that also answers the watchdog.
+ * A Ready=notify service that also answers the watchdog.
  *
  * Usage: watchdog-ping <interval-ms> [pings]
  *

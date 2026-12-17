@@ -128,8 +128,8 @@ Accept=yes
 EOF
 cat >"$units/echo@.service" <<EOF
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'cat >$wrk/one.out; echo done'
+Ready=spawn
+Run=/bin/sh -c 'cat >$wrk/one.out; echo done'
 EOF
 mgr_start one >/dev/null
 
@@ -153,8 +153,8 @@ Accept=yes
 EOF
 cat >"$units/echo@.service" <<EOF
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'cat >/dev/null; sleep 2; echo hi'
+Ready=spawn
+Run=/bin/sh -c 'cat >/dev/null; sleep 2; echo hi'
 EOF
 mgr_start two >/dev/null
 
@@ -184,8 +184,8 @@ MaxConnections=1
 EOF
 cat >"$units/echo@.service" <<EOF
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'cat >/dev/null; sleep 2; echo x'
+Ready=spawn
+Run=/bin/sh -c 'cat >/dev/null; sleep 2; echo x'
 EOF
 mgr_start max >/dev/null
 

@@ -37,29 +37,29 @@ EOF
 
 cat >"$units/reader.service" <<EOF
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Ready=exit
+Stay=yes
 Environment=OVERRIDDEN=unit-value
 Environment=FROM_FILE=/never
 EnvironmentFile=$wrk/env
-ExecStart=/bin/sh -c 'echo "\$OVERRIDDEN \$FROM_FILE" >$wrk/seen'
+Run=/bin/sh -c 'echo "\$OVERRIDDEN \$FROM_FILE" >$wrk/seen'
 EOF
 
 # The optional spelling, pointing at a file that is not there.
 cat >"$units/optional.service" <<EOF
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Ready=exit
+Stay=yes
 EnvironmentFile=-$wrk/absent
-ExecStart=/bin/sh -c 'echo ran >$wrk/optional-ran'
+Run=/bin/sh -c 'echo ran >$wrk/optional-ran'
 EOF
 
 # Required, and absent: the start must fail and say which file.
 cat >"$units/required.service" <<EOF
 [Service]
-Type=oneshot
+Ready=exit
 EnvironmentFile=$wrk/absent-required
-ExecStart=/bin/sh -c 'echo ran >$wrk/required-ran'
+Run=/bin/sh -c 'echo ran >$wrk/required-ran'
 EOF
 
 # A file that is not KEY=value is a refused start, with file and line.
@@ -69,9 +69,9 @@ this line has no equals sign
 EOF
 cat >"$units/bad.service" <<EOF
 [Service]
-Type=oneshot
+Ready=exit
 EnvironmentFile=$wrk/bad
-ExecStart=/bin/true
+Run=/bin/true
 EOF
 
 # A name that could never be a variable.
@@ -80,9 +80,9 @@ cat >"$wrk/badname" <<EOF
 EOF
 cat >"$units/badname.service" <<EOF
 [Service]
-Type=oneshot
+Ready=exit
 EnvironmentFile=$wrk/badname
-ExecStart=/bin/true
+Run=/bin/true
 EOF
 
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/control" \

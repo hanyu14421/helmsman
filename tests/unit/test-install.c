@@ -48,13 +48,13 @@ static void fresh(void)
     dirs.lib = lib;
     (void)snprintf(cmd, sizeof(cmd), "%s/a.service", lib);
     write_file(cmd,
-               "[Unit]\nDescription=a\n[Service]\nType=internal\n"
+               "[Unit]\nDescription=a\n[Service]\nReady=none\n"
                "[Install]\nWantedBy=local-fs\n");
     (void)snprintf(cmd, sizeof(cmd), "%s/plain.service", lib);
-    write_file(cmd, "[Service]\nType=internal\n");
+    write_file(cmd, "[Service]\nReady=none\n");
     (void)snprintf(cmd, sizeof(cmd), "%s/local.service", etc);
     write_file(cmd,
-               "[Service]\nType=internal\n[Install]\nWantedBy=local-fs\n");
+               "[Service]\nReady=none\n[Install]\nWantedBy=local-fs\n");
 }
 
 static void cleanup(void)
@@ -98,7 +98,7 @@ static void test_resolve(void)
     HS_CHECK(strstr(path, "/lib/a.service") != NULL);
     /* /etc wins when both exist. */
     (void)snprintf(path, sizeof(path), "%s/a.service", etc);
-    write_file(path, "[Service]\nType=internal\n");
+    write_file(path, "[Service]\nReady=none\n");
     HS_EQ_I64(hs_unit_resolve(&dirs, "a", path, sizeof(path)), 0);
     HS_CHECK(strstr(path, etc) == path);
     HS_EQ_I64(hs_unit_resolve(&dirs, "missing", path, sizeof(path)), -ENOENT);
@@ -401,7 +401,7 @@ static void test_long_paths(void)
 
     /* A WantedBy= name that would not fit is refused before any mkdir. */
     (void)mkdir("/tmp/hs-install-long", 0755);
-    write_file("/tmp/hs-install-long/a.service", "[Service]\nType=internal\n");
+    write_file("/tmp/hs-install-long/a.service", "[Service]\nReady=none\n");
     long_dirs.etc = "/tmp/hs-install-long";
     long_dirs.lib = "/tmp/hs-install-long";
     memset(big, 'y', sizeof(big) - 1);

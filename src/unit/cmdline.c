@@ -1,5 +1,5 @@
 /*
- * ExecStart= splitting.
+ * Run= splitting.
  *
  * The useful half of systemd's shell-like syntax, and nothing else: double
  * quotes group and honour \" and \\, single quotes group with no escapes at

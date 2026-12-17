@@ -122,7 +122,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
     if (cfg->kind == HS_UNIT_TIMER) {
         if (cfg->exec_start && cfg->exec_start[0])
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                        "a timer runs nothing: ExecStart= goes in the service",
+                        "a timer runs nothing: Run= goes in the service",
                         NULL);
         if (cfg->socket_seen)
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
@@ -167,7 +167,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
     if (cfg->kind == HS_UNIT_SOCKET) {
         if (cfg->exec_start && cfg->exec_start[0])
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                        "a socket unit runs nothing: ExecStart= belongs in the "
+                        "a socket unit runs nothing: Run= belongs in the "
                         ".service it starts", NULL);
         if (!listens)
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
@@ -227,7 +227,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "RestartLimit= cannot be below -1: -1 means never, any "
                     "other negative is not a count",
                     NULL);
-    /* Type=forking names a process by a file the process writes, so the file
+    /* Ready=pid names a process by a file the process writes, so the file
      * is not optional and its path is not a guess: a relative pid path is
      * resolved by whoever chdir()s, and the pid it holds is a claim about a
      * process the manager must be able to check. Both refusals are errors
@@ -237,7 +237,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
     if (cfg->type == HS_SVC_TYPE_FORKING && cfg->kind == HS_UNIT_SERVICE) {
         if (!cfg->pid_file || !cfg->pid_file[0])
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                        "Type=forking needs PIDFile=: the program's own exit "
+                        "Ready=pid needs PIDFile=: the program's own exit "
                         "says the fork happened, never which process lives on",
                         "systemd's own default here is /run/<name>.pid, but a "
                         "guessed path is a path nobody writes");
@@ -246,14 +246,14 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                         "PIDFile= must be an absolute path", NULL);
         if (cfg->accept_connections)
             hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                        "Type=forking cannot be used with Accept=yes: the "
+                        "Ready=pid cannot be used with Accept=yes: the "
                         "instance is the connection, not a daemon behind it",
                         NULL);
     }
     if (cfg->pid_file && cfg->pid_file[0] &&
         cfg->type != HS_SVC_TYPE_FORKING)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
-                    "PIDFile= is read only for Type=forking; for every other "
+                    "PIDFile= is read only for Ready=pid; for every other "
                     "type the process the manager spawned is the unit",
                     "systemd honours it for other types too, by writing the "
                     "manager's own child pid into the file");
@@ -263,7 +263,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
      * costs the full TimeoutStopSec=. */
     if (cfg->kill_mode == HS_KILL_NONE && !cfg->exec_stop)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
-                    "KillMode=none without ExecStop= leaves the process to run "
+                    "KillMode=none without RunStop= leaves the process to run "
                     "until TimeoutStopSec= expires",
                     "the stop will wait out the whole budget, then SIGKILL");
 
@@ -322,7 +322,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     "every stop will wait for TimeoutStopSec= and then SIGKILL",
                     NULL);
 
-    /* RemainAfterExit= answers "the work is done", and only a one-shot has
+    /* Stay= answers "the work is done", and only a one-shot has
      * work that ends. A simple service that exits is over; a notify service
      * is active while its process is. Accepting the key there would promise a
      * state the unit can never hold. */
@@ -330,7 +330,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
         (cfg->kind == HS_UNIT_SOCKET || cfg->kind == HS_UNIT_TIMER ||
          cfg->type == HS_SVC_TYPE_INTERNAL))
         hs_diag_add(diags, 0, HS_DIAG_WARN,
-                    "ExecReload will never run: this unit has no process to "
+                    "RunReload will never run: this unit has no process to "
                     "reload",
                     NULL);
     /* The same silence applies to the directory keys: they are handed to a
@@ -397,7 +397,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
                     NULL);
     if (cfg->remain_after_exit && cfg->type != HS_SVC_TYPE_ONESHOT)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
-                    "RemainAfterExit= only applies to Type=oneshot", NULL);
+                    "Stay= only applies to Ready=exit", NULL);
     /* A one-shot's success is final: there is no fifth state and no
      * ever_started flag, so "come back" for a unit that already did its job
      * can only mean "do it again". Measured before this rule existed: a
@@ -408,7 +408,7 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
     if (cfg->kind == HS_UNIT_SERVICE && cfg->type == HS_SVC_TYPE_ONESHOT &&
         cfg->restart == HS_RESTART_ALWAYS)
         hs_diag_add(diags, 0, HS_DIAG_ERROR,
-                    "Restart=always on Type=oneshot: a successful run is the "
+                    "Restart=always on Ready=exit: a successful run is the "
                     "end of this unit, and restarting it repeats the work",
                     "use Restart=on-failure for a job that should be retried");
 }

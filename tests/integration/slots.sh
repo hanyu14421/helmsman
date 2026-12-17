@@ -38,10 +38,10 @@ MaxConnections=0
 EOF
 cat >"$units/busy@.service" <<EOF
 [Service]
-Type=simple
+Ready=spawn
 # Held open by the client, so every instance stays in flight and no slot is
 # recycled while the table fills up.
-ExecStart=/bin/sh -c 'cat >/dev/null'
+Run=/bin/sh -c 'cat >/dev/null'
 EOF
 
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/control" \
@@ -103,7 +103,7 @@ done
 # "too many units" and the manager had no way to free one.
 cat >"$wrk/late.service" <<'UNIT'
 [Service]
-Type=internal
+Ready=none
 UNIT
 "$ctl" --socket="$wrk/control" load "$wrk/late.service" >"$wrk/out" 2>&1 ||
     fail "a full table of instances refused a plain unit: $(cat "$wrk/out")"
@@ -114,9 +114,9 @@ printf '%s\n' "$lst" | grep -qx "late.service=stopped" ||
 # And a pull-in -- the caller with no way to wait -- still finds its slot.
 cat >"$wrk/needs.service" <<'UNIT'
 [Unit]
-Requires=late.service
+Gate=late.service
 [Service]
-Type=internal
+Ready=none
 UNIT
 "$ctl" --socket="$wrk/control" load "$wrk/needs.service" >"$wrk/out" 2>&1 ||
     fail "a second unit was refused: $(cat "$wrk/out")"

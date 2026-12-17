@@ -51,12 +51,12 @@ Accept=yes
 EOF
     cat >"$units/storm@.service" <<EOF
 [Unit]
-Requires=$2
-After=$2
+Gate=$2
+Order=after $2
 
 [Service]
-Type=simple
-ExecStart=/bin/sh -c 'echo worker >>$mark'
+Ready=spawn
+Run=/bin/sh -c 'echo worker >>$mark'
 EOF
     sock=$wrk/$1.ctl
     "$bin" --allow-non-pid1 --unit-dir="$units" --control="$sock" \
@@ -96,10 +96,10 @@ PY
 cell one db.service
 cat >"$units/db.service" <<EOF
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-AutoStart=false
-ExecStart=/bin/sh -c 'echo db >>$mark'
+Ready=exit
+Stay=yes
+AtBoot=false
+Run=/bin/sh -c 'echo db >>$mark'
 EOF
 "$ctl" --socket="$sock" start storm.socket >"$wrk/out" 2>&1 ||
     fail "1: the socket did not start: $(cat "$wrk/out")"

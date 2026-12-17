@@ -34,11 +34,11 @@ mkdir -p "$units"
 # read as a unit with no state.
 i=0
 while [ "$i" -lt 30 ]; do
-    printf '[Service]\nType=internal\n' >"$units/u$(printf '%02d' "$i").service"
+    printf '[Service]\nReady=none\n' >"$units/u$(printf '%02d' "$i").service"
     i=$((i + 1))
 done
 long=$(printf 'a%.0s' $(seq 1 44))
-printf '[Service]\nType=internal\n' >"$units/$long.service"
+printf '[Service]\nReady=none\n' >"$units/$long.service"
 
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/control" \
     >"$wrk/mgr.log" 2>&1 &

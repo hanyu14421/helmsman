@@ -131,7 +131,7 @@ struct hs_strvec {
     size_t len;
 };
 
-/* Most arguments a single ExecStart= may carry. */
+/* Most arguments a single Run= may carry. */
 #define HS_EXEC_MAX_ARGS 32
 
 /* A command line split into argv. One allocation holds every argument; argv
@@ -187,18 +187,18 @@ struct hs_service_config {
     enum hs_service_type type;
     char *exec_start;      /* the line as written, for status */
     struct hs_cmdline cmd; /* exec_start split, built at load time */
-    /* ExecStartPre=: one command per line, run in order before exec_start.
+    /* RunBefore=: one command per line, run in order before exec_start.
      * Kept as written and split at spawn time -- each line is a separate
      * short-lived child, so splitting early would buy nothing. */
     struct hs_strvec exec_start_pre;
-    /* ExecStartPost=: one command per line, run in order after the main
+    /* RunAfter=: one command per line, run in order after the main
      * process is up. For oneshot the unit is not reported started until the
      * list is spent, so "started" still means "everything it had to do at
      * start-up is done". For simple and notify the service is already
      * running, and a failing command takes it down -- the start's promise was
      * broken, and leaving it up would hide that. */
     struct hs_strvec exec_start_post;
-    /* ExecStopPost=: one command per line, run in order every time the unit
+    /* RunStopPost=: one command per line, run in order every time the unit
      * reaches stopped -- clean exit, crash, failed start, requested stop. It
      * is the tail of a stop, not part of the stop: nothing waits on it except
      * the manager's own decision that it has nothing left running. */
@@ -241,7 +241,7 @@ struct hs_service_config {
     unsigned umask_mode;
     char *log_file;
     /* PIDFile=: where a forking service's daemon writes its pid. Required by
-     * Type=forking and meaningless without it, because the launcher's exit
+     * Ready=pid and meaningless without it, because the launcher's exit
      * says nothing about which process is now the unit. */
     char *pid_file;
     /* StandardInput=: what the service reads on fd 0. Its own path, like
@@ -249,7 +249,7 @@ struct hs_service_config {
     enum hs_stdin_target stdin_type;
     char *stdin_file;
     /* RuntimeDirectory= / StateDirectory=: directories the manager makes
-     * before ExecStartPre= and, for the runtime ones, removes when the unit
+     * before RunBefore= and, for the runtime ones, removes when the unit
      * finally stops. Names are relative and resolved under the manager's
      * runtime and state roots; the absolute paths also become $RUNTIME_DIRECTORY
      * and $STATE_DIRECTORY in the service's environment. */
@@ -308,8 +308,8 @@ struct hs_service_config {
      * the one key that can also be taken away: an entry without a shell gets
      * the manager's inherited SHELL= removed rather than left in place. */
     bool export_passwd_vars;
-    /* RemainAfterExit=: a oneshot that exits 0 stays "started" with no
-     * process, until it is stopped on purpose. Its ExecStop= is then the
+    /* Stay=: a oneshot that exits 0 stays "started" with no
+     * process, until it is stopped on purpose. Its RunStop= is then the
      * only thing that ever undoes what it did. */
     bool remain_after_exit;
 
@@ -447,6 +447,8 @@ enum hs_field_kind {
     HS_FIELD_SIGNAL,
     /* A resource limit: a number, or the word "infinity". */
     HS_FIELD_LIMIT,
+    /* Order=after a, before b: one key, two directions, its own grammar. */
+    HS_FIELD_ORDER,
 };
 
 struct hs_field_choice {
@@ -481,6 +483,13 @@ extern const struct hs_field hs_service_fields[];
 extern const size_t hs_service_field_count;
 
 const struct hs_field *hs_field_find(const char *section, const char *name);
+
+/* A key this dialect renamed, or NULL. `*why` is set to a sentence about the
+ * value side (Type= is mostly a value rename) when there is one, else NULL.
+ * The table lives beside the field table because a rename that is not there is
+ * a rename the loader cannot explain. */
+const char *hs_field_rename(const char *section, const char *name,
+                            const char **why);
 
 /* ---- diagnostics ------------------------------------------------------ */
 
@@ -571,7 +580,7 @@ void hs_unit_check_mount(const struct hs_service_config *cfg,
 
 /* The same rules that need the unit's name: the file name must be `Where=`
  * (or, for a swap unit, `What=`) spelled the way a unit name spells a path,
- * because the name is what Requires=/Wants= refer to. Separated from
+ * because the name is what Gate=/Ask= refer to. Separated from
  * hs_unit_check_mount() so a config built in code can be checked without one. */
 void hs_unit_check_mount_name(const struct hs_service_config *cfg,
                               const char *name, struct hs_diag_list *diags);

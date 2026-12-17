@@ -9,7 +9,7 @@
 # nothing left to arm, and no other path ever asked again: the trigger simply
 # never ran, silently.
 #
-# The target of each timer has AutoStart=no, so "started" can only have come
+# The target of each timer has AtBoot=no, so "started" can only have come
 # from the trigger. If the triggers are dropped, nothing starts and this test
 # says so.
 set -eu
@@ -39,9 +39,9 @@ mkdir -p "$units"
 service() {
     cat >"$units/$1.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=no
-ExecStart=/bin/sh -c 'while :; do :; done'
+Ready=spawn
+AtBoot=no
+Run=/bin/sh -c 'while :; do :; done'
 UNIT
 }
 

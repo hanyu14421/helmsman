@@ -32,30 +32,30 @@ mkdir -p "$units"
 # Pings every 200 ms against a 1 s window: five times the margin.
 cat >"$units/up.service" <<UNIT
 [Service]
-Type=notify
-AutoStart=no
+Ready=notify
+AtBoot=no
 WatchdogSec=1s
-ExecStart=$ping 200
+Run=$ping 200
 UNIT
 
 # Two pings, then silence while the process stays alive -- a wedged program.
 cat >"$units/quiet.service" <<UNIT
 [Service]
-Type=notify
-AutoStart=no
+Ready=notify
+AtBoot=no
 WatchdogSec=1s
-ExecStart=$ping 200 2
+Run=$ping 200 2
 UNIT
 
 # The same silence with a restart policy: the watchdog failure counts.
 cat >"$units/back.service" <<UNIT
 [Service]
-Type=notify
-AutoStart=no
+Ready=notify
+AtBoot=no
 WatchdogSec=1s
 Restart=on-failure
 RestartSec=1s
-ExecStart=$ping 200 2
+Run=$ping 200 2
 UNIT
 
 ctl_sock=$wrk/control

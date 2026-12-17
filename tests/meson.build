@@ -87,6 +87,7 @@ test_sources = files(
   'integration/reload.sh',
   'integration/remain.sh',
   'integration/semantics.sh',
+  'integration/migrate.sh',
   'integration/run-until-signal.sh',
   'integration/socket-activation.sh',
   'integration/socket-exec-failure.sh',
@@ -153,6 +154,7 @@ test_sources = files(
   'unit/test-tune.c',
   'unit/test-umask.c',
   'unit/test-dialect.c',
+  'unit/test-migrate.c',
   'unit/test-units.c',
   'unit/test-sections.c',
   'unit/test-mount-unit-runtime.c',
@@ -168,7 +170,7 @@ line_limit_tests = custom_target('line-limit-tests',
   output: 'line-limit-tests.stamp',
   command: [check_line_limit, files('../tools/check-line-limit.py'), '@OUTPUT@', '@INPUT@'])
 
-# A Type=notify service needs a program that can say READY=1: the unit tests
+# A Ready=notify service needs a program that can say READY=1: the unit tests
 # find it through HS_NOTIFY_READY rather than a hard-coded build path.
 notify_ready_helper = executable('notify-ready',
   'helpers/notify-ready.c',
@@ -433,6 +435,13 @@ test('remain',
 test('semantics',
   find_program('integration/semantics.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
+  suite: 'integration')
+
+test('migrate',
+  find_program('integration/migrate.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path(),
+         helmsman_check.full_path()],
   timeout: 120,
   suite: 'integration')
 

@@ -52,39 +52,39 @@ cat >"$units/crash.service" <<UNIT
 OnFailure=rescue.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 3'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 3'
 UNIT
 cat >"$units/rescue.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/crash2.service" <<UNIT
 [Unit]
 OnFailure=doomed.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 4'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 4'
 UNIT
 cat >"$units/doomed.service" <<UNIT
 [Unit]
 OnFailure=third.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 5'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 5'
 UNIT
 cat >"$units/third.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # 2 and 3. A clean exit hands itself to the follow-up unit; a stop that was
@@ -94,21 +94,21 @@ cat >"$units/ok.service" <<UNIT
 OnSuccess=after.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'exit 0'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'exit 0'
 UNIT
 cat >"$units/after.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/sleeper.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/keep.service" <<UNIT
 [Unit]
@@ -116,9 +116,9 @@ OnSuccess=sleeper.service
 OnFailure=sleeper.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 # 5. Two units that may not both be up. Only one of them says so: the other
@@ -128,15 +128,15 @@ cat >"$units/x.service" <<UNIT
 Conflicts=y.service
 
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 cat >"$units/y.service" <<UNIT
 [Service]
-Type=simple
-AutoStart=false
-ExecStart=/bin/sh -c 'sleep 300'
+Ready=spawn
+AtBoot=false
+Run=/bin/sh -c 'sleep 300'
 UNIT
 
 sock=$wrk/control

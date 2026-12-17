@@ -1,7 +1,7 @@
 /*
  * "Which unit owns this pid?" asked three times, once per kind of child a
- * unit can have: the service itself, its ExecStop= command, and its
- * ExecStartPre= command. Kept together because they answer the same question
+ * unit can have: the service itself, its RunStop= command, and its
+ * RunBefore= command. Kept together because they answer the same question
  * and must not drift apart -- a pid belongs to at most one of them, and the
  * order the reap asks in is the order of their lifetimes.
  */
@@ -61,7 +61,7 @@ struct hs_service *service_by_stop_post_pid(struct hs_supervisor *sup,
     return NULL;
 }
 
-/* The ExecReload= child: short-lived, and owned by nothing else. */
+/* The RunReload= child: short-lived, and owned by nothing else. */
 struct hs_service *service_by_reload_pid(struct hs_supervisor *sup, pid_t pid)
 {
     size_t i;
@@ -75,7 +75,7 @@ struct hs_service *service_by_reload_pid(struct hs_supervisor *sup, pid_t pid)
     return NULL;
 }
 
-/* The ExecStartPost= child: the same shape as the others, a different list. */
+/* The RunAfter= child: the same shape as the others, a different list. */
 struct hs_service *service_by_start_post_pid(struct hs_supervisor *sup,
                                              pid_t pid)
 {
