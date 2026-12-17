@@ -203,6 +203,36 @@ MUTATIONS = [
         """    if (j->verb == HS_JOB_STOP || !j->listener) {""",
         "mount-async.sh",
     ),
+    (
+        # The refusal with an operation behind it: the client is told there was
+        # no room, and the mount runs anyway -- the exact shape of taking the
+        # slot after acting instead of before.
+        "refusal-leaves-the-start-running",
+        "src/control/commands.c",
+        """        if (!job) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "no room for another job");
+            break;
+        }""",
+        """        if (!job) {
+            (void)hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "no room for another job");
+            break;
+        }""",
+        "job-capacity.sh",
+    ),
+    (
+        # The command and the settle sink both answer, and the client gets the
+        # one that lacks what only the command knew: the ring it was refused by.
+        "settle-answers-what-the-command-holds",
+        "src/control/waits.c",
+        """        if (!j->used || !j->handed || j->want != HS_JOB_START ||
+            strcmp(j->unit, svc->name) != 0)""",
+        """        if (!j->used || j->want != HS_JOB_START ||
+            strcmp(j->unit, svc->name) != 0)""",
+        "semantics.sh",
+    ),
 ]
 
 

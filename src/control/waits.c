@@ -49,6 +49,7 @@ struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
         ctl->jobs[i].want = want;
         ctl->jobs[i].verb = want;
         ctl->jobs[i].queued = queued;
+        ctl->jobs[i].handed = false;
         ctl->jobs[i].cancelled = false;
         (void)snprintf(ctl->jobs[i].unit, sizeof(ctl->jobs[i].unit), "%s",
                        unit);
@@ -162,8 +163,8 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
  * watched is the unit's own state, which is the implicit answer this layer
  * exists to remove. The slot is freed before the send, so a send that drops the
  * client cannot find a job pointing at a dead conn. */
-static void job_answer(struct hs_control *ctl, struct hs_job *j, bool ok,
-                       const char *text)
+void hs_ctl_job_end(struct hs_control *ctl, struct hs_job *j, bool ok,
+                    const char *text)
 {
     char reply[HS_CTL_LINE_MAX];
     struct conn *listener = j->listener;
@@ -286,11 +287,11 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
         char why[HS_CTL_LINE_MAX];
         bool ok;
 
-        if (!j->used || j->want != HS_JOB_START ||
+        if (!j->used || !j->handed || j->want != HS_JOB_START ||
             strcmp(j->unit, svc->name) != 0)
             continue;
         if (j->cancelled) {
-            job_answer(ctl, j, false, "the request was cancelled");
+            hs_ctl_job_end(ctl, j, false, "the request was cancelled");
             continue;
         }
         if (svc->park.used || svc->rt.state == HS_SVC_STARTING ||
@@ -305,11 +306,11 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
          * `hs_ctl_start_ok()`. */
         if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
             !hs_state_is_failed(&svc->rt)) {
-            job_answer(ctl, j, false, "the start was cancelled by a stop");
+            hs_ctl_job_end(ctl, j, false, "the start was cancelled by a stop");
             continue;
         }
         ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
-        job_answer(ctl, j, ok, ok ? "ok" : why);
+        hs_ctl_job_end(ctl, j, ok, ok ? "ok" : why);
     }
 }
 
@@ -340,14 +341,16 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
         struct hs_job *j = &ctl->jobs[i];
         char why[HS_CTL_LINE_MAX];
 
-        if (!j->used || strcmp(j->unit, svc->name) != 0)
+        /* `handed` only: a job the command still holds is answered by the
+         * command, even when the operation finished inside the call. */
+        if (!j->used || !j->handed || strcmp(j->unit, svc->name) != 0)
             continue;
         if (j->cancelled) {
             /* The stop half settled, and the start half is the half that was
              * cancelled: without this the settle sink would run it anyway, and
              * a cancelled `restart` would be exactly the restart it asked not
              * to be. */
-            job_answer(ctl, j, false, "the request was cancelled");
+            hs_ctl_job_end(ctl, j, false, "the request was cancelled");
             continue;
         }
         if (j->want == HS_JOB_RESTART) {
@@ -359,16 +362,16 @@ void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
             rc = hs_ctl_do_start(ctl, svc->name, why, sizeof(why));
             if (rc == -EINPROGRESS)
                 continue;
-            job_answer(ctl, j, rc == 0, rc == 0 ? "ok" : why);
+            hs_ctl_job_end(ctl, j, rc == 0, rc == 0 ? "ok" : why);
             continue;
         }
         if (j->want == HS_JOB_START) {
             bool ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
 
-            job_answer(ctl, j, ok, ok ? "ok" : why);
+            hs_ctl_job_end(ctl, j, ok, ok ? "ok" : why);
             continue;
         }
-        job_answer(ctl, j, true, "ok");
+        hs_ctl_job_end(ctl, j, true, "ok");
     }
 }
 
@@ -429,7 +432,7 @@ int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
             if (!o->used || o->want != HS_JOB_START || !o->queued ||
                 strcmp(o->unit, unit) != 0)
                 continue;
-            job_answer(ctl, o, false, "the request was cancelled");
+            hs_ctl_job_end(ctl, o, false, "the request was cancelled");
         }
         return 0;
     }

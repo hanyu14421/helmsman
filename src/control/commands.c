@@ -309,25 +309,33 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         break;
     }
     case HS_CTL_START: {
+        struct hs_service *held = hs_supervisor_find(ctl->sup, req.arg);
+        struct hs_job *job;
         int src;
 
-        src = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
-
-        if (src == -EINPROGRESS) {
-            /* Either the kernel call is in a child -- hold the connection and
-             * answer from the settle callback -- or the request was queued
-             * behind a stop, and is answered from the unit's words. Which one
-             * it is has to be recorded now: by the time the answer exists,
-             * start_pending is gone either way. */
-            struct hs_service *held = hs_supervisor_find(ctl->sup, req.arg);
-
-            if (!hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
-                                  held && held->park.used))
-                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                        "no room for another job");
+        /* The slot is taken before the operation, not after it. A full table
+         * has to refuse the request, and a refusal that leaves the start
+         * running is not a refusal: it is a lie with a mount(2) behind it, and
+         * the operation it lied about is the one nobody can see. */
+        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
+                              held && held->park.used);
+        if (!job) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "no room for another job");
             break;
         }
-        if (src != 0 && src != -EINPROGRESS) {
+        src = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
+        if (src == -EINPROGRESS) {
+            /* Either the kernel call is in a child -- the answer comes from
+             * the settle callback -- or the request was parked behind a stop
+             * that was not in front of it a moment ago. Both are recorded now:
+             * by the time the answer exists, start_pending is gone either way. */
+            held = hs_supervisor_find(ctl->sup, req.arg);
+            job->queued = held && held->park.used;
+            job->handed = true;
+            break;
+        }
+        if (src != 0) {
             /* "dependency failed" is the honest verdict and a useless one: the
              * operator needs the ring, and the ring is already spelled. */
             struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
@@ -339,56 +347,48 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                 (void)snprintf(payload + used, sizeof(payload) - used,
                                " (dependency cycle: %s)", cycle);
         }
-        n = src == 0
-                ? hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok")
-                : hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
+        hs_ctl_job_end(ctl, job, src == 0, src == 0 ? "ok" : payload);
         break;
     }
     case HS_CTL_STOP:
     case HS_CTL_RESTART: {
         struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+        enum hs_job_want asked = req.verb == HS_CTL_RESTART ? HS_JOB_RESTART
+                                                           : HS_JOB_STOP;
+        struct hs_job *job;
         int src;
 
         if (!svc) {
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "no such unit");
             break;
         }
-        src = hs_supervisor_stop(ctl->sup, svc);
-        if (src == -EINPROGRESS) {
-            enum hs_job_want want = req.verb == HS_CTL_RESTART
-                                             ? HS_JOB_RESTART
-                                             : HS_JOB_STOP;
-
-            if (!hs_ctl_job_open(ctl, c, req.id, req.arg, want, false))
-                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                        "no room for another job");
+        job = hs_ctl_job_open(ctl, c, req.id, req.arg, asked, false);
+        if (!job) {
+            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
+                                    "no room for another job");
             break;
         }
-        if (req.verb == HS_CTL_RESTART) {
+        src = hs_supervisor_stop(ctl->sup, svc);
+        if (src == -EINPROGRESS) {
+            job->handed = true;
+            break; /* the job answers when the stop settles */
+        }
+        if (asked == HS_JOB_RESTART) {
             int drc = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
 
             if (drc == -EINPROGRESS) {
-                struct hs_job *job =
-                    hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
-                                    svc->park.used);
-
-                if (!job) {
-                    n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                            "no room for another job");
-                    break;
-                }
-                /* Only the doing is a start: the client asked for a restart,
-                 * and a row that says otherwise makes the operator chase a
-                 * request nobody made. */
-                job->verb = HS_JOB_RESTART;
+                /* Only the doing turns into a start; `verb` stays what the
+                 * client asked, and the row keeps saying `restart`. */
+                job->want = HS_JOB_START;
+                svc = hs_supervisor_find(ctl->sup, req.arg);
+                job->queued = svc && svc->park.used;
+                job->handed = true;
                 break;
             }
-            if (drc != 0) {
-                n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
-                break;
-            }
+            hs_ctl_job_end(ctl, job, drc == 0, drc == 0 ? "ok" : payload);
+            break;
         }
-        n = hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok");
+        hs_ctl_job_end(ctl, job, true, "ok");
         break;
     }
     case HS_CTL_SIGNAL: {

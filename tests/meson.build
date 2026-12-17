@@ -47,6 +47,7 @@ test_sources = files(
   'integration/fstab-units.sh',
   'integration/mount-unit.sh',
   'integration/mount-async.sh',
+  'integration/job-capacity.sh',
   'integration/notify-replacement.sh',
   'integration/notify-user.sh',
   'integration/notify-twice.sh',
@@ -505,6 +506,15 @@ test('mount-async',
   find_program('integration/mount-async.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
+  suite: 'integration')
+
+# A full job table is only reachable through clients that left, which is why the
+# capacity boundary needs its own test: 33 abandoned operations, one refusal
+# that must not touch the unit, one freed slot that must work again.
+test('job-capacity',
+  find_program('integration/job-capacity.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
   suite: 'integration')
 
 test('subscribe',

@@ -69,6 +69,12 @@ struct hs_job {
      * existing by being refused -- but what it says is now fixed: the request
      * was cancelled, whatever the unit went on to do. */
     bool cancelled;
+    /* The slot is taken before the operation, so for a moment the job exists
+     * while the command still holds the answer in its own hand. Until it is
+     * handed over, no settle callback may answer: the operation can finish
+     * inside the call that started it, and a job answered by the sink and then
+     * again by the command would tell the client two different endings. */
+    bool handed;
     /* This start was queued behind a stop when it was held: nothing had been
      * attempted yet, so the word that ends the hold is not the answer to an
      * attempt -- and a stop that arrives after it cancels the request rather
@@ -157,6 +163,12 @@ const char *hs_ctl_state_word(const struct hs_service *svc);
  * `unattended` marks the ones whose answer has nowhere to go. */
 size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id,
                         char *reply, size_t cap);
+/* End a job: write its outcome line, free the slot, and answer the listener if
+ * there is still one. Every job ends through here -- including the ones whose
+ * operation finished before the command returned, which is why the slot is
+ * taken before the operation and not after it. */
+void hs_ctl_job_end(struct hs_control *ctl, struct hs_job *job, bool ok,
+                    const char *text);
 /* `cancel <id>`: refuse the answer this request is owed. 0 when the request is
  * now marked, -ENOENT when there is no such job, -EPERM when the request is a
  * stop (nothing to undo), and `why` carries the reason either way. */
