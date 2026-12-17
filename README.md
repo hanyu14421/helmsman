@@ -147,8 +147,11 @@ is a state a client can start again from.
 
 ## A unit file
 
-systemd's INI dialect and key names, without the sandbox: one spelling per
-thing, and nothing that silently does nothing.
+An INI dialect whose state words come from the four-state machine (`Ready=`,
+`Gate=`, `Order=`), and whose resource words are systemd's (`Environment=`,
+`Limit*`): one spelling per thing, and nothing that silently does nothing.
+The pre-dialect keys (`Type=`, `Requires=`, `ExecStart=`) are refused by name;
+`helmsman-check --migrate` rewrites a file that still uses them.
 
 ```ini
 [Unit]
