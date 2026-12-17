@@ -48,10 +48,10 @@
 | L4 Job 创建与调度 | 无对象。请求 = `start_pending` / `waiting_conflicts` / `waiting_deps` 里的一个词（`hs_service_wait()`），调度 = 状态机 + 门控自己 | 语义已有，对象不做 |
 | L4 Job 仲裁 | 状态机的事件表：`STARTING` 收到 `STOP` 就是取消，`STOPPING` 收到 `START` 就是排队（`-EBUSY` + `start_pending`） | 已有 |
 | L4 Job 合并与替换 | 幂等：`HS_EV_START` 在 `STARTED`/`STARTING` 上返回 `-EALREADY`，不产生第二个请求 | 已有 |
-| L4 取消与回滚 | 只到"取消 + 停掉这次请求自己拉起来的东西"（清掉 `start_pending` 即为取消） | 边界见下 |
-| L5 Job 结果 | 与被管单元共用一套词：`hs_ctl_start_ok()` 把 `-EAGAIN`/`-EBUSY`/失败翻成一句话，`status` 印 `reason` | 已有（不另立词表） |
+| L4 取消与回滚 | 取消 = 清掉 `start_pending`，客户端收到 `the start was cancelled by a stop`；已经起来的代不能回滚 | 已有；回滚不做 |
+| L5 Job 结果 | 与被管单元共用一套词。排队的 `start` 把连接 hold 住，答在排队那次启动落地时（`hs_ctl_on_state_word()`）；`status` 多一个 `wait="…"` 说清在等什么 | 已有（不另立词表） |
 | L6 超时与 Deadline | `deadlines.c`：启动预算三态、`TimeoutStopSec`、`WatchdogSec`、`Reach=` | 已有 |
-| L6 重试/重启/恢复 | `Restart=` / `RestartSec=` / `RestartLimit=`+`Interval` / `RestartPreventExitStatus=` / `OnFailure=` / `Chain-to=` | 已有 |
+| L6 重试/重启/恢复 | `Restart=` / `RestartSec=` / `RestartLimit=`+`Interval` / `RestartPreventExitStatus=` / `OnFailure=` / `Chain-to=`。**重试就是 `Restart=` 对“从未跑起来的启动”也成立**（`exec-failed` / `start-failed` / `timed-out`），同一条 `RestartLimit=` 上界，不另设键 | 已有 |
 | L6 并发限制 | 服务槽位池（`HS_SUPERVISOR_MAX_SERVICES` + `HS_SUPERVISOR_UNIT_RESERVE`），`Accept=yes` 走实例上限 | 已有 |
 | 横向：状态与事件记录 | `hs_log` 文本日志 + `subscribe` 事件流（`HS_EVT_*`），无二进制 journal | 已有（不持久化） |
 | 横向：执行协调 | 单线程事件循环，无锁无队列（总原则 4） | 已有 |
@@ -66,7 +66,7 @@
 
 1. 只有 `state.c` 写四态；进程监督只报事实（`reap.c` 拿到 wait status，判定在状态机）。
 2. 只有提交点改图：`sup->loading` 期间只重建边、不 `notify`；批量改动结束才通知一次。
-3. 一个请求只有一个理由：`hs_service_wait()` 是"为什么还没起来"的唯一出口，三个标志不许各说各话（`test-control.c` 的 `wait-words` 格钉住优先级 stop > conflict > deps；`stop-restart.sh` 钉住"排队在停机后面"必须答这个话，不许答 ok）。
+3. 一个请求只有一个理由：`hs_service_wait()` 是"为什么还没起来"的唯一出口，三个标志不许各说各话（`test-control.c` 的 `wait-words` 格钉住优先级 stop > conflict > deps，`unit-line` 格钉住它出现在 `status` 那一行里；`stop-restart.sh` 钉住"排队在停机后面"的应答不许早于单元真的起来，被后来的 `stop` 取消时答的是取消而不是 ok）。
 
 ---
 
@@ -640,6 +640,8 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 - **对未运行的服务发信号回 `not running`**：pid 已回收后发信号等于赌 pid 没被重用，宁可不做。
 - **`setenv` 只影响之后启动的子进程**：管理器环境是最外层（DESIGN 9.4 的第一层），单元的 `Environment=` 在它之上，所以单元文件作者的决定不会被控制客户端覆盖。值可以含空格，空值是合法值；同名覆盖、表满（`HS_ENV_MAX`）报错、非法名（数字开头、含 `-`）报错。
 - **`start` 失败时回的是这个单元自己的词**：`FAILED <id> <reason>` 里，只有 `rt.reason` 真的是 `dep-failed` 才说 `dependency failed`；单元自己失败时给的是 `status` 会打印的同一个词——`.mount` 是 `mount(2)` 的 errno 名（`badopt`、`eperm`），进程类是停止原因（`exec-failed`）。两种失败指向两份不同的文件：拿依赖的词说一个被 `mount(2)` 拒掉的挂载，读者会去改一个原本没问题的依赖。
+
+- **停机窗口里的 `start` 是排队，不是 ok**：单元还在 `stopping` 时到达的 `start` 记进 `start_pending`，由 `after_stop()` 在停机结束后自己跑。它的应答从 `hs_ctl_on_state_word()` 来（状态词的旁听者），不是从落定回调来——请求不是在“一次操作结束”时结束的，而是在“排队的那次启动落地”时结束。所以：落地成 `started` → `DONE ok`；失败 → 那个单元自己的词；排队期间又来了一次 `stop`，启动被取消 → `FAILED the start was cancelled by a stop`。这条由 `hs_ctl_wait` 的 `queued` 位记下来：**挂载在飞的 `start` 不走这条路**，它的答案是那次 `mount(2)` 的结局（`mount-async.sh` 第 5 格两个客户端各拿 `ok`，就是这半边的边界）。
 - **状态变更只走 `hs_supervisor_start_with_deps` 与 `hs_supervisor_stop`**：客户端不能让服务进入管理器自己不会进入的状态，依赖传播对客户端自动生效。
 - **运行时加载与卸载（`load` / `unload`）**：`load` 只登记定义，绝不启动——启动是另一个动词，`load` + `start` 必须可以分别重试。`load` 走的是与启动期完全相同的 `hs_unit_load()`，所以控制面不会接受文件加载器拒绝的东西。每次加载/卸载后整张依赖图重算：迟到的单元可以补上别人缺的 `Gate=`。重算会把"由于依赖缺失判定的失败"复位——那是对图的一个结论，不是事实；文件补上之后依赖方必须能复活（`test-loading` 的 `missing-requirement-revives` 就是钉这个）。`unload` 只接受静止的服务（`stopped`、无 pid、无待重启/待启动/等待依赖/定时器），且没有任何别的单元还在 `Gate=`/`Reach=`/`Ask=` 里命名它，否则回 `still active` / `still required by another unit`，不做"顺手停掉"的惊喜。
 - **socket 权限 0600，路径默认 `/run/helmsman/control`**（`--control=PATH` 覆盖）。管理 socket 是 root 操作；组访问是部署决策，不做默认。
@@ -651,7 +653,7 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
   `EVENT <unit> <state> reason=<r> exit=<n> signal=<n>`；`unsubscribe` 退出订阅、连接回到"一问一答"。事件没有 id——它不回答任何请求，它只是发生。单位、状态、原因是固定词表（`starting`/`started`/`stopping`/`stopped`/`failed`，以及 `hs_stop_reason_name()` 的那几个），单元名不含空格，所以三者都不转义、客户端按空格切即可。
 - **只有状态迁移，没有日志**：能轮询的东西（`status`、`catlog`）不需要推；轮询不到"这一刻变了"才需要。日志增量是另一套语义（丢字节、按服务环形缓冲），真要做应该在 `catlog` 上加 `follow`，而不是让事件流兼职。
 - **`failed` 是派生词不是状态**：它的意思是"停着，且停的原因算失败"。订阅者因此不必知道 `hs_state_is_failed()` 那张表就能区分"它做完了"和"它倒了"。依赖失败导致没启动也是迁移，也发一行（`test-supervise` 的 `events` 用例钉住）。
-- **发源点只有一个**：`report_state()`——启动成功、exec 失败、退出、停止、依赖失败最后都汇到它。这是"订阅者听到的恰好等于日志里写的那一行"的原因，也是不会漏发/重发的保证。
+- **发源点只有一个**：`report_state()`——启动成功、exec 失败、退出、停止都汇到它。依赖失败那条从不经过 `report_state()`（`mark_failed()` 直接 `hs_service_announce()`），所以旁听者挂在 `announce()` 上而不是 `report_state()` 上：挂在后者会漏掉“从来没起来”的那一类，而那一类恰好是排队启动最可能的结局。这是"订阅者听到的恰好等于日志里写的那一行"的原因，也是不会漏发/重发的保证。
 - **应答走进每个连接的出队缓冲，不直接写 socket**：上一版是阻塞 `write()`，一个不读的客户端（`catlog` 打了半个终端就挂住、或订阅者睡死）能把 PID 1 卡在写系统调用里。现在 fd 是 `O_NONBLOCK`，回复与 `EVENT` 都 append 到每连接 8 KiB 的缓冲（`struct hs_ctl_out`），可写事件来了再冲刷；缓冲满 = 这个客户端不想读了，直接断开并记一条 warn，绝不为了它阻塞。
 - **缓冲是先紧后冲**：`hs_ctl_conn_send()` 在缓冲过一半时先冲刷一次再 append，所以一条几千字节的 `catlog` 不需要一次性装进队列——只有真正不读的客户端才会走到"满"。
 - **整行或没有**：append 只接受完整的一行，半行会让下一条回复接在别人后面。冲刷前的压缩只做一次 memmove，不做环形缓冲：8 KiB 里绕来绕去的复杂度换不来任何东西。
@@ -1276,7 +1278,7 @@ DST 的处理分两个方向，都是"墙钟说什么就做什么"：春季跳�
 
 **关机时不看 `LazyUnmount=`**：`hs_mount_unit_stop()` 的第二个参数是关机覆盖（`hs_service_mount_stop()` 在 `shutting_down` 时置真），`EBUSY` 上一律允许 `MNT_DETACH`。理由在 §11.4：写 `no` 的单元不能让整台机器卡在 EBUSY 上，而那时已经没人能改配置。走了懒路径的记为 `detached`，不是 `ok`——报告里"卸掉了"和"先脱开、引用消失后内核收尾"不是同一句话。
 
-**socket 和日志读的是挂载的词**：`hs_unit_state_name()` 把转移表的四个状态按 kind 读出来——`.mount`/`.swap` 是 `unmounted`/`mounting`/`mounted`/`unmounting`，其它 kind 仍旧是 `stopped`/`starting`/`started`/`stopping`。`status`、`list`、事件行和日志都走它，所以"日志说同一句话"这条还成立；转移表本身没动，这是读法，不是第二张表。`HS_MOUNT_OK` 的 reason 名是 `ok` 而不是 `mounted`：状态词已经说了 `mounted`，reason 再说一遍等于没说。`status <unit>` 这一行对 `.mount` 也就没有 `pid=`/`restarts=`：一个文件系统没有可 signal 的进程，也没有重启计数，把 `-1` 和 `0` 打出来是拿进程的词说"没在跑"，而它恰恰不是一个进程。行里留 `state`、`reason`、`install=` 三项，形状由 `hs_ctl_unit_line()` 一处决定（`test-control` 的 `unit-line` 两种形状并排钉住）。事件行同理：`EVENT srv-data.mount mounted reason=ok` 到 reason 就结束，没有 `exit=`/`signal=`——`struct hs_event` 的 `has_process` 是这件事唯一的来源（`hs_service_announce()` 按 kind 填，`hs_ctl_reply_event()` 按它选两种形状），所以"一个挂载报了个退出码"在线上是看不见的，而不是被读的人忽略。
+**socket 和日志读的是挂载的词**：`hs_unit_state_name()` 把转移表的四个状态按 kind 读出来——`.mount`/`.swap` 是 `unmounted`/`mounting`/`mounted`/`unmounting`，其它 kind 仍旧是 `stopped`/`starting`/`started`/`stopping`。`status`、`list`、事件行和日志都走它，所以"日志说同一句话"这条还成立；转移表本身没动，这是读法，不是第二张表。`HS_MOUNT_OK` 的 reason 名是 `ok` 而不是 `mounted`：状态词已经说了 `mounted`，reason 再说一遍等于没说。`status <unit>` 这一行对 `.mount` 也就没有 `pid=`/`restarts=`：一个文件系统没有可 signal 的进程，也没有重启计数，把 `-1` 和 `0` 打出来是拿进程的词说"没在跑"，而它恰恰不是一个进程。行里留 `state`、`reason`、`install=` 三项（等着的单元再追加 `wait="…"`，那是 `hs_service_wait()` 的同一个词），形状由 `hs_ctl_unit_line()` 一处决定（`test-control` 的 `unit-line` 两种形状并排钉住）。事件行同理：`EVENT srv-data.mount mounted reason=ok` 到 reason 就结束，没有 `exit=`/`signal=`——`struct hs_event` 的 `has_process` 是这件事唯一的来源（`hs_service_announce()` 按 kind 填，`hs_ctl_reply_event()` 按它选两种形状），所以"一个挂载报了个退出码"在线上是看不见的，而不是被读的人忽略。
 
 **`mounting` 和 `unmounting` 是状态词，不是事件**：状态机真的经过 `STARTING`/`STOPPING`——`hs_supervisor_start()` 第一步就是 `HS_EV_START`，所以这两个词不是空壳。但事件流只报落点（`started`/`stopped`/`failed`，与 service 同一条规矩），订阅者因此在线上看不到 `mounting`。这不是漏了一条事件：进入 `STARTING` 的那一刻 `reason` 还是上一代的，把 `reason=eperm` 挂到"正在挂"上，等于教读者把一次成功的重试读成失败。**内核调用搬进子进程之后这个窗口是真的**（`DeviceWait=` 或一个慢文件系统可以有几秒），`status` 和 `list` 在那期间读得到 `mounting`——`tests/integration/mount-async.sh` 就靠 `DeviceWait=` 撑开窗口来钉住这一点；事件流仍然只报落点，所以"开始了吗"要问 `status`，不是等一条事件。**service 的 `stopping` 反过来必须报**：按下 `stop` 的那一刻 `reason` 就已经是真的（`stop-requested`），没有"上一代的 reason"可以误导；而"它还在下去、花了多久"是客户端唯一问不到的东西——`status` 只在被问的那一瞬给一个词，事件流不给就永远补不回来。所以普通服务的停止路径在 `HS_EV_STOP` 之后立刻上报一次（日志与事件同一句），再由 reaped/超时/RunStop 的收尾报落点。这条缺口是另一个评审在同一批 CI 上顺带找到的：`status` 读运行时状态所以看起来一切正常，订阅者和日志却从 `started` 直接跳到 `stopped`。`tests/integration/subscribe.sh` 用一个忽略 SIGTERM 的单元撑开窗口钉住它（两个订阅者都要收到、顺序要对、日志要有同一句），`test-announce` 的 `events` 则钉住三条连报（`started`→`stopping`→`stopped`）；`mutate-round7.py` 的两条变异把"不上报"和"给 mount 也上报"都判红。`unmounting` 仍只出现在强制关机路径上：那一路先把每个单元写进 `STOPPING` 再发信号，那条事件说的是"它正在下去"，本身就是要说的话。
 

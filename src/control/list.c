@@ -72,6 +72,25 @@ const char *hs_ctl_state_word(const struct hs_service *svc)
     return hs_unit_state_name(svc->cfg.kind, svc->rt.state);
 }
 
+/* One field value, quoted: whitespace inside a field would break the shape of
+ * the line, and a quote inside a quote would need an escaping rule no reader
+ * of this line implements. A space and a single quote keep both promises. */
+static size_t quote_into(char *out, size_t cap, const char *text)
+{
+    size_t j = 0;
+    const char *p;
+
+    for (p = text; *p && j + 1 < cap; p++)
+        if (*p == '"')
+            out[j++] = '\'';
+        else if (*p == '\n' || *p == '\t')
+            out[j++] = ' ';
+        else
+            out[j++] = *p;
+    out[j] = '\0';
+    return j;
+}
+
 /* The one line `status` answers with for a single unit. A file system has no
  * pid and no restart count, so printing them as -1 and 0 says "not running"
  * in the words of a process -- which is the one thing a mount is not. Kept as
@@ -81,40 +100,39 @@ void hs_ctl_unit_line(const struct hs_service *svc, const char *install,
                       char *buf, size_t cap)
 {
     size_t used;
+    enum hs_wait wait = hs_service_wait(svc);
+    char field[96] = "";
+    char word[64];
+
+    /* A unit that is stopped because it is waiting says nothing about why:
+     * "stopped" is the same word whether the gate is unmet, a conflict is up,
+     * or the previous generation is still going down. Appended only when there
+     * is something to say, so every field before it keeps its position. */
+    if (wait != HS_WAIT_NONE &&
+        quote_into(word, sizeof(word), hs_service_wait_word(wait)) > 0)
+        (void)snprintf(field, sizeof(field), " wait=\"%s\"", word);
 
     if (svc->cfg.kind == HS_UNIT_MOUNT) {
-        (void)snprintf(buf, cap, "%s %s %s install=%s", svc->name,
+        (void)snprintf(buf, cap, "%s %s %s install=%s%s", svc->name,
                        hs_ctl_state_word(svc),
                        hs_mount_reason_name(svc->mount_reason),
-                       install ? install : "unknown");
+                       install ? install : "unknown", field);
         return;
     }
     used = (size_t)snprintf(buf, cap,
-                            "%s %s %s pid=%ld restarts=%u install=%s",
+                            "%s %s %s pid=%ld restarts=%u install=%s%s",
                             svc->name, hs_ctl_state_word(svc),
                             hs_stop_reason_name(svc->rt.reason), (long)svc->pid,
-                            svc->rt.restarts, install ? install : "unknown");
+                            svc->rt.restarts, install ? install : "unknown",
+                            field);
     /* Description= is the one line the unit file wrote for a human, and until
      * now nothing ever read it: the help text promised `status` would show it
      * and the line had no place for it. Appended, so every field before it
      * keeps its position. */
     if (svc->cfg.description && used < cap) {
         char desc[HS_SERVICE_NAME_MAX * 2];
-        size_t j = 0;
-        const char *p;
 
-        for (p = svc->cfg.description; *p && j + 1 < sizeof(desc); p++)
-            /* Whitespace inside a field value has to be quoted, and a quote
-             * inside a quote would need an escaping rule no reader of this
-             * line implements: a space and a single quote keep the shape. */
-            if (*p == '"')
-                desc[j++] = '\'';
-            else if (*p == '\n' || *p == '\t')
-                desc[j++] = ' ';
-            else
-                desc[j++] = *p;
-        desc[j] = '\0';
-        if (j > 0)
+        if (quote_into(desc, sizeof(desc), svc->cfg.description) > 0)
             (void)snprintf(buf + used, cap - used, " desc=\"%s\"", desc);
     }
 }

@@ -172,10 +172,17 @@ struct hs_supervisor {
     void (*settled)(struct hs_supervisor *sup, struct hs_service *svc,
                     void *user);
     void *settled_user;
+    /* Called after every reported word, which is a weaker promise than the
+     * settle above and a different one: a start held behind a stop ends at the
+     * first word that is not "still on its way", not at the end of one
+     * operation. Same owner, same optionality. */
+    void (*state_word)(struct hs_supervisor *sup, struct hs_service *svc,
+                       void *user);
+    void *state_word_user;
 };
 
 /* Defined in supervise.c: tell subscribers a service changed state. */
-void hs_service_announce(const struct hs_service *svc, bool failed);
+void hs_service_announce(struct hs_service *svc, bool failed);
 
 /* Defined in dirs.c. */
 int hs_dirs_prepare(struct hs_supervisor *sup, struct hs_service *svc);
@@ -189,7 +196,7 @@ void hs_dirs_maybe_teardown(struct hs_service *svc);
 /* Defined in supervise.c: drop a service's restart timer, and tell subscribers
  * it changed state. Both are used by the shutdown pass in stop-all.c. */
 void hs_supervisor_disarm_restart(struct hs_service *svc);
-void hs_supervisor_report_state(const struct hs_service *svc);
+void hs_supervisor_report_state(struct hs_service *svc);
 /* Defined in supervise.c: tell a waiting client that a unit settled. */
 void hs_supervisor_unit_settled(struct hs_service *svc);
 

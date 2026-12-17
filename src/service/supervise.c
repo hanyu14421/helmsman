@@ -268,6 +268,15 @@ void hs_supervisor_set_settled_sink(struct hs_supervisor *sup,
     sup->settled_user = fn ? user : NULL;
 }
 
+void hs_supervisor_set_state_sink(struct hs_supervisor *sup,
+                                  hs_state_word_fn fn, void *user)
+{
+    if (!sup)
+        return;
+    sup->state_word = fn;
+    sup->state_word_user = fn ? user : NULL;
+}
+
 void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
 {
     if (!sup)
@@ -289,27 +298,36 @@ void hs_supervisor_set_quit_when_idle(struct hs_supervisor *sup, bool on)
  * "failed" is derived, not a state: stopped, and stopped for a reason that is
  * a failure. Subscribers get that word so they do not need the reason table.
  */
-void hs_service_announce(const struct hs_service *svc, bool failed)
+void hs_service_announce(struct hs_service *svc, bool failed)
 {
     struct hs_event ev;
 
-    if (!svc->sup || !svc->sup->publish)
+    if (!svc->sup)
         return;
-    ev.kind = HS_EVENT_STATE;
-    ev.unit = svc->name;
-    ev.state = failed ? "failed"
-                      : hs_unit_state_name(svc->cfg.kind, svc->rt.state);
-    /* A .mount unit's reason is the mount's, not the stop's: "why did this
-     * fail" is answered by an errno from mount(2), and hs_stop_reason has no
-     * value for that. */
-    ev.reason = svc->cfg.kind == HS_UNIT_MOUNT
-                    ? hs_mount_reason_name(svc->mount_reason)
-                    : hs_stop_reason_name(svc->rt.reason);
-    /* A mount is not a process that ended: it has no exit code to report. */
-    ev.has_process = svc->cfg.kind != HS_UNIT_MOUNT;
-    ev.exit_code = svc->rt.last.exit_code;
-    ev.term_signal = svc->rt.last.term_signal;
-    svc->sup->publish(svc->sup->publish_user, &ev);
+    if (svc->sup->publish) {
+        ev.kind = HS_EVENT_STATE;
+        ev.unit = svc->name;
+        ev.state = failed ? "failed"
+                          : hs_unit_state_name(svc->cfg.kind, svc->rt.state);
+        /* A .mount unit's reason is the mount's, not the stop's: "why did this
+         * fail" is answered by an errno from mount(2), and hs_stop_reason has
+         * no value for that. */
+        ev.reason = svc->cfg.kind == HS_UNIT_MOUNT
+                        ? hs_mount_reason_name(svc->mount_reason)
+                        : hs_stop_reason_name(svc->rt.reason);
+        /* A mount is not a process that ended: it has no exit code. */
+        ev.has_process = svc->cfg.kind != HS_UNIT_MOUNT;
+        ev.exit_code = svc->rt.last.exit_code;
+        ev.term_signal = svc->rt.last.term_signal;
+        svc->sup->publish(svc->sup->publish_user, &ev);
+    }
+    /* After the word has gone out, never before: a subscriber that reacts to
+     * it must not be looking at a client that was answered first. This is also
+     * the one place a dependency failure that never ran a process becomes
+     * visible, which is why the control plane listens here and not at
+     * report_state(): that one is not on that path. */
+    if (svc->sup->state_word)
+        svc->sup->state_word(svc->sup, svc, svc->sup->state_word_user);
 }
 
 /* A unit that was waiting for something outside the manager has its answer:
@@ -322,7 +340,7 @@ void hs_supervisor_unit_settled(struct hs_service *svc)
         svc->sup->settled(svc->sup, svc, svc->sup->settled_user);
 }
 
-void hs_supervisor_report_state(const struct hs_service *svc)
+void hs_supervisor_report_state(struct hs_service *svc)
 {
     bool failed = hs_state_is_failed(&svc->rt);
 

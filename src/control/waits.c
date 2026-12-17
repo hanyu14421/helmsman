@@ -22,7 +22,7 @@
 
 struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
                                     unsigned long id, const char *unit,
-                                    enum hs_ctl_wait_want want)
+                                    enum hs_ctl_wait_want want, bool queued)
 {
     size_t i;
 
@@ -33,6 +33,7 @@ struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
         ctl->waits[i].c = c;
         ctl->waits[i].id = id;
         ctl->waits[i].want = want;
+        ctl->waits[i].queued = queued;
         (void)snprintf(ctl->waits[i].unit, sizeof(ctl->waits[i].unit), "%s",
                        unit);
         return &ctl->waits[i];
@@ -70,6 +71,47 @@ void hs_ctl_drop_waits(struct hs_control *ctl, const struct conn *c)
             ctl->waits[i].used = false;
             ctl->waits[i].c = NULL;
         }
+    }
+}
+
+/*
+ * The word a start that was queued behind a stop is waiting for.
+ *
+ * Held from the state sink rather than the settle sink, because the request
+ * does not end when one operation ends: the stop ends, the queued start begins,
+ * and only then does the answer exist. Two words mean "not yet": `starting`
+ * (an attempt is in flight) and `stopping` (the generation in front is still
+ * there), plus start_pending itself, which is the request not having begun.
+ * Everything else is an answer: `started` is ok, `failed` is the unit's own
+ * reason, and a plain `stopped` reached by a stop that arrived after the
+ * request is that stop cancelling it -- which is not ok, and must not read as
+ * one.
+ */
+void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
+                          void *user)
+{
+    struct hs_control *ctl = user;
+    size_t i;
+
+    (void)sup;
+    for (i = 0; i < HS_CTL_MAX_CONNS; i++) {
+        struct hs_ctl_wait *w = &ctl->waits[i];
+        char why[HS_CTL_LINE_MAX];
+        bool ok;
+
+        if (!w->used || w->want != HS_CTL_WAIT_START ||
+            strcmp(w->unit, svc->name) != 0)
+            continue;
+        if (svc->start_pending || svc->rt.state == HS_SVC_STARTING ||
+            svc->rt.state == HS_SVC_STOPPING)
+            continue;
+        if (w->queued && svc->rt.state == HS_SVC_STOPPED &&
+            svc->stop_requested && !hs_state_is_failed(&svc->rt)) {
+            wait_answer(ctl, w, false, "the start was cancelled by a stop");
+            continue;
+        }
+        ok = hs_ctl_start_ok(svc, 0, why, sizeof(why));
+        wait_answer(ctl, w, ok, ok ? "ok" : why);
     }
 }
 

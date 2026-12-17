@@ -318,6 +318,52 @@ static void restart_forced_decision(void)
     hs_service_config_free(&cfg);
 }
 
+/* A start that never produced a process is still a start that failed, and
+ * `Restart=` is what retries it: the three ways a unit can fail before its main
+ * process exists (a preparation step, exec(2), the start budget) are failure
+ * reasons like any other, so on-failure retries them and `no` does not. This is
+ * the whole of "retry": there is no separate retry key, because a retry of a
+ * start and a restart of a service are the same question -- "should this be
+ * attempted again" -- asked one generation earlier. */
+static void retries_a_start_that_never_ran(void)
+{
+    static const enum hs_stop_reason never_ran[] = {
+        HS_STOP_EXECFAILED,  /* RunBefore=, exec(2), the fork itself */
+        HS_STOP_STARTFAILED, /* the start budget ran out */
+        HS_STOP_TIMEDOUT,    /* ... and the child was killed for it */
+    };
+    struct hs_service_config cfg;
+    struct hs_svc_runtime rt;
+    size_t i;
+
+    hs_service_config_init(&cfg);
+    cfg.restart = HS_RESTART_ON_FAILURE;
+    hs_svc_runtime_init(&rt);
+    rt.state = HS_SVC_STOPPED;
+
+    for (i = 0; i < HS_ARRAY_LEN(never_ran); i++) {
+        rt.reason = never_ran[i];
+        rt.restarts = 0;
+        HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NOW);
+    }
+
+    /* `no` means one attempt, however it ended. */
+    cfg.restart = HS_RESTART_NO;
+    for (i = 0; i < HS_ARRAY_LEN(never_ran); i++) {
+        rt.reason = never_ran[i];
+        HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_NONE);
+    }
+
+    /* And the bound is the same counter the crash loop uses: a preparation
+     * that fails the same way every time gives up instead of spinning. */
+    cfg.restart = HS_RESTART_ON_FAILURE;
+    cfg.restart_limit = 2;
+    rt.reason = HS_STOP_EXECFAILED;
+    rt.restarts = 2;
+    HS_EQ_I64(hs_state_restart_decision(&rt, &cfg), HS_RESTART_GIVE_UP);
+    hs_service_config_free(&cfg);
+}
+
 int main(int argc, char **argv)
 {
     const struct hs_test_case cases[] = {
@@ -330,6 +376,7 @@ int main(int argc, char **argv)
         { "kill-signal", kill_signal },
         { "restart-policy-honours-the-set", restart_policy_honours_the_set },
         { "restart-forced-decision", restart_forced_decision },
+        { "retries-a-start-that-never-ran", retries_a_start_that_never_ran },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

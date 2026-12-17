@@ -117,25 +117,42 @@ grep -q "grumpy.service: restarting" "$wrk/mgr.log" &&
     fail "a requested stop was restarted"
 
 # A start that arrives while the unit is still going down is a request that
-# has not happened yet: the flag start_pending keeps it, the stop finishes, and
-# then the start runs. What it must not be is a reply of "ok" -- that answer was
-# given on behalf of a start that had not been attempted, and if the queued
-# start failed on its own gate the client had already been told it worked.
+# has not happened yet: start_pending keeps it, the stop finishes, and then the
+# start runs. Two things must be true of the answer, and they are two different
+# cells:
+#
+#   a. it must not come before the start it describes -- "ok" while the unit is
+#      still stopping was a promise made on behalf of an attempt that had not
+#      been made, and the queued start can still fail on its own gate;
+#   b. if a stop arrives after the request, the request is cancelled, and the
+#      answer has to say that rather than report the stop as a success.
 "$ctl" --socket="$ctl_sock" start patient.service >/dev/null 2>&1 ||
     fail "starting patient failed"
 wait_state "patient.service=started"
 "$ctl" --socket="$ctl_sock" stop patient.service >/dev/null 2>&1 ||
     fail "stopping patient failed"
 wait_state "patient.service=stopping"
-if out=$("$ctl" --socket="$ctl_sock" start patient.service 2>&1); then
-    fail "a start behind a stop was answered ok: $out"
+# Synchronous on purpose: this call is the wait. If it returned before the
+# queued start landed, the list right behind it would still say `stopping`.
+"$ctl" --socket="$ctl_sock" start patient.service >/dev/null 2>&1 ||
+    fail "the start behind a stop never landed"
+"$ctl" --socket="$ctl_sock" list >"$wrk/list" 2>&1 || fail "list failed"
+grep -q "patient.service=started" "$wrk/list" ||
+    fail "the reply came before the unit was up: $(cat "$wrk/list")"
+
+# b. the same request, cancelled by the stop that comes after it.
+"$ctl" --socket="$ctl_sock" stop patient.service >/dev/null 2>&1 ||
+    fail "stopping patient failed"
+wait_state "patient.service=stopping"
+"$ctl" --socket="$ctl_sock" start patient.service >"$wrk/queued" 2>&1 &
+queued=$!
+sleep 0.1
+"$ctl" --socket="$ctl_sock" stop patient.service >/dev/null 2>&1 || true
+if wait "$queued"; then
+    fail "a queued start cancelled by a stop was answered ok: $(cat "$wrk/queued")"
 fi
-case $out in
-*"waiting for a stop to finish"*) ;;
-*) fail "the queue behind a stop has no word of its own: $out" ;;
-esac
-# And it is a queue, not a refusal: the start runs when the stop it is behind
-# has finished, without anyone asking twice.
-wait_state "patient.service=started"
+grep -q "cancelled by a stop" "$wrk/queued" ||
+    fail "a cancelled start reported something else: $(cat "$wrk/queued")"
+wait_state "patient.service=stopped"
 
 echo "stop-restart: ok"

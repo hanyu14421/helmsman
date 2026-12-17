@@ -229,6 +229,14 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
     rc = hs_supervisor_start_with_deps(ctl->sup, svc);
     if (rc == -EINPROGRESS)
         return -EINPROGRESS;
+    /* Queued behind a stop. The request exists and will run by itself when the
+     * generation in front of it is gone -- but nothing has been attempted yet,
+     * so there is no answer to give. Holding the connection is what makes
+     * `start` mean "it is up" instead of "somebody wrote it down": the reply
+     * arrives from hs_ctl_on_state_word() when the queued start lands, fails,
+     * or is cancelled by a stop that came after it. */
+    if (rc == -EBUSY && svc->start_pending)
+        return -EINPROGRESS;
     if (!hs_ctl_start_ok(svc, rc, why, whycap))
         return rc < 0 ? rc : -EPERM;
     return 0;
@@ -337,9 +345,15 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         src = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
 
         if (src == -EINPROGRESS) {
-            /* The kernel call is in a child: hold the connection, and answer
-             * from the settle callback. n stays 0, so nothing is sent now. */
-            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START))
+            /* Either the kernel call is in a child -- hold the connection and
+             * answer from the settle callback -- or the request was queued
+             * behind a stop, and is answered from the unit's words. Which one
+             * it is has to be recorded now: by the time the answer exists,
+             * start_pending is gone either way. */
+            struct hs_service *held = hs_supervisor_find(ctl->sup, req.arg);
+
+            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START,
+                                  held && held->start_pending))
                 n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                         "too many waits in flight");
             break;
@@ -376,7 +390,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                                              ? HS_CTL_WAIT_RESTART
                                              : HS_CTL_WAIT_STOP;
 
-            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, want))
+            if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, want, false))
                 n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                         "too many waits in flight");
             break;
@@ -385,7 +399,9 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             int drc = hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
 
             if (drc == -EINPROGRESS) {
-                if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START))
+                if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg,
+                                      HS_CTL_WAIT_START,
+                                      svc->start_pending))
                     n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                             "too many waits in flight");
                 break;

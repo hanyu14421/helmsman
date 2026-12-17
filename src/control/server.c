@@ -521,6 +521,10 @@ of resources, which the caller reports and does not retry differently. */
     ctl->listen_fd = fd;
     hs_supervisor_set_event_sink(sup, publish, ctl);
     hs_supervisor_set_settled_sink(sup, hs_ctl_on_settled, ctl);
+    /* The same connection table, a different promise: a start queued behind a
+     * stop is answered from the unit's words, not from the end of one
+     * operation. */
+    hs_supervisor_set_state_sink(sup, hs_ctl_on_state_word, ctl);
     *out = ctl;
     return 0;
 }
@@ -531,6 +535,7 @@ void hs_control_close(struct hs_control *ctl)
         return;
     hs_supervisor_set_event_sink(ctl->sup, NULL, NULL);
     hs_supervisor_set_settled_sink(ctl->sup, NULL, NULL);
+    hs_supervisor_set_state_sink(ctl->sup, NULL, NULL);
     while (ctl->nconns > 0)
         drop_conn(ctl, ctl->conns[ctl->nconns - 1]);
     if (ctl->listen_fd >= 0) {

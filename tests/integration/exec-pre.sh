@@ -72,6 +72,20 @@ RunBefore=/bin/sh -c 'sleep 30'
 Run=/bin/sh -c 'echo leaked >>$wrk/mark2'
 UNIT2
 
+# A preparation that fails is a start that failed, so Restart= is what retries
+# it: there is no separate retry key, and the same counter that bounds a crash
+# loop bounds this one. `broken.service` above has no Restart=, and stays down.
+cat >"$units/retrying.service" <<UNIT5
+[Service]
+Ready=spawn
+Restart=on-failure
+RestartSec=20ms
+RestartLimit=2
+RunBefore=/bin/sh -c 'echo attempt >>$wrk/mark5'
+RunBefore=/bin/false
+Run=/bin/sh -c 'echo leaked >>$wrk/mark5'
+UNIT5
+
 # The start budget covers the preparation too: a command that never returns
 # must not hold STARTING forever, and the service it was preparing for must
 # never appear.
@@ -154,5 +168,18 @@ grep -q "ignored SIGTERM" "$wrk/mgr.log" ||
 # The record names the reason rather than a bare failure.
 grep -q "RunBefore exited" "$wrk/mgr.log" ||
     fail "the failed preparation was not reported"
+
+# The retry rule, end to end: attempts stop at the limit, the main process
+# never runs, and the unit ends failed rather than starting anyway.
+wait_state "retrying.service=failed"
+attempts=$(grep -c attempt "$wrk/mark5" 2>/dev/null || true)
+[ "$attempts" = "3" ] ||
+    fail "a failed preparation was attempted $attempts time(s), not three (first + two retries)"
+grep -q "giving up after 2 restart(s)" "$wrk/mgr.log" ||
+    fail "the retry limit did not end the attempts"
+grep -q leaked "$wrk/mark5" &&
+    fail "the main process ran under a preparation that never succeeded"
+grep -q "broken.service: restarting" "$wrk/mgr.log" &&
+    fail "a unit with no Restart= was retried"
 
 echo "exec-pre: ok"

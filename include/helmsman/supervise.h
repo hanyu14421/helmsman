@@ -355,6 +355,24 @@ typedef void (*hs_settled_fn)(struct hs_supervisor *sup,
                               struct hs_service *svc, void *user);
 void hs_supervisor_set_settled_sink(struct hs_supervisor *sup,
                                     hs_settled_fn fn, void *user);
+
+/*
+ * Called for every word a unit reports -- started, stopped, failed, mounted --
+ * right after it has been logged and published. Deliberately not the settle
+ * sink above: "the operation you asked for is over" and "the unit just said
+ * something" are two different moments, and a .mount answers its stop at the
+ * second one while a start that was queued behind a stop answers at the first
+ * one that is not "still on its way".
+ *
+ * The control plane uses it for exactly that: a `start` that found the unit
+ * stopping is held, and answered from here when the queued start lands or
+ * dies. Nothing else needs the words, so a manager without a control plane
+ * never registers one.
+ */
+typedef void (*hs_state_word_fn)(struct hs_supervisor *sup,
+                                 struct hs_service *svc, void *user);
+void hs_supervisor_set_state_sink(struct hs_supervisor *sup,
+                                  hs_state_word_fn fn, void *user);
 void hs_supervisor_free(struct hs_supervisor *sup);
 
 struct hs_service *hs_service_create(struct hs_supervisor *sup, const char *name);

@@ -36,6 +36,12 @@ struct hs_ctl_wait {
     unsigned long id;
     char unit[HS_CTL_ARG_MAX];
     enum hs_ctl_wait_want want;
+    /* This start was queued behind a stop when it was held: nothing had been
+     * attempted yet, so the word that ends the hold is not the answer to an
+     * attempt -- and a stop that arrives after it cancels the request rather
+     * than being part of it. A start that was already inside its mount(2) has
+     * this false: its answer is whatever the attempt ended with. */
+    bool queued;
 };
 
 struct hs_control {
@@ -82,12 +88,18 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
  * table is full, which is a refusal, not a silence. */
 struct hs_ctl_wait *hs_ctl_wait_hold(struct hs_control *ctl, struct conn *c,
                                      unsigned long id, const char *unit,
-                                     enum hs_ctl_wait_want want);
+                                     enum hs_ctl_wait_want want, bool queued);
 
 /* Defined in waits.c: the supervisor's settled sink, registered while the
  * control plane is open. */
 void hs_ctl_on_settled(struct hs_supervisor *sup, struct hs_service *svc,
                        void *user);
+
+/* Defined in waits.c: the state sink, for the answer a start behind a stop is
+ * owed. Fires on every word a unit says and answers only the ones that are an
+ * answer. */
+void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
+                          void *user);
 
 int hs_ctl_conn_send(struct hs_control *ctl, struct conn *c, const char *buf,
                      size_t len);

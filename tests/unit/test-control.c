@@ -72,6 +72,30 @@ static void test_unit_line(void)
     hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
     HS_EQ_STR(line, "app.service started normal pid=0 restarts=0 install=enabled "
                     "desc=\"The 'web' front end\"");
+
+    /* A unit that is stopped because it is waiting says so: "stopped" alone
+     * cannot tell an unmet gate from a conflict from a generation that is
+     * still going down, and those are three different things to go and fix.
+     * The field is appended only when there is something to say, so every
+     * position before it is unchanged. */
+    memset(&svc, 0, sizeof(svc));
+    (void)snprintf(svc.name, sizeof(svc.name), "%s", "app.service");
+    svc.cfg.kind = HS_UNIT_SERVICE;
+    svc.rt.state = HS_SVC_STOPPED;
+    svc.rt.reason = HS_STOP_NORMAL;
+    svc.waiting_deps = true;
+    hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
+    HS_EQ_STR(line, "app.service stopped normal pid=0 restarts=0 install=enabled "
+                    "wait=\"waiting for dependencies\"");
+
+    /* A start queued behind a stop outranks the two graph reasons, and it is
+     * the one the operator can only wait out. */
+    svc.waiting_deps = false;
+    svc.waiting_conflicts = true;
+    svc.start_pending = true;
+    hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
+    HS_EQ_STR(line, "app.service stopped normal pid=0 restarts=0 install=enabled "
+                    "wait=\"waiting for a stop to finish\"");
 }
 
 /* One request, one reason. The three marks a start leaves -- queued behind a
