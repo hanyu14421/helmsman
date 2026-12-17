@@ -36,7 +36,7 @@ MUTATIONS = [
         "src/service/units.c",
         "            grew += pull_in_cfg(sup, dirs, &sup->templates[i].cfg);",
         "            grew += 0;",
-        "template-deps.sh",
+        "template-deps.sh+template-storm.sh",
     ),
     (
         # A dependency that failed leaves its waiters waiting forever instead
@@ -123,10 +123,14 @@ def main():
                     why = first_failure(res.stdout, res.stderr)
                     return True, f"{os.path.basename(test)}: {why}"
             return False, ""
-        res = run(["sh", "tests/integration/" + script, manager, ctl])
-        if res.returncode != 0:
-            why = first_failure(res.stdout, res.stderr)
-            return True, f"{script}: {why}"
+        # A "+" joins several judges: the shape of one instance's closure and
+        # what eight instances do with the same missing dependency are two
+        # facts, and a mutation that hides the dependency has to fail both.
+        for one in script.split("+"):
+            res = run(["sh", "tests/integration/" + one, manager, ctl])
+            if res.returncode != 0:
+                why = first_failure(res.stdout, res.stderr)
+                return True, f"{one}: {why}"
         return False, ""
 
     try:

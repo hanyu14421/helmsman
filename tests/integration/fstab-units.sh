@@ -43,7 +43,7 @@ cleanup() {
     # A mount point the test made itself is the test's to take down, whatever
     # the manager did with the unit.
     if [ "${made:-0}" = 1 ]; then
-        umount "$mp" 2>/dev/null || true
+        drop_tmpfs "$mp" || true
     fi
     rm -rf "$wrk"
 }
@@ -86,6 +86,37 @@ mid=""
 mp=""
 fstype=""
 what=""
+# make_tmpfs <path> -- mount(2) without assuming a mount(8) exists. chimera
+# ships no util-linux, and that is the whole reason this is here: the job that
+# proved every other distro adopts a mount point was the one that could not
+# make one. ctypes.CDLL(None) is whatever libc the test's python is linked
+# against, glibc or musl, so the call is the same on both.
+make_tmpfs() {
+    if command -v mount >/dev/null 2>&1 &&
+        mount -t tmpfs tmpfs "$1" 2>/dev/null; then
+        return 0
+    fi
+    python3 - "$1" <<'MOUNT' 2>/dev/null
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+rc = libc.mount(b"tmpfs", os.fsencode(sys.argv[1]), b"tmpfs", 0,
+                b"size=1m,mode=755")
+sys.exit(0 if rc == 0 else 1)
+MOUNT
+}
+
+# drop_tmpfs <path> -- the same, for the teardown.
+drop_tmpfs() {
+    if command -v umount >/dev/null 2>&1 && umount "$1" 2>/dev/null; then
+        return 0
+    fi
+    python3 - "$1" <<'UMOUNT' 2>/dev/null
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+sys.exit(0 if libc.umount2(os.fsencode(sys.argv[1]), 0) == 0 else 1)
+UMOUNT
+}
+
 take() { # $1: a pattern the mount point has to match
     while read -r c_mid c_mp c_type c_what; do
         [ -d "$c_mp" ] || continue
@@ -106,7 +137,7 @@ take '/tmp/*' || true
 if [ -z "$mp" ]; then
     mp=$wrk/adopt
     mkdir -p "$mp" || fail "cannot create $mp"
-    if mount -t tmpfs tmpfs "$mp" 2>/dev/null; then
+    if make_tmpfs "$mp"; then
         made=1
         fstype=tmpfs
         what=tmpfs
@@ -116,7 +147,8 @@ if [ -z "$mp" ]; then
         take '*' || true
     fi
 fi
-[ -n "$mp" ] || fail "no mount point to adopt on this host, and no privilege to make one"
+[ -n "$mp" ] ||
+    fail "no mount point to adopt on this host (uid $(id -u), mount(8) $(command -v mount || echo missing))"
 [ -n "$mid" ] || fail "cannot read the mount id of $mp"
 [ -n "$what" ] || what=none
 mpname=$(printf '%s' "$mp" | sed 's|^/||; s|/|-|g')

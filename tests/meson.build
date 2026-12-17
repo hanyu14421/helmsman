@@ -54,6 +54,7 @@ test_sources = files(
   'integration/pull-in.sh',
   'integration/closure.sh',
   'integration/template-deps.sh',
+  'integration/template-storm.sh',
   'integration/gate-stress.sh',
   'integration/mask-lifecycle.sh',
   'integration/ordering.sh',
@@ -263,6 +264,12 @@ test('template-deps',
   find_program('integration/template-deps.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
+  suite: 'integration')
+
+test('template-storm',
+  find_program('integration/template-storm.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
   suite: 'integration')
 
 test('gate-stress',
