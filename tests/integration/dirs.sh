@@ -41,6 +41,21 @@ wait_state() {
     fail "$1 did not reach $2; it is '$s'"
 }
 
+# "stopped" is announced before RunStopPost= runs -- the cleanup is the tail
+# of the stop, and nobody waits for it (DESIGN 10.0.0).  So a cell that wants
+# to see what the cleanup did has to wait for the cleanup, not for the state:
+# under a loaded machine the fork/exec alone is wider than the gap the state
+# change leaves behind.
+wait_for() {
+    n=0
+    while [ "$n" -lt 100 ]; do
+        eval "$1" && return 0
+        n=$((n + 1))
+        sleep 0.05
+    done
+    return 1
+}
+
 run=$wrk/run
 state=$wrk/state
 cache=$wrk/cache
@@ -76,7 +91,7 @@ Ready=spawn
 AtBoot=no
 RuntimeDirectory=late
 Run=/bin/sh -c 'trap "exit 0" TERM; while :; do sleep 1; done'
-RunStopPost=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >$wrk/late.seen'
+RunStopPost=/bin/sh -c 'd=\${RUNTIME_DIRECTORY%%:*}; test -d "\$d" && : >$wrk/late.seen; n=0; while [ ! -e $wrk/late.go ] && [ "\$n" -lt 100 ]; do n=\$((n + 1)); sleep 0.05; done'
 UNIT
 # The two link units are loaded when the manager starts, so they exist already.
 cat >"$units/evil.service" <<UNIT
@@ -183,8 +198,15 @@ wait_state late.service started
 [ -d "$run/late" ] || fail "6: $run/late was not created"
 "$ctl" --socket="$wrk/ctl.sock" stop late.service >/dev/null || fail "6: stop"
 wait_state late.service stopped
-[ -f "$wrk/late.seen" ] || fail "6: RunStopPost= did not see its directory"
-[ -e "$run/late" ] && fail "6: the runtime directory outlived RunStopPost="
+wait_for '[ -f "$wrk/late.seen" ]' ||
+    fail "6: RunStopPost= did not see its directory"
+# The cleanup is parked (it waits for late.go), so "the directory is still
+# there" is a fact about the manager, not about how fast this script runs: a
+# removal that did not wait for RunStopPost= would have taken it away by now.
+[ -d "$run/late" ] || fail "6: the runtime directory went before RunStopPost="
+: >"$wrk/late.go"
+wait_for '[ ! -e "$run/late" ]' ||
+    fail "6: the runtime directory outlived RunStopPost="
 
 # 7: a symlink planted in the middle of a name is not followed. Creating
 #    evil/sub would land outside the root, so the level below the link must not
