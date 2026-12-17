@@ -37,6 +37,18 @@ bool hs_value_limit(const char *text, int64_t *out);
  * lookup time, where the line number is gone. */
 bool hs_value_unit_name_ok(const char *name);
 
+/* Refuse the spellings this manager cannot mean: a leading '-' (error), "%%"
+ * (error), and a single "%x" / "$x" (warning: it is an ordinary argument here,
+ * and systemd would have expanded it). `lineno` is always 0 -- these run after
+ * the section walk, where the line is no longer known; the key name is what
+ * the operator needs. */
+void hs_unit_check_dialect(const char *key, const char *line,
+                           struct hs_diag_list *diags);
+
+/* The same over one list key's lines (ExecStartPre= and friends). */
+void hs_unit_check_lines(const char *key, const struct hs_strvec *vec,
+                         struct hs_diag_list *diags);
+
 /* True when this field's value is a list of unit names. */
 bool hs_field_names_units(const struct hs_field *field);
 

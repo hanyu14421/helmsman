@@ -22,6 +22,49 @@
 #include <stdio.h>
 #include <string.h>
 
+/* What a successful `load` owes the operator besides "loaded".
+ *
+ * Two things were invisible here: the warnings a unit produced (a repeated
+ * single-value key is a WARN, and the last value silently wins), and a
+ * dependency ring the link pass found (the log line is written once, and the
+ * reply said only "loaded"). Both fit in the same line as the verdict, because
+ * a control client prints it verbatim. */
+void hs_ctl_format_load_reply(const struct hs_supervisor *sup,
+                              const struct hs_diag_list *diags, char *buf,
+                              size_t cap, const char *name)
+{
+    const char *cycle = hs_supervisor_cycle(sup);
+    size_t warn = 0;
+    size_t more = 0;
+    size_t i;
+    int n;
+
+    n = snprintf(buf, cap, "loaded %s", name);
+    if (n < 0 || (size_t)n >= cap)
+        return;
+    for (i = 0; i < diags->count; i++) {
+        const struct hs_diag *d = &diags->items[i];
+
+        if (d->severity != HS_DIAG_WARN)
+            continue;
+        if (warn++ > 0) {
+            more++;
+            continue;
+        }
+        n += snprintf(buf + n, cap - (size_t)n, " (warning: %s", d->message);
+        if (d->hint[0] != '\0')
+            n += snprintf(buf + n, cap - (size_t)n, " (%s)", d->hint);
+        n += snprintf(buf + n, cap - (size_t)n, ")");
+    }
+    if (more > 0)
+        n += snprintf(buf + n, cap - (size_t)n, " and %zu more warning(s)",
+                      more);
+    if (cycle[0] != '\0')
+        (void)snprintf(buf + n, cap - (size_t)n,
+                       " (dependency cycle: %s)", cycle);
+}
+
+
 const char *hs_ctl_state_word(const struct hs_service *svc)
 {
     if (svc->rt.state == HS_SVC_STOPPED && hs_state_is_failed(&svc->rt))

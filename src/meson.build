@@ -79,6 +79,7 @@ core_sources = files(
   'unit/graph.c',
   'unit/ini.c',
   'unit/install.c',
+  'unit/dialect.c',
   'unit/load.c',
   'unit/kind.c',
   'unit/value.c',

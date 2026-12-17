@@ -82,6 +82,19 @@ static void print_fields(void)
             break;
         }
         printf("\n    %s\n", f->help);
+        /* The dialect a key's meaning comes from, and the one sentence that
+         * differs. Both are printed from the field table itself: the docs
+         * restate this text, they do not own it. */
+        if (f->diverges || f->origin != HS_FIELD_FROM_SYSTEMD) {
+            const char *tag = f->origin == HS_FIELD_OWN
+                                  ? "own"
+                                  : f->origin == HS_FIELD_FROM_DINIT ? "dinit"
+                                                                    : "systemd";
+
+            printf("    [%s] %s\n", tag,
+                   f->diverges ? f->diverges
+                               : "systemd has no key of this name");
+        }
     }
 }
 

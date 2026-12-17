@@ -427,6 +427,9 @@ static void check_command(const char *key, const char *line,
 
     if (!line)
         return;
+    hs_unit_check_dialect(key, line, diags);
+    if (line[0] == '-')
+        return;
     if (line[0] != '/') {
         (void)snprintf(msg, sizeof(msg), "%s must be an absolute path", key);
         hs_diag_add(diags, 0, HS_DIAG_ERROR, msg,
@@ -478,6 +481,13 @@ static void check_required(struct hs_service_config *cfg,
                   diags);
     check_command("ExecStop", cfg->exec_stop, &cfg->cmd_stop, diags);
     check_command("ExecReload", cfg->exec_reload, &cfg->cmd_reload, diags);
+    /* The three list keys are split at spawn time, so their lines never reach
+     * check_command(); the dialect checks read the text and do not need the
+     * split. Running a line that begins with '-' is exactly the case that
+     * reached execve() with a literal "-/bin/false" before this. */
+    hs_unit_check_lines("ExecStartPre", &cfg->exec_start_pre, diags);
+    hs_unit_check_lines("ExecStartPost", &cfg->exec_start_post, diags);
+    hs_unit_check_lines("ExecStopPost", &cfg->exec_stop_post, diags);
     /* Chain-to= is the one scalar that names a unit, and it was checked
      * nowhere: a path in it was accepted at load time and failed at handover,
      * where the line number is gone. */

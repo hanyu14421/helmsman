@@ -86,6 +86,7 @@ test_sources = files(
   'integration/power.sh',
   'integration/reload.sh',
   'integration/remain.sh',
+  'integration/semantics.sh',
   'integration/run-until-signal.sh',
   'integration/socket-activation.sh',
   'integration/socket-exec-failure.sh',
@@ -151,6 +152,7 @@ test_sources = files(
   'unit/test-timer.c',
   'unit/test-tune.c',
   'unit/test-umask.c',
+  'unit/test-dialect.c',
   'unit/test-units.c',
   'unit/test-sections.c',
   'unit/test-mount-unit-runtime.c',
@@ -426,6 +428,12 @@ test('remain',
   find_program('integration/remain.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
+  suite: 'integration')
+
+test('semantics',
+  find_program('integration/semantics.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
   suite: 'integration')
 
 test('accept-yes',

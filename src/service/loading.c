@@ -40,17 +40,53 @@ static bool has_error(const struct hs_diag_list *diags)
     return diags->errors > 0;
 }
 
+/* Warnings a successful load must still say out loud.
+ *
+ * The boot path used to log only the first error of a file it refused, so every
+ * WARN the loader and the kind rules produce -- "key repeated, the last value
+ * wins", "UMask= has no effect", "WatchdogSec= has no effect", "Restart=always
+ * on Type=oneshot" before it became an error -- was invisible unless somebody
+ * ran helmsman-check by hand. A warning nobody sees is a warning that does not
+ * exist; this is the channel that makes it exist. */
+static void log_warnings(const char *name, const struct hs_diag_list *diags)
+{
+    size_t i;
+
+    for (i = 0; i < diags->count; i++) {
+        const struct hs_diag *d = &diags->items[i];
+
+        if (d->severity != HS_DIAG_WARN)
+            continue;
+        if (d->lineno == 0)
+            hs_log(HS_LOG_WARN, "unit %s: %s", name, d->message);
+        else
+            hs_log(HS_LOG_WARN, "unit %s:%u: %s", name, d->lineno, d->message);
+    }
+}
+
 /* One diagnostic list's first error, for a caller that speaks in one line. */
 static void first_error(const struct hs_diag_list *diags, char *err, size_t cap)
 {
     size_t i;
+    int n;
 
     if (!err || cap == 0)
         return;
     for (i = 0; i < diags->count; i++) {
         if (diags->items[i].severity == HS_DIAG_ERROR) {
-            (void)snprintf(err, cap, "line %u: %s", diags->items[i].lineno,
-                           diags->items[i].message);
+            const struct hs_diag *d = &diags->items[i];
+
+            /* The cross-key verdicts -- "Restart=always on Type=oneshot" --
+             * are decided after the file is read and have no line of their
+             * own. "line 0:" claimed they did. The hint travels with the
+             * message: it is where the alternative is spelled, and a reply
+             * that drops it sends the reader to a second tool for it. */
+            if (d->lineno == 0)
+                n = snprintf(err, cap, "%s", d->message);
+            else
+                n = snprintf(err, cap, "line %u: %s", d->lineno, d->message);
+            if (n > 0 && (size_t)n < cap && d->hint[0] != '\0')
+                (void)snprintf(err + n, cap - (size_t)n, " (%s)", d->hint);
             return;
         }
     }
@@ -223,6 +259,7 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
         return rc < 0 ? rc : -EINVAL;
     }
 
+    log_warnings(name, diags);
     if (hs_unit_name_is_template(name))
         return add_template(sup, name, &cfg, err, cap);
 

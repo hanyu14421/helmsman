@@ -448,6 +448,7 @@ static void refuse_cycles(struct hs_supervisor *sup)
         if (color[i] == CYCLE_WHITE)
             (void)cycle_visit(sup, i, color, names, 512);
     }
+    (void)snprintf(sup->cycle_names, sizeof(sup->cycle_names), "%s", names);
     if (names[0] && !sup->cycle_reported) {
         hs_log(HS_LOG_ERR, "dependency cycle: %s", names);
         sup->cycle_reported = true;
@@ -456,6 +457,11 @@ static void refuse_cycles(struct hs_supervisor *sup)
     }
     free(color);
     free(names);
+}
+
+const char *hs_supervisor_cycle(const struct hs_supervisor *sup)
+{
+    return sup ? sup->cycle_names : "";
 }
 
 int hs_supervisor_link_deps(struct hs_supervisor *sup)

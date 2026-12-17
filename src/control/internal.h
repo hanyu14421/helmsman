@@ -101,6 +101,12 @@ void hs_ctl_conn_unsubscribe(struct hs_control *ctl, struct conn *c);
 size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id,
                         char *reply, size_t cap);
 const char *hs_ctl_state_word(const struct hs_service *svc);
+/* The `load` verdict plus what the operator still has to know: warnings the
+ * unit produced and a dependency ring the link pass found. Defined in list.c
+ * because it is text, and because commands.c is at the line limit. */
+void hs_ctl_format_load_reply(const struct hs_supervisor *sup,
+                              const struct hs_diag_list *diags, char *buf,
+                              size_t cap, const char *name);
 
 /* Push every pending byte once, bounded; for the shutdown path. */
 void hs_ctl_flush_all(struct hs_control *ctl);

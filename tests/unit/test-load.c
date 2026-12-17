@@ -86,7 +86,9 @@ static void test_full_service(void)
                    "Environment=PATH=/bin\n"
                    "ExecStartPre=/bin/mkdir -p /run/sshd\n"
                    "ExecStartPre=/bin/sh -c 'chmod 0755 /run/sshd'\n"
-                   "ExecStartPost=/bin/sh -c 'echo %i started'\n"
+                   /* Not "%i": a specifier is a warning now (dialect.c), and
+                    * this case is about every field kind parsing cleanly. */
+                   "ExecStartPost=/bin/sh -c 'echo sshd started'\n"
                    "Restart=on-failure\n"
                    "RestartSec=250ms\n"
                    "RestartLimit=3\n"
@@ -115,7 +117,7 @@ static void test_full_service(void)
     HS_EQ_STR(cfg.exec_start_pre.items[0], "/bin/mkdir -p /run/sshd");
     HS_EQ_STR(cfg.exec_start_pre.items[1], "/bin/sh -c 'chmod 0755 /run/sshd'");
     HS_EQ_U64(cfg.exec_start_post.len, 1);
-    HS_EQ_STR(cfg.exec_start_post.items[0], "/bin/sh -c 'echo %i started'");
+    HS_EQ_STR(cfg.exec_start_post.items[0], "/bin/sh -c 'echo sshd started'");
     HS_EQ_U64(cfg.exec_stop_post.len, 1);
     HS_EQ_STR(cfg.exec_stop_post.items[0], "/bin/rm -f /run/sshd.pid");
     hs_service_config_free(&cfg);

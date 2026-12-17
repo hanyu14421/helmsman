@@ -398,4 +398,17 @@ void hs_unit_check_kind(const struct hs_service_config *cfg,
     if (cfg->remain_after_exit && cfg->type != HS_SVC_TYPE_ONESHOT)
         hs_diag_add(diags, 0, HS_DIAG_WARN,
                     "RemainAfterExit= only applies to Type=oneshot", NULL);
+    /* A one-shot's success is final: there is no fifth state and no
+     * ever_started flag, so "come back" for a unit that already did its job
+     * can only mean "do it again". Measured before this rule existed: a
+     * oneshot with Restart=always re-ran twelve times in 1.2s, and
+     * RestartLimit= defaults to -1, so nothing would have stopped it. A
+     * migration or a log rotation is not a job to run in a loop; systemd
+     * refuses the same pair, and for the same reason. */
+    if (cfg->kind == HS_UNIT_SERVICE && cfg->type == HS_SVC_TYPE_ONESHOT &&
+        cfg->restart == HS_RESTART_ALWAYS)
+        hs_diag_add(diags, 0, HS_DIAG_ERROR,
+                    "Restart=always on Type=oneshot: a successful run is the "
+                    "end of this unit, and restarting it repeats the work",
+                    "use Restart=on-failure for a job that should be retried");
 }

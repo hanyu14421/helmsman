@@ -330,6 +330,18 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                                         "too many waits in flight");
             break;
         }
+        if (src != 0 && src != -EINPROGRESS) {
+            /* "dependency failed" is the honest verdict and a useless one: the
+             * operator needs the ring, and the ring is already spelled. */
+            struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+            const char *cycle = hs_supervisor_cycle(ctl->sup);
+            size_t used = strlen(payload);
+
+            if (svc && svc->dep_missing && cycle[0] != '\0' &&
+                used < sizeof(payload))
+                (void)snprintf(payload + used, sizeof(payload) - used,
+                               " (dependency cycle: %s)", cycle);
+        }
         n = src == 0
                 ? hs_ctl_reply_done(reply, sizeof(reply), req.id, "ok")
                 : hs_ctl_reply_failed(reply, sizeof(reply), req.id, payload);
@@ -441,7 +453,8 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
          * file the operator just loaded is still worth a read. */
         (void)hs_supervisor_pull_in_refs(ctl->sup, &ctl->dirs);
         hs_unit_name_from_path(req.arg, name, sizeof(name));
-        (void)snprintf(payload, sizeof(payload), "loaded %s", name);
+        hs_ctl_format_load_reply(ctl->sup, &diags, payload,
+                                 sizeof(payload), name);
         n = hs_ctl_reply_done(reply, sizeof(reply), req.id, payload);
         break;
     }

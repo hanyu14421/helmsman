@@ -293,17 +293,63 @@ static inline bool is_failure(stopped_reason_t r) {
 
 按 kind 各自定义，不塞进同一个枚举。对外报告时统一格式。
 
+### 6.4 方言差异表：这 15 个键的含义不是 systemd 的
+
+键名只有 systemd 一套拼写（§7.1），但**含义**不必是 systemd 的。一个名字在两种方言里指两件事时，跟着名字走的用户会踩空，而且踩空时什么都不会说：这正是第一次审计抓到的那一类——`Requires=` 在表里被写成"与 systemd 一致"，其实 systemd 会在目标被显式停止时停下本单元；`Wants=` 被写成"等 B 尝试过"，代码其实不等。文档可以自由发挥时，它就会发挥。
+
+所以每个"含义不属于 systemd"的键，注解只写在 `src/unit/field.c` 的那一行里：`origin`（`systemd` / `dinit` / `own`）加一句 `diverges`。`helmsman-check --fields` 原样打印这两样（`[own]`、`[dinit]`、`[systemd]` 前缀），**下面这张表是那句注解的复述，不是第二个副本**。`tools/check-semantics-doc.py` 在 CI 里对拍两边的键集合与归属：多一个、少一个、归属不一致都是红的。想改语义就改 `field.c`，然后让这张表跟上；只改这张表，CI 会告诉你它已经过时。
+
+| 键 | 归属 | 与 systemd 之差 |
+|---|---|---|
+| [Unit] After | systemd | After= 参与启动闸门，所以一个 After= 环在加载期就是错误；systemd 会拆掉一条边继续走 |
+| [Unit] Before | systemd | 与 After= 同一条环规则：Before= 的环被拒绝，不是被拆开 |
+| [Unit] Requires | own | systemd 的 Requires= 在目标被显式停止时也停下本单元、并且不排序；这里隐含排序、不传播停止。dinit 的 depends-on 在这套词汇里是 BindsTo= |
+| [Unit] BindsTo | systemd | 它同时就是 dinit 的 depends-on：闸门、排序、停止边三者合一 |
+| [Unit] Wants | systemd | 不等：目标被请求启动，本单元立刻往下走；dinit 的 waits-for 会等那次启动尝试结束 |
+| [Unit] Chain-to | dinit | 从控制面请求的停止不接续，dinit 在那里也沿链走；没人请求过的结束一定接续 |
+| [Unit] Depends-ms | own | dinit 同名同义；systemd 完全没有对应物 |
+| [Service] Type | own | internal 是自有类型（systemd 会用 target，而这里没有 target）；oneshot 拒绝 Restart=always |
+| [Service] ExecStart | own | 没有 shell 也没有展开：前导 `-` 拒绝；`%i`、`$VAR`、`%%` 警告并原样透传给程序（§6.5） |
+| [Service] KillMode | dinit | 默认 process（只打主进程），这是 dinit 的规则；systemd 默认 control-group，子进程会活下来 |
+| [Service] Restart | own | 只有 no、on-failure、always；没有 on-abnormal/on-watchdog，看门狗到点已经算失败；oneshot 不许 always |
+| [Service] StandardOutput | own | 值域是自有的（none/console/pipe/file:/append:），journal、tty、socket 直接拒绝，不悄悄映射成 none |
+| [Service] StandardInput | own | inherit 是自有的；tty 归 RunAsConsole=，data 与 socket 是这里不做的通道交接 |
+| [Service] AutoStart | own | 默认 yes：目录里的单元开机就起，不需要 enable；systemd 的启动由 target 与 enable 链接驱动 |
+| [Install] WantedBy | systemd | 名字必须是会被载入的单元：*.target 直接拒绝（没有 target），永远载入不了的名字让链接读不到 |
+
+### 6.5 三种写不下去的拼法，以及"说了要有人听见"
+
+方言差异表说的是"含义不同"；这一节说的是"根本没有含义"。systemd 的 Exec 行上有三种东西，这里既不能解释也不能照抄——照抄的后果不是报错，而是**程序收到了它**：
+
+- **前导 `-`**（`ExecStart=-/bin/false`，"失败也当成功"）：没有 shell，每个 Exec 的退出状态都要记进 `rt.reason`，"忽略"这件事没有落脚点。所以它是 **ERROR**。`ExecStart=`/`ExecStop=`/`ExecReload=` 走 `check_command()`，`ExecStartPre=`/`ExecStartPost=`/`ExecStopPost=` 走 `hs_unit_check_lines()`：三条列表键从不到达前者，这正是旧行为里它们被"接受然后 exec 一个字面量 `-/bin/false`"的原因。前导 `-` 一旦成立就 return：同一行不再报"必须是绝对路径"——一个错误一条理由，三个错误教人不再读第二个。
+- **`%%`**：systemd 里它是"一个百分号"，这里没有任何展开，于是程序收到两个。**WARN**，提示写单个 `%`。`%%%` 只报一次：那对 `%%` 才是错，第二个 `%` 是同一个错再看一遍。降成警告是因为 `${dir%%:*}`——shell 去掉后缀的写法——是 `%%` 最常见的合法出身：把它当错误拒掉，就是拒掉一份正确的单元。
+- **单个 `%x` 与 `$x`**：**WARN**，不是 ERROR。`date +%Y`、`printf %s`、`awk '{print $1}'` 里这些都是普通参数，按错误拒掉会拒掉一批本来正确的单元。警告说的是实话：systemd 会展开，这里原样传给程序。`$` 只在后面跟着 `{`、`_`、`$` 或字母时才算（`$1`、行尾的 `$` 是文本），`awk` 的字段引用因此会被提醒一次——这是"愿意提醒"的代价，写在提示里，不靠读者猜。
+
+`%%` 之后的 `%x` 与 `$x` 同理：**WARN**。：`hs_unit_check_dialect()` 管一行，`hs_unit_check_lines()` 管一列。severity 的取舍写在文件头，因为它是这条规则唯一难的部分。
+
+**"说了要有人听见"是同一件事的另一半。** 在这个批量之前，WARN 只在 `helmsman-check` 里可见：`ctl load` 只回 `loaded x`，开机扫描只在拒绝时打 `first_error()`。于是"键重复，后者生效"这条警告在任何运行时路径上都等于不存在。现在三条路径都出声：
+
+| 场景 | 谁说话 | 说什么 |
+|---|---|---|
+| `ctl load` 成功但有 WARN | `hs_ctl_format_load_reply()`（`src/control/list.c`） | `loaded x (warning: <message> (<hint>)) and N more warning(s)` |
+| 开机扫描成功但有 WARN | `log_warnings()`（`src/service/loading.c`） | `unit x:4: key repeated, the last value wins` |
+| 链接期发现依赖环 | `hs_supervisor_cycle()` 存下的名字 | `ctl load` 的同一行末尾追加 `(dependency cycle: a.service -> b.service)`；`ctl start` 失败时 `dependency failed` 后面同样带上环 |
+
+跨键判决（"Restart=always on Type=oneshot"）是在文件读完以后下的，没有哪一行属于它。所以回复与日志都**不打印 `line 0:`**：假装它有行号，比不打印更坏。错误回复同时带上 hint——hint 才是"那改用什么"的地方，让操作员为此再去跑第二个工具是没必要的。
+
+这一节的每一条都有两层测试：`tests/unit/test-dialect.c` 钉住矩阵本身（`%%%`、行尾 `%`、`$1`、`${A}`、`-` 在中间、NULL 行、空列表），`tests/integration/semantics.sh` 钉住它对操作员的样子（被拒的单元不留在表里、拒绝文案点名键与拼法、按 hint 改完真的能载入、`%Y` 与 `$HOME` 原样到程序手里、重复键"后者生效"由重启计数证明）。哪条规则被删掉，`scratch/mutate_semantics.py` 里对应的一次变异会让**指名的那一格**先失败；变异不编译不算抓住。
+
 ---
 
 ## 7. 依赖与调度
 
 | 关系 | 语义 |
 |---|---|
-| `Requires=` | 硬依赖：B 起不来则 A 起不来。**停 B 不停 A**（与 systemd 一致） |
+| `Requires=` | 硬**启动闸门**：B 起不来则 A 起不来，且 B 先起（隐含排序）。**停 B 不停 A**——systemd 的 `Requires=` 会停，要那个语义写 `BindsTo=`（§6.4） |
 | `BindsTo=` | `Requires=` 的全部，外加：B 停了 A 也停 |
 | `PartOf=` | 只有反向停止：B 停 A 也停，但 A 不会因为 B 被启动；不建启动闸门 |
 | `Depends-ms=` | 里程碑依赖：A 启动前 B 必须已达到目标状态，但 B 之后失败不牵连 A。自有键，systemd 无对应 |
-| `Wants=` | 软依赖：A 等 B 尝试过（成功或失败），不因 B 失败而失败 |
+| `Wants=` | 软依赖：A 请求 B 启动后**立刻继续**（不等那次尝试），B 失败不牵连 A |
 | `RequiresMountsFor=` | 写**路径**不写单元名：解析成 `Requires=`，指向挂载该路径（或其任一级父目录）的 `.mount` |
 | `After=` / `Before=` | 纯顺序，不建立依赖 |
 

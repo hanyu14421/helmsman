@@ -454,6 +454,18 @@ struct hs_field_choice {
     int value;
 };
 
+/* Which dialect the key's *semantics* come from. The spelling is always
+ * systemd's; this says whose meaning the name carries here. `diverges` is the
+ * one sentence a systemd user must read before trusting the name, and it is
+ * printed by `helmsman-check --fields` next to the key -- the same text the
+ * difference table in DESIGN restates, so the two cannot drift apart unnoticed
+ * (tools/check-semantics-doc.py compares them). */
+enum hs_field_origin {
+    HS_FIELD_FROM_SYSTEMD = 0,
+    HS_FIELD_FROM_DINIT,
+    HS_FIELD_OWN,
+};
+
 struct hs_field {
     const char *section;
     const char *name;
@@ -461,6 +473,8 @@ struct hs_field {
     size_t offset;                        /* offsetof(struct hs_service_config, x) */
     const struct hs_field_choice *choices; /* NULL-terminated, for HS_FIELD_ENUM */
     const char *help;
+    enum hs_field_origin origin;
+    const char *diverges;                 /* NULL: same meaning as systemd's key */
 };
 
 extern const struct hs_field hs_service_fields[];

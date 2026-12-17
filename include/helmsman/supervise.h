@@ -364,6 +364,11 @@ size_t hs_supervisor_catlog(struct hs_supervisor *sup, const char *name,
  */
 int hs_supervisor_link_deps(struct hs_supervisor *sup);
 
+/* The dependency ring found by the last link pass, as "a -> b", or "" when the
+ * graph is clean. Read by the control plane so `load` and `start` can name the
+ * ring instead of just saying a dependency failed. */
+const char *hs_supervisor_cycle(const struct hs_supervisor *sup);
+
 /* Start `svc` and everything it hard-requires, in order. Same return contract
  * as hs_supervisor_start(), plus -EAGAIN when it is queued behind a dependency
  * that is still coming up. */

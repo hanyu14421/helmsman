@@ -90,6 +90,7 @@ unit_tests = {
   'exit-status': {'src': files('test-exit-status.c')},
   'cred': {'src': files('test-cred.c')},
   'limit': {'src': files('test-limit.c')},
+  'dialect': {'src': files('test-dialect.c')},
   'kill-mode': {'src': files('test-kill-mode.c')},
   'forking': {'src': files('test-forking.c'),
               'inc': include_directories('../../src/service')},

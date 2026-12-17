@@ -38,25 +38,48 @@ static const struct hs_field_choice restart_policies[] = {
 
 
 
+/* Two forms: F() is a key whose meaning is systemd's, FD() is one that carries
+ * a sentence a systemd user has to read. Keeping the plain form for the ~80
+ * shared keys is what makes the divergent ~15 visible in this table. */
 #define F(section, name, kind, member, choices, help) \
     { section, name, kind, offsetof(struct hs_service_config, member), \
-      choices, help }
+      choices, help, HS_FIELD_FROM_SYSTEMD, NULL }
+#define FD(section, name, kind, member, choices, help, origin, diverges) \
+    { section, name, kind, offsetof(struct hs_service_config, member), \
+      choices, help, origin, diverges }
 
 const struct hs_field hs_service_fields[] = {
     F("Unit", "Description", HS_FIELD_STRING, description, NULL,
       "One line shown by `helmsman status`."),
-    F("Unit", "After", HS_FIELD_STRVEC, after, NULL,
-      "Ordering only: start after these services. Adds no dependency."),
-    F("Unit", "Before", HS_FIELD_STRVEC, before, NULL,
-      "Ordering only: start before these services. Adds no dependency."),
-    F("Unit", "Requires", HS_FIELD_STRVEC, requires, NULL,
-      "Hard dependency: if it fails to start, this service is not started."),
-    F("Unit", "BindsTo", HS_FIELD_STRVEC, binds_to, NULL,
-      "Like Requires=, and this service stops when it stops."),
+    FD("Unit", "After", HS_FIELD_STRVEC, after, NULL,
+      "Ordering only: start after these services. Adds no dependency.",
+      HS_FIELD_FROM_SYSTEMD,
+      "a ring of After= is refused at load time; systemd drops one edge and "
+      "carries on. Here the edge is a start gate, so the ring is a start that "
+      "can never happen"),
+    FD("Unit", "Before", HS_FIELD_STRVEC, before, NULL,
+      "Ordering only: start before these services. Adds no dependency.",
+      HS_FIELD_FROM_SYSTEMD,
+      "same ring rule as After=: a Before= ring is refused, not broken"),
+    FD("Unit", "Requires", HS_FIELD_STRVEC, requires, NULL,
+      "Hard start gate: it must be started first, and if it fails this unit "
+      "does not start. Stopping it leaves this unit running.",
+      HS_FIELD_OWN,
+      "systemd's Requires= also stops this unit when that one is stopped, and "
+      "adds no ordering; here it orders and does not stop. dinit's depends-on "
+      "is BindsTo= in this vocabulary"),
+    FD("Unit", "BindsTo", HS_FIELD_STRVEC, binds_to, NULL,
+      "Like Requires=, and this service stops when it stops.",
+      HS_FIELD_FROM_SYSTEMD,
+      "this is also what dinit's depends-on means: the gate, the ordering and "
+      "the stop edge in one key"),
     F("Unit", "PartOf", HS_FIELD_STRVEC, part_of, NULL,
       "Stops when it stops, but does not start it. No build-up dependency."),
-    F("Unit", "Wants", HS_FIELD_STRVEC, wants, NULL,
-      "Soft dependency: try to start it, ignore its failure."),
+    FD("Unit", "Wants", HS_FIELD_STRVEC, wants, NULL,
+      "Soft dependency: try to start it, ignore its failure.",
+      HS_FIELD_FROM_SYSTEMD,
+      "no waiting: the target is asked to start and this unit goes on, where "
+      "dinit's waits-for would wait for that attempt to end"),
     F("Unit", "RequiresMountsFor", HS_FIELD_STRVEC, requires_mounts_for, NULL,
       "Absolute paths that must be mounted before this unit starts. Each one "
       "becomes a Requires= on whichever .mount unit provides it or any of its "
@@ -69,24 +92,36 @@ const struct hs_field hs_service_fields[] = {
       "dependency."),
     F("Unit", "OnSuccess", HS_FIELD_STRVEC, on_success, NULL,
       "Start these units when this one ends without failing."),
-    F("Unit", "Chain-to", HS_FIELD_STRING, chain_to, NULL,
+    FD("Unit", "Chain-to", HS_FIELD_STRING, chain_to, NULL,
       "Start this unit when this one ends, whichever way it ended (dinit's "
       "chain-to). Fires where OnFailure=/OnSuccess= do: once the restart "
-      "policy has said this unit is not coming back."),
-    F("Unit", "Depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
+      "policy has said this unit is not coming back.",
+      HS_FIELD_FROM_DINIT,
+      "a stop asked for over the control socket does not chain; dinit follows "
+      "the chain there too. A generation nobody asked to end always chains"),
+    FD("Unit", "Depends-ms", HS_FIELD_STRVEC, depends_ms, NULL,
       "Milestone dependency: it must reach started once, then it is "
       "forgotten. Its later failure does not affect this service. "
-      "Our own key: systemd has no equivalent."),
+      "Our own key: systemd has no equivalent.",
+      HS_FIELD_OWN,
+      "dinit spells the same idea depends-ms; systemd has no equivalent at all"),
 
-    F("Service", "Type", HS_FIELD_ENUM, type, service_types,
+    FD("Service", "Type", HS_FIELD_ENUM, type, service_types,
       "simple: long-running process. exec: same as simple here -- the spawn "
       "already waits for execve(), so a missing program fails the start "
       "rather than a running unit. oneshot: runs to completion. internal: no "
       "process, state only (our own type, a barrier node). forking: the "
       "program starts a daemon and exits; the start is over when the pid "
-      "named in PIDFile= answers, not when the launcher returns."),
-    F("Service", "ExecStart", HS_FIELD_STRING, exec_start, NULL,
-      "Absolute path to the program, followed by its arguments."),
+      "named in PIDFile= answers, not when the launcher returns.",
+      HS_FIELD_OWN,
+      "internal is ours (systemd would use a target, and there are none "
+      "here), and oneshot refuses Restart=always: a one-shot that already "
+      "succeeded has nothing to come back for"),
+    FD("Service", "ExecStart", HS_FIELD_STRING, exec_start, NULL,
+      "Absolute path to the program, followed by its arguments.",
+      HS_FIELD_OWN,
+      "no shell and no expansions: $VAR, %i and a leading '-' are refused "
+      "instead of being passed through as text"),
     F("Service", "ExecStartPre", HS_FIELD_STRVEC, exec_start_pre, NULL,
       "One command per line; run in order before ExecStart=. The first one to "
       "exit non-zero aborts the start: the main process is never spawned and "
@@ -140,13 +175,20 @@ const struct hs_field hs_service_fields[] = {
       "acceptable; without it the start fails, because a service that asked "
       "for its configuration and did not get it is not the service the unit "
       "described."),
-    F("Service", "KillMode", HS_FIELD_ENUM, kill_mode, kill_modes,
+    FD("Service", "KillMode", HS_FIELD_ENUM, kill_mode, kill_modes,
       "Which processes a stop reaches: process (default, only the one this "
       "manager started), control-group (the process group it leads), mixed "
       "(process first, group at the deadline), or none (nothing until the "
-      "deadline). The group is a process group, not a cgroup."),
-    F("Service", "Restart", HS_FIELD_ENUM, restart, restart_policies,
-      "Restart policy after the process exits."),
+      "deadline). The group is a process group, not a cgroup.",
+      HS_FIELD_FROM_DINIT,
+      "the default is process, which is dinit's rule; systemd's default is "
+      "control-group, so children of a service survive a stop here"),
+    FD("Service", "Restart", HS_FIELD_ENUM, restart, restart_policies,
+      "Restart policy after the process exits.",
+      HS_FIELD_OWN,
+      "only no, on-failure and always: there is no on-abnormal or "
+      "on-watchdog, a watchdog trip already ends in failure, and oneshot "
+      "refuses always"),
     F("Service", "RestartSec", HS_FIELD_DURATION, restart_delay_ms, NULL,
       "Delay before a restart, e.g. 200ms or 1s. Default 200ms."),
     F("Service", "RestartLimit", HS_FIELD_INT, restart_limit, NULL,
@@ -281,15 +323,21 @@ const struct hs_field hs_service_fields[] = {
       "How likely the kernel is to kill this process under memory pressure: "
       "-1000 never, 1000 first. Written to /proc/self/oom_score_adj before "
       "exec; lowering it needs a privilege."),
-    F("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
-      "none, console, pipe, file:PATH (truncate) or append:PATH."),
-    F("Service", "StandardInput", HS_FIELD_STDIN, stdin_type, NULL,
+    FD("Service", "StandardOutput", HS_FIELD_STDOUT, log_type, NULL,
+      "none, console, pipe, file:PATH (truncate) or append:PATH.",
+      HS_FIELD_OWN,
+      "the value list is ours: journal, tty and socket are refused rather "
+      "than quietly mapped onto none"),
+    FD("Service", "StandardInput", HS_FIELD_STDIN, stdin_type, NULL,
       "null (default), inherit, or file:PATH. `inherit` reads the manager's "
       "own descriptor and is ours, not systemd's: nothing should need it, and "
       "a unit that has it is the only one that can. An Accept=yes instance "
       "always gets its connection as fd 0, and a template that names a file "
       "is warned about at load; tty is RunAsConsole='s job; data and socket "
-      "are channel handoffs this manager does not do."),
+      "are channel handoffs this manager does not do.",
+      HS_FIELD_OWN,
+      "inherit is ours; systemd's tty, data and socket are refused rather "
+      "than guessed at"),
     F("Service", "PIDFile", HS_FIELD_STRING, pid_file, NULL,
       "Absolute path to a file holding the daemon's pid. Required by "
       "Type=forking: the launcher's exit tells the manager that the fork "
@@ -297,10 +345,13 @@ const struct hs_field hs_service_fields[] = {
       "time, so a file left behind by a previous boot, or a pid the kernel has "
       "since given to somebody else, fails the start instead of adopting a "
       "stranger."),
-    F("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
+    FD("Service", "AutoStart", HS_FIELD_BOOL, auto_start, NULL,
       "Start this service when the manager starts, whether or not anything "
       "wants it. Default yes. Our own key: systemd's boot is driven by "
-      "targets and enable links, ours also has a plain start flag."),
+      "targets and enable links, ours also has a plain start flag.",
+      HS_FIELD_OWN,
+      "default yes: every unit in the directory starts at boot unless it says "
+      "otherwise, so a unit file alone is enough where systemd needs enable"),
     F("Service", "RemainAfterExit", HS_FIELD_BOOL, remain_after_exit, NULL,
       "A oneshot that exits 0 stays started with no process of its own, until "
       "it is stopped: the unit is a record that the work is done, not a "
@@ -339,9 +390,13 @@ const struct hs_field hs_service_fields[] = {
       "Keep retrying, 100ms at a time, while What= resolves to nothing. Only "
       "ENOENT is retried. Default 0: ask once."),
 
-    F("Install", "WantedBy", HS_FIELD_STRVEC, wanted_by, NULL,
+    FD("Install", "WantedBy", HS_FIELD_STRVEC, wanted_by, NULL,
       "Services that should start this one: `enable` links this unit into "
-      "each one's .wants/ directory, which is read at boot as Wants=."),
+      "each one's .wants/ directory, which is read at boot as Wants=.",
+      HS_FIELD_FROM_SYSTEMD,
+      "the name must be a unit that gets loaded: a *.target is refused, since "
+      "there are no targets here, and a name that is never loaded leaves the "
+      "link unread"),
 };
 
 const size_t hs_service_field_count =

@@ -199,6 +199,14 @@ jobs:
         # one. See tools/check-sources-listed.py.
         run: python3 tools/check-sources-listed.py
 
+      - name: DESIGN 6.4 lists exactly the keys whose meaning is not systemd's
+        shell: bash
+        # The field table owns each divergent key's origin and one-sentence
+        # difference; DESIGN restates it. Drift between the two is how
+        # `Requires=` came to be described as "the same as systemd" when it is
+        # not. See tools/check-semantics-doc.py.
+        run: python3 tools/check-semantics-doc.py
+
       - name: Forbid glibc-only and GNU-extension constructs
         shell: bash
         run: |
@@ -377,6 +385,15 @@ jobs:
         # dropped link starts a unit whose requirement is not running, and
         # chain.sh is the judge that notices.
         run: python3 tools/mutate-chain.py
+
+      - name: Require every dialect mutation to be caught
+        shell: bash
+        # Thirteen mutations of the dialect rules and of their visibility:
+        # the ones a unit file can write but this manager cannot mean, and the
+        # paths that have to say so (the load reply, the boot log). Successful
+        # silence is what this batch exists to remove, so a survivor here is a
+        # warning nobody would ever read.
+        run: python3 tools/mutate-semantics.py
 
   qemu-boot:
     name: Real kernel boot (QEMU, no KVM)

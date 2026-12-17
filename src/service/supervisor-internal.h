@@ -144,6 +144,10 @@ struct hs_supervisor {
     /* The cycle in the start gates has already been reported once: re-linking
      * the same broken graph on every reload must not repeat the paragraph. */
     bool cycle_reported;
+    /* The same ring, spelled for an operator: "a -> b". Kept because the log
+     * line is written once and is gone by the time `ctl load` answers, and
+     * "dependency failed" without the ring is a failure nobody can fix. */
+    char cycle_names[192];
     /* The same one-shot rule for the two ways a chain cannot be followed: the
      * link pass runs once per loaded unit, and one bad file must not print the
      * same error eleven times. One flag each, so a self-edge does not silence a
