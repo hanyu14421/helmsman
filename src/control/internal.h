@@ -152,8 +152,9 @@ size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id
                         char *reply, size_t cap);
 const char *hs_ctl_state_word(const struct hs_service *svc);
 /* Defined in waits.c: the `list-jobs` answer, one DATA line per request the
- * manager still owes. A job is a row in the wait table, not an object of its
- * own -- so this is a view, and cancelling by number is not here yet. */
+ * manager still owes. The table is the manager's, not the connection's: a job
+ * outlives the socket it arrived on, so this is a snapshot of operations, and
+ * `unattended` marks the ones whose answer has nowhere to go. */
 size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id,
                         char *reply, size_t cap);
 /* `cancel <id>`: refuse the answer this request is owed. 0 when the request is

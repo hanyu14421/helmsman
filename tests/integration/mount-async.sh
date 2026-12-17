@@ -325,4 +325,29 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 done
 [ -n "$line" ] || fail "the restarted slow mount is still moving: $(cat "$wrk/mgr.log" | tail -3)"
 
+# --- an orphan the operator can still end ------------------------------------
+# A job nobody is listening to is not one that cannot be refused: the number in
+# `list-jobs` is the handle, and `cancel` goes through it exactly as it does
+# for a client that is still sitting there.
+timeout 0.2 "$ctl" --socket="$sock" start "$slowname.mount" >/dev/null 2>&1 || true
+orphan=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    orphan=$("$ctl" --socket="$sock" list-jobs 2>&1 |
+        sed -n "s/^JOB id=\([0-9]*\) verb=start unit=$slowname.mount .*unattended$/\1/p" |
+        head -1)
+    [ -n "$orphan" ] && break
+    sleep 0.02
+done
+[ -n "$orphan" ] || fail "the orphan job never appeared: $("$ctl" --socket="$sock" list-jobs 2>&1)"
+"$ctl" --socket="$sock" cancel "$orphan" >"$wrk/c8.out" 2>&1 ||
+    fail "cancelling an orphan failed: $(cat "$wrk/c8.out")"
+grep -q "job $orphan cancelled" "$wrk/c8.out" ||
+    fail "cancel of an orphan said '$(cat "$wrk/c8.out")'"
+wait_for_state "$slowname.mount" "unmounted"
+if grep -qF " $slow " /proc/self/mountinfo; then
+    fail "a cancelled orphan was left at $slow"
+fi
+grep -q "start $slowname.mount result=failed reason=\"the request was cancelled\"" "$wrk/mgr.log" ||
+    fail "the orphan's outcome was not the cancellation: $(tail -4 "$wrk/mgr.log")"
+
 echo "mount-async: ok"

@@ -193,6 +193,16 @@ MUTATIONS = [
         "                (void)job;",
         "mount-async.sh",
     ),
+    (
+        # A cancel that needs a client: the job is refused only if somebody is
+        # still reading, so an orphan runs to completion because its listener
+        # went home. The number is the handle; nothing else is.
+        "cancel-needs-a-listener",
+        "src/control/waits.c",
+        """    if (j->verb == HS_JOB_STOP) {""",
+        """    if (j->verb == HS_JOB_STOP || !j->listener) {""",
+        "mount-async.sh",
+    ),
 ]
 
 

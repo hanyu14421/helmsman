@@ -24,8 +24,8 @@
 #include "internal.h"
 
 struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
-                                    unsigned long id, const char *unit,
-                                    enum hs_job_want want, bool queued)
+                               unsigned long id, const char *unit,
+                               enum hs_job_want want, bool queued)
 {
     size_t i;
 
