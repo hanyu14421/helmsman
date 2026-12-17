@@ -44,7 +44,7 @@ Type=simple
 User=nobody
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/who.log
-ExecStart=/bin/sh -c 'id -un; id -gn; echo "HOME=\$HOME"; echo "USER=\$USER"; sleep 300'
+ExecStart=/bin/sh -c 'id -un; id -gn; echo "HOME=\$HOME"; echo "USER=\$USER"; env | grep -E "^(UID|GID|SHELL)="; sleep 300'
 UNIT
 
 cat >"$units/private.service" <<UNIT
@@ -76,7 +76,19 @@ Type=simple
 User=1000001
 TimeoutStopSec=5s
 StandardOutput=append:$wrk/bare.log
-ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; grep "^Groups:" /proc/self/status; sleep 300'
+ExecStart=/bin/sh -c 'id -u; echo "USER=\$USER"; echo "HOME=\$HOME"; env | grep -c "^SHELL=" || true; grep "^Groups:" /proc/self/status; sleep 300'
+UNIT
+
+# ExportPasswdVars=no: the whole passwd layer is skipped, not half of it. The
+# program sees the manager's HOME, which is how "not injected" is visible.
+cat >"$units/plain.service" <<UNIT
+[Service]
+Type=simple
+User=nobody
+ExportPasswdVars=no
+TimeoutStopSec=5s
+StandardOutput=append:$wrk/plain.log
+ExecStart=/bin/sh -c 'env | grep -E "^(HOME|USER|LOGNAME|SHELL|UID|GID)=" | sort; sleep 300'
 UNIT
 
 cat >"$units/ghost.service" <<UNIT
@@ -87,7 +99,11 @@ ExecStart=/bin/true
 UNIT
 
 ctl_sock=$wrk/control
-"$bin" --allow-non-pid1 --unit-dir="$units" --control="$ctl_sock" \
+# The manager's own environment, made distinctive on purpose: a program that
+# ends up with any of these values was not given its own identity, and the test
+# must be able to tell.
+SHELL=/bin/sh HOME=/mgr-home USER=mgruser LOGNAME=mgrlog \
+    "$bin" --allow-non-pid1 --unit-dir="$units" --control="$ctl_sock" \
     >"$wrk/mgr.log" 2>&1 &
 mgr=$!
 
@@ -142,6 +158,17 @@ grep -qx "$(id -gn nobody)" "$wrk/who.log" ||
     fail "the program did not take the user's primary group"
 grep -q "^HOME=" "$wrk/who.log" ||
     fail "HOME= was not set for the user"
+nobody_uid=$(id -u nobody)
+nobody_gid=$(id -g nobody)
+grep -qx "UID=$nobody_uid" "$wrk/who.log" ||
+    fail "UID= was not the id the program runs as: $(cat "$wrk/who.log")"
+grep -qx "GID=$nobody_gid" "$wrk/who.log" ||
+    fail "GID= was not the group the program runs as: $(cat "$wrk/who.log")"
+nobody_shell=$(getent passwd nobody | cut -d: -f7)
+if [ -n "$nobody_shell" ]; then
+    grep -qx "SHELL=$nobody_shell" "$wrk/who.log" ||
+        fail "SHELL= was not the account's shell: $(cat "$wrk/who.log")"
+fi
 
 wait_state "private.service=started"
 i=0
@@ -163,6 +190,23 @@ done
 grep -qx "HOME=/declared" "$wrk/override.log" ||
     fail "Environment= did not win over the injected HOME: $(cat "$wrk/override.log")"
 
+wait_state "plain.service=started"
+i=0
+while [ ! -s "$wrk/plain.log" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "plain.service wrote nothing"
+    sleep 0.05
+done
+for want in "HOME=/mgr-home" "USER=mgruser" "LOGNAME=mgrlog" "SHELL=/bin/sh"; do
+    grep -qx "$want" "$wrk/plain.log" ||
+        fail "ExportPasswdVars=no did not leave $want from the manager: $(cat "$wrk/plain.log")"
+done
+if grep -q "^UID=" "$wrk/plain.log" || grep -q "^GID=" "$wrk/plain.log"; then
+    fail "ExportPasswdVars=no still exported the identity layer: $(cat "$wrk/plain.log")"
+fi
+[ "$(wc -l <"$wrk/plain.log")" -eq 4 ] ||
+    fail "ExportPasswdVars=no left more than the manager's four values: $(cat "$wrk/plain.log")"
+
 wait_state "bare.service=started"
 i=0
 while [ ! -s "$wrk/bare.log" ]; do
@@ -176,6 +220,10 @@ grep -qx "USER=1000001" "$wrk/bare.log" ||
     fail "USER= was not the number when there is no name: $(cat "$wrk/bare.log")"
 grep -qx "HOME=/" "$wrk/bare.log" ||
     fail "a bare id did not get HOME=/ : $(cat "$wrk/bare.log")"
+# No passwd entry means no shell, and the manager's SHELL must not stand in for
+# it: the program would read root's shell as its own login shell.
+[ "$(sed -n 4p "$wrk/bare.log")" = "0" ] ||
+    fail "a bare id kept the manager's SHELL=: $(cat "$wrk/bare.log")"
 # The kernel's own list, not `id -G`: with no passwd entry the supplementary
 # set must be empty, so no same-named account's groups can leak in. (The
 # primary gid is not in this line; it is the one the process always has.)
@@ -186,5 +234,6 @@ grep -qE '^Groups:[[:space:]]*$' "$wrk/bare.log" ||
 "$ctl" --socket="$ctl_sock" stop who.service >/dev/null 2>&1 || true
 "$ctl" --socket="$ctl_sock" stop private.service >/dev/null 2>&1 || true
 "$ctl" --socket="$ctl_sock" stop override.service >/dev/null 2>&1 || true
+"$ctl" --socket="$ctl_sock" stop plain.service >/dev/null 2>&1 || true
 
 echo "user: ok"

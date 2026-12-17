@@ -91,8 +91,9 @@ static void resolve_a_bare_numeric_user(void)
     HS_EQ_U64(cred.gid, candidate);
     HS_EQ_STR(cred.name, "");
     /* No entry means no home to read, and "/" is the only answer that is not
-     * an invented path. */
+     * an invented path. No entry also means no shell to report. */
     HS_EQ_STR(cred.home, "/");
+    HS_EQ_STR(cred.shell, "");
 }
 
 /*
@@ -105,6 +106,12 @@ static void resolve_a_bare_numeric_user(void)
 /* Writable, because struct passwd's fields are char * and -Wcast-qual is on. */
 static char injected_name[] = "injected";
 static char injected_home[] = "/home/injected";
+static char injected_shell[] = "/bin/injected-sh";
+/* What the fake passwd entry reports as a shell. A separate pointer so one
+ * case can make the entry shell-less ("" is how a service account looks) or
+ * absurdly long without rewriting the array the other cases read. */
+static char empty_shell[] = "";
+static char *fake_shell = injected_shell;
 
 static int fail_with = 0;      /* errno the fake backend returns */
 static int fail_calls = 0;     /* how many calls fail, -1 for all */
@@ -133,6 +140,7 @@ static int fake_pw_uid(uid_t id, struct passwd *pw, char *buf, size_t len,
         pw->pw_gid = 4343;
         pw->pw_name = injected_name;
         pw->pw_dir = injected_home;
+        pw->pw_shell = fake_shell;
         return 0;
     }
     *hit = NULL;
@@ -156,6 +164,7 @@ static int fake_pw_name(const char *name, struct passwd *pw, char *buf,
     pw->pw_gid = 4343;
     pw->pw_name = injected_name;
     pw->pw_dir = injected_home;
+    pw->pw_shell = fake_shell;
     return 0;
 }
 
@@ -239,6 +248,7 @@ static void erange_grows_and_retries(void)
     HS_EQ_U64(cred.gid, 4343);
     HS_EQ_STR(cred.name, "injected");
     HS_EQ_STR(cred.home, "/home/injected");
+    HS_EQ_STR(cred.shell, "/bin/injected-sh");
     /* Two calls: the ERANGE and the retry that fit. */
     HS_EQ_I64(fail_seen, 2);
     uninject();
@@ -257,6 +267,37 @@ static void erange_forever_is_a_failure(void)
               -EOVERFLOW);
     HS_CHECK(strstr(err, "64 KiB") != NULL);
     HS_CHECK(!cred.drop_user);
+    uninject();
+}
+
+/* SHELL= is the account's shell and nothing else: exported when the entry has
+ * one, absent when it does not, and refused rather than cut when it does not
+ * fit -- a truncated path starts the wrong program. */
+static void shell_rules(void)
+{
+    struct hs_cred cred;
+    char err[128];
+    static char long_shell[300];
+
+    inject(0, 0);
+    HS_EQ_I64(hs_cred_resolve("injected", NULL, &cred, err, sizeof(err)), 0);
+    HS_EQ_STR(cred.shell, "/bin/injected-sh");
+
+    /* A service account with no shell: the entry says nothing, and nothing is
+     * what gets exported -- no /bin/sh invented on its behalf. */
+    fake_shell = empty_shell;
+    HS_EQ_I64(hs_cred_resolve("injected", NULL, &cred, err, sizeof(err)), 0);
+    HS_EQ_STR(cred.shell, "");
+
+    (void)memset(long_shell, 'x', sizeof(long_shell) - 1);
+    long_shell[sizeof(long_shell) - 1] = '\0';
+    fake_shell = long_shell;
+    err[0] = '\0';
+    HS_EQ_I64(hs_cred_resolve("injected", NULL, &cred, err, sizeof(err)),
+              -ENAMETOOLONG);
+    HS_CHECK(strstr(err, "shell") != NULL);
+
+    fake_shell = injected_shell;
     uninject();
 }
 
@@ -364,6 +405,7 @@ int main(int argc, char **argv)
         { "nss-failure-is-not-absence", nss_failure_is_not_absence },
         { "erange-grows-and-retries", erange_grows_and_retries },
         { "erange-forever-is-a-failure", erange_forever_is_a_failure },
+        { "shell-rules", shell_rules },
     };
 
     return hs_test_run(cases, HS_ARRAY_LEN(cases), argc, argv);

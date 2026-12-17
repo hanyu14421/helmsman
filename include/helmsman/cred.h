@@ -44,6 +44,12 @@ struct hs_cred {
      * an id are not a user name even when some other account is called that. */
     char name[256]; /* LOGIN_NAME_MAX on glibc and musl alike */
     char home[1024];
+    /* For SHELL=. Empty when the passwd entry has no shell (a service account
+     * often does) or when there is no entry at all; an empty shell is never
+     * exported, because inventing /bin/sh would be a guess about the account.
+     * Empty therefore means "the program has no SHELL=", not "leave the one
+     * the manager was started with": that one is root's. */
+    char shell[256];
 };
 
 /*

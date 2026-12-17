@@ -153,6 +153,9 @@ static int user_by_uid(uid_t id, struct hs_cred *out, char *err, size_t cap)
         rc = copy_out(out->home, sizeof(out->home),
                       pw.pw_dir ? pw.pw_dir : "/", err, cap,
                       "home directory too long", pw.pw_name);
+    if (rc == 0 && pw.pw_shell && pw.pw_shell[0])
+        rc = copy_out(out->shell, sizeof(out->shell), pw.pw_shell, err, cap,
+                      "shell too long", pw.pw_name);
     free(buf);
     return rc;
 }
@@ -197,6 +200,9 @@ static int user_by_name(const char *user, struct hs_cred *out, char *err,
         rc = copy_out(out->home, sizeof(out->home),
                       pw.pw_dir ? pw.pw_dir : "/", err, cap,
                       "home directory too long", user);
+    if (rc == 0 && pw.pw_shell && pw.pw_shell[0])
+        rc = copy_out(out->shell, sizeof(out->shell), pw.pw_shell, err, cap,
+                      "shell too long", user);
     free(buf);
     return rc;
 }
