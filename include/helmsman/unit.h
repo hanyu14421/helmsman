@@ -304,7 +304,9 @@ struct hs_service_config {
      * LOGNAME, HOME, SHELL, UID, GID -- in the layer between the manager's
      * environment and the unit's own Environment=. On by default: a service
      * that reads $HOME to find its configuration must find the user's, and a
-     * program that checks $UID must see the id it actually runs as. */
+     * program that checks $UID must see the id it actually runs as. SHELL is
+     * the one key that can also be taken away: an entry without a shell gets
+     * the manager's inherited SHELL= removed rather than left in place. */
     bool export_passwd_vars;
     /* RemainAfterExit=: a oneshot that exits 0 stays "started" with no
      * process, until it is stopped on purpose. Its ExecStop= is then the

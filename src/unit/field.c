@@ -216,8 +216,8 @@ const struct hs_field hs_service_fields[] = {
       "Give the program USER=, LOGNAME=, HOME=, SHELL=, UID= and GID= of the "
       "account User= names, in the layer between the manager's environment and "
       "the unit's own Environment=, which still wins. A numeric User= with no "
-      "passwd entry exports the digits and HOME=/ and leaves SHELL= alone, "
-      "because there is no shell entry to read. Default yes. Our own key: "
+      "passwd entry exports the digits and HOME=/, and removes an inherited "
+      "SHELL= because there is no shell entry to read. Default yes. Our own key: "
       "systemd sets these unconditionally and offers no way to say no."),
     F("Socket", "SocketUser", HS_FIELD_STRING, socket_user, NULL,
       "Owner of a Unix socket file, by name or uid. Default: the manager's."),
