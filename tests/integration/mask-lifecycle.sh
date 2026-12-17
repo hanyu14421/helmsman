@@ -209,12 +209,13 @@ grep -q "service pair_a.service: kept\|service pair_b.service: kept" \
     "$wrk/mgr.log" &&
     fail "a gone unit was kept: $(grep "pair_" "$wrk/mgr.log")"
 
-# 7. Three nodes, one chain, all three files deleted. Two passes are not
-# enough and neither is any other number: a requires b requires c, the table is
-# walked in load order, so the head is refused twice while its chain is being
-# taken apart. Only "ask again while asking gets somewhere" drops all three,
-# and the depth of the chain never has to be guessed.
-cat >"$units/chain_c.service" <<UNIT
+# 7. Three nodes, one chain, all three files deleted. The scan sorts names, so
+# the deepest mount is asked first: chain_a requires nothing, chain_b requires
+# chain_a, chain_c requires chain_b, and the table is walked a, b, c -- every
+# refusal points at a unit that is still in the table, and a fixed number of
+# passes (2, 3, any) leaves the head behind. Only "ask again while asking gets
+# somewhere" drops all three.
+cat >"$units/chain_a.service" <<UNIT
 [Service]
 Type=oneshot
 RemainAfterExit=yes
@@ -223,7 +224,7 @@ ExecStart=/bin/true
 UNIT
 cat >"$units/chain_b.service" <<UNIT
 [Unit]
-Requires=chain_c.service
+Requires=chain_a.service
 
 [Service]
 Type=oneshot
@@ -231,7 +232,7 @@ RemainAfterExit=yes
 AutoStart=no
 ExecStart=/bin/true
 UNIT
-cat >"$units/chain_a.service" <<UNIT
+cat >"$units/chain_c.service" <<UNIT
 [Unit]
 Requires=chain_b.service
 

@@ -78,11 +78,11 @@ MUTATIONS = [
         # One unit whose file is gone survives the rescan.
         "vanish-batch-stops-at-the-first-refusal",
         "src/service/units.c",
-        "        if (strcmp(why, \"still required by another unit\") == 0 &&\n"
-        "            hs_strvec_push_dup(&later, gone.items[i]) == 0)\n"
-        "            continue;",
-        "        if (false)\n"
-        "            continue;",
+        "            if (strcmp(why, \"still required by another unit\") == 0 &&\n"
+        "                hs_strvec_push_dup(&again, batch.items[i]) == 0)\n"
+        "                continue;",
+        "            if (false)\n"
+        "                continue;",
         "mask-lifecycle.sh",
     ),
     (
