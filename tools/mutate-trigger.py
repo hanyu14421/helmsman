@@ -79,7 +79,7 @@ MUTATIONS = [
         "src/service/after-stop.c",
         "        hs_log(HS_LOG_NOTICE, \"service %s: %s %s\", svc->name, key, t->name);\n"
         "        t->triggered = true;\n"
-        "        (void)hs_supervisor_start_with_deps(sup, t);",
+        "        (void)hs_supervisor_activate(sup, t, HS_ACT_TRIGGER);",
         "        hs_log(HS_LOG_NOTICE, \"service %s: %s %s\", svc->name, key, t->name);\n"
         "        t->triggered = true;\n"
         "        (void)hs_supervisor_start(sup, t);",
