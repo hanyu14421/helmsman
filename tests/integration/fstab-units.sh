@@ -40,25 +40,84 @@ cleanup() {
         kill -TERM "$mgr" 2>/dev/null
         wait "$mgr" 2>/dev/null
     fi
+    # A mount point the test made itself is the test's to take down, whatever
+    # the manager did with the unit.
+    if [ "${made:-0}" = 1 ]; then
+        umount "$mp" 2>/dev/null || true
+    fi
     rm -rf "$wrk"
 }
 trap cleanup EXIT
 
 mkdir -p "$units" || fail "cannot create $units"
 
-# This test must never mount anything, and it has to run as root inside a
-# container, where /dev/shm is not always a mount point. So "already there" is
-# the first mount point this machine actually has: not /, not one of the four
-# the boot owns, and without a space in the path (the unit name would be
-# %-escaped, and the shell does not re-implement that). What= and Type= come
-# from mountinfo, so the unit describes the mount it finds and adoption is the
-# only thing that can happen -- no privileges, no kernel call, no second layer.
-pick=$(awk '$5 ~ /^\// && $5 != "/" && $5 !~ /^\/(proc|sys|dev|run)(\/|$)/ && $5 !~ / / { print $1, $5, $9, $10; exit }' /proc/self/mountinfo)
-[ -n "$pick" ] || fail "no mount point to adopt on this host"
-mid=$(printf '%s' "$pick" | cut -d' ' -f1)
-mp=$(printf '%s' "$pick" | cut -d' ' -f2)
-fstype=$(printf '%s' "$pick" | cut -d' ' -f3)
-what=$(printf '%s' "$pick" | cut -d' ' -f4)
+# The unit has to adopt a mount point that is already there, without mounting
+# a second layer over it. Which mount point is safe to adopt is a question with
+# three answers, tried in this order:
+#
+#   1. one under /tmp: scratch by construction, and present on hosts that keep
+#      /tmp on its own filesystem
+#   2. one the test makes itself, a tmpfs over $wrk/adopt, when it has the
+#      privilege (the QEMU boot and distro-container jobs run as root)
+#   3. failing both, any directory mount except /, the four the boot owns, and
+#      anything that contains the working tree
+#
+# Why the third pool excludes the tree: adopting is correct, but the unit's
+# stop unmounts what it adopted, and a teardown that unmounts /work takes the
+# sources out from under the suite -- that is exactly how a distro job failed,
+# with FileNotFoundError on the very tests that had not started yet.
+#
+# Why the pool is not just "the first entry in mountinfo": docker bind-mounts
+# files (/etc/hosts and friends), so the first entry is often not a directory.
+cwd=$(pwd -P)
+awk -v cwd="$cwd" '
+    {
+        mp = $5
+        if (mp !~ /^\// || mp == "/") next
+        if (mp ~ /^\/(proc|sys|dev|run)(\/|$)/) next
+        if (mp ~ / /) next
+        if (cwd == mp || index(cwd, mp "/") == 1) next
+        fstype = ""; what = ""
+        for (i = 7; i <= NF; i++) if ($i == "-") { fstype = $(i + 1); what = $(i + 2); break }
+        print $1, mp, fstype, what
+    }' /proc/self/mountinfo >"$wrk/mounts"
+
+mid=""
+mp=""
+fstype=""
+what=""
+take() { # $1: a pattern the mount point has to match
+    while read -r c_mid c_mp c_type c_what; do
+        [ -d "$c_mp" ] || continue
+        case "$c_mp" in
+        $1) ;;
+        *) continue ;;
+        esac
+        mid=$c_mid
+        mp=$c_mp
+        fstype=$c_type
+        what=$c_what
+        return 0
+    done <"$wrk/mounts"
+    return 1
+}
+
+take '/tmp/*' || true
+if [ -z "$mp" ]; then
+    mp=$wrk/adopt
+    mkdir -p "$mp" || fail "cannot create $mp"
+    if mount -t tmpfs tmpfs "$mp" 2>/dev/null; then
+        made=1
+        fstype=tmpfs
+        what=tmpfs
+        mid=$(awk -v p="$mp" '$5 == p { print $1; exit }' /proc/self/mountinfo)
+    else
+        mp=""
+        take '*' || true
+    fi
+fi
+[ -n "$mp" ] || fail "no mount point to adopt on this host, and no privilege to make one"
+[ -n "$mid" ] || fail "cannot read the mount id of $mp"
 [ -n "$what" ] || what=none
 mpname=$(printf '%s' "$mp" | sed 's|^/||; s|/|-|g')
 

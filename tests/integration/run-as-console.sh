@@ -40,7 +40,7 @@ cat >"$units/console.service" <<EOF
 Type=oneshot
 RemainAfterExit=yes
 RunAsConsole=yes
-ExecStart=/bin/sh -c 'exec 3>&1 4>&0; readlink /proc/self/fd/4 >$wrk/stdin; readlink /proc/self/fd/3 >$wrk/stdout; tty >$wrk/tty 2>&1 || true'
+ExecStart=/bin/sh -c 'exec 3>&1 4>&0; readlink /proc/self/fd/4 >$wrk/stdin; readlink /proc/self/fd/3 >$wrk/stdout; tty >$wrk/ttyout 2>&1 || true'
 EOF
 
 # A pty stands in for the console: the test holds the master end, the slave
@@ -86,10 +86,19 @@ done
     fail "stdout is $(cat "$wrk/stdout"), not the console"
 # `tty` prints the terminal only when the process has it as its controlling
 # tty: "not a tty" is exactly the failure this key exists to prevent.
-grep -q "not a tty" "$wrk/tty" &&
+#
+# The file exists from the moment the redirect truncates it, so wait for the
+# answer itself: on a loaded runner the write lands a tick after the file.
+i=0
+while [ ! -s "$wrk/ttyout" ]; do
+    i=$((i + 1))
+    [ "$i" -gt 100 ] && fail "tty never answered"
+    sleep 0.05
+done
+grep -q "not a tty" "$wrk/ttyout" &&
     fail "the console was opened but never claimed as a controlling tty"
-grep -qx "$pty_line" "$wrk/tty" ||
-    fail "tty answered '$(cat "$wrk/tty")', not the console"
+grep -qx "$pty_line" "$wrk/ttyout" ||
+    fail "tty answered '$(cat "$wrk/ttyout")', not the console"
 
 kill "$mgr" 2>/dev/null || true
 wait "$mgr" 2>/dev/null || true
@@ -97,7 +106,7 @@ mgr=""
 
 # Without a console path that exists, the start has to fail and say which file:
 # silently running a getty with /dev/null is the defect being fixed.
-rm -f "$wrk/stdin" "$wrk/stdout" "$wrk/tty"
+rm -f "$wrk/stdin" "$wrk/stdout" "$wrk/ttyout"
 "$bin" --allow-non-pid1 --unit-dir="$units" --control="$wrk/control2" \
     --console="$wrk/no-such-console" >"$wrk/mgr2.log" 2>&1 &
 mgr=$!
