@@ -209,17 +209,13 @@ MUTATIONS = [
         # slot after acting instead of before.
         "refusal-leaves-the-start-running",
         "src/control/commands.c",
-        """        if (!job) {
-            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                    "no room for another job");
-            break;
-        }""",
-        """        if (!job) {
-            (void)hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));
-            n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
-                                    "no room for another job");
-            break;
-        }""",
+        """        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
+                              held && held->park.used);
+        if (!job) {""",
+        """        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
+                              held && held->park.used);
+        if (!job) {
+            (void)hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));""",
         "job-capacity.sh",
     ),
     (

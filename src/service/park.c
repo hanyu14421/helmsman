@@ -27,6 +27,13 @@ unsigned long hs_service_park(struct hs_service *svc)
         return svc->park.id;
     svc->park.used = true;
     svc->park.since_ms = hs_clock_monotonic_msec();
+    /* The number wraps, and that is deliberate: a park number is a *label*
+     * -- printed in a row and in a log line, never handed to a client and
+     * never used to address anything. Job numbers are handles: `cancel` takes
+     * one, so they are spent and never reused. The rule is "a number somebody
+     * can point with is never reused"; a label may come round again, and
+     * refusing to park because 2^64 stops have happened would turn a cosmetic
+     * bound into a start that cannot be queued at all. */
     if (svc->sup) {
         if (svc->sup->next_park == 0)
             svc->sup->next_park = 1;
