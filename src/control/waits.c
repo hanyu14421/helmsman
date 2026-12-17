@@ -162,7 +162,7 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
  * be" beside the ring that decides how many exist: 16 is the ring's size and
  * the only number the two places could disagree about.
  */
-bool hs_ctl_list_done(struct hs_control *ctl, struct conn *c,
+void hs_ctl_list_done(struct hs_control *ctl, struct conn *c,
                       const struct hs_ctl_request *req, char *reply,
                       size_t cap)
 {
@@ -186,16 +186,19 @@ bool hs_ctl_list_done(struct hs_control *ctl, struct conn *c,
                            "list-done takes a count from 1 to %d",
                            (int)HS_OUTCOME_KEEP);
             n = hs_ctl_reply_failed(reply, cap, req->id, why);
-            return n <= 0 || hs_ctl_conn_send(ctl, c, reply, (size_t)n) >= 0;
+            if (n > 0)
+                (void)hs_ctl_conn_send(ctl, c, reply, (size_t)n);
+            return;
         }
         want = (size_t)count;
     }
     rows = hs_ctl_send_done(ctl, c, req->id, want, reply, cap);
     if (rows == (size_t)-1)
-        return false; /* the connection is gone, nothing left to answer */
+        return; /* the connection is gone, nothing left to answer */
     n = hs_ctl_reply_done(reply, cap, req->id,
                           rows == 0 ? "no outcomes" : "outcomes listed");
-    return n <= 0 || hs_ctl_conn_send(ctl, c, reply, (size_t)n) >= 0;
+    if (n > 0)
+        (void)hs_ctl_conn_send(ctl, c, reply, (size_t)n);
 }
 
 /*

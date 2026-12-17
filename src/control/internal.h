@@ -158,8 +158,8 @@ size_t hs_ctl_send_list(struct hs_control *ctl, struct conn *c, unsigned long id
                         char *reply, size_t cap);
 const char *hs_ctl_state_word(const struct hs_service *svc);
 /* Defined in waits.c: the whole `list-done` answer -- the optional count, the
- * rows, the word. False when the connection went away mid-answer. */
-bool hs_ctl_list_done(struct hs_control *ctl, struct conn *c,
+ * rows, the word. Nothing comes back: the answer is the answer. */
+void hs_ctl_list_done(struct hs_control *ctl, struct conn *c,
                       const struct hs_ctl_request *req, char *reply,
                       size_t cap);
 /* Defined in waits.c: the `list-done` rows, one DATA line per finish the ring

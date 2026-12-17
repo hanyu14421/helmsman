@@ -94,6 +94,10 @@ bool hs_service_unpark(struct hs_service *svc);
 #define HS_OUTCOME_KEEP 16
 #define HS_OUTCOME_WORD_MAX 12
 #define HS_OUTCOME_WHY_MAX 128
+/* The longest word either producer has: "trigger" and "restart". A word that
+ * outgrew the field would be cut in silence at every use, so the width is
+ * checked where it is declared. */
+#define HS_OUTCOME_WORD_LONGEST 7
 
 enum hs_outcome_kind {
     HS_OUTCOME_JOB = 0,  /* a request a client made */

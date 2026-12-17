@@ -26,6 +26,11 @@
 
 #include "supervisor-internal.h"
 
+/* The record's word fields are wider than any word the two producers write;
+ * if one ever outgrew them, every copy would be cut in silence. */
+hs_static_assert(HS_OUTCOME_WORD_MAX > HS_OUTCOME_WORD_LONGEST,
+                 "a verb or cause word must fit beside its NUL");
+
 const char *hs_activation_word(enum hs_activation act)
 {
     switch (act) {
