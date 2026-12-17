@@ -436,6 +436,10 @@ dinit 对"这个服务在哪"的回答不是"我早读过了"，而是"现在去
 
 **`.wants/` 链接不做 pull-in。** 那条分支写了又删了，不是懒得测：链接本身就是盘上的一个名字，全量扫描已经把链接目录走过了，目标只可能"已在"或"不在盘上"；前者情形下 pull-in 不可达，后者情形下 `Wants=` 是软依赖，一条指向空处的愿望本来就该安静地不成立。管理器跑起来之后新出现的链接归 `reload` 管，那是另一条命令该回答的问题。
 
+**加载期不连边，一次成图。** 扫描是一个文件一个文件读进来的，`hs_supervisor_load_file()` 每读成一 个就把边重算一遍——这在一张读到一半的表上等于给"还没轮到的人"判"不存在"：`x requires y` 而 y 只是排在列表后面，日志里就多一句 `requires y, which is not defined`，两千微秒后再被下一遍连边悄悄推翻。`struct hs_supervisor.loading` 把这两件事分开：扫描期间只加载（`load_dirs()` / `reload_dirs()` 各置一次，含闭包与 `Wants=` 软链），扫描结束清位、连一次边、再 `hs_deps_notify()`。运行时 `ctl load` / `ctl start` 不置位，仍旧一次加载一次连边，因为那里读进来的确实是"从没见过"的名字。判据在 `tests/integration/deps-stress.sh` 第 1 格：四个单元全在盘上时，日志里不许出现 `which is not defined`。
+
+**`hs_deps_notify()` 的两份工作。** 它现在同时是"依赖等到齐"和"排序等到齐"的唤醒点，反复重扫等待中的单元直到某一趟没有推进。错的形状只有三种：启动两次、漏唤醒、把还能救的判死。`tests/integration/deps-stress.sh` 四格全部从单元内部断言（每个单元往同一个文件里写一次自己的名字，于是"启动了两次"是行数而不是一次采样）：①四层，`After=` 与 `Requires=` 交错，marker 里的相对顺序就是顺序；②启动期就失败的依赖（`ExecStartPre=/bin/false`，不是"起来之后再死"——那是另一个问题）连带上层全部 `failed`，且两个上层一次都没跑；③十二个等待者排同一个依赖，依赖只 `started` 一次、每个等待者恰好一次、且都在它之后；④`Requires=` 没有 `After=` 时，依赖已失败仍允许启动——`Requires=` 是要求，不是顺序，这一条钉住它，改它就得先改测试。
+
 **测试与变异。** `tests/integration/pull-in.sh` 五格，全部在"启动时目录是空的、文件后放进去"的形态下测，因为那是"在盘上但没加载"唯一能存在的形状：①`ctl load` 一个别处的文件，把它 `Requires=` 的邻居从目录里读起来，且顺序是 dep 在前；②`ctl start` 直接按名字读一个 boot 之后才出现的文件；③三段链一次闭包全读出，且 `tail` 最先跑；④被 mask 的单元不被引用反激活，依赖它的单元启动失败且日志点名，mask 那条 NOTICE 在场、`rejected` 不在场；⑤既不在盘上也没加载的名字仍然是 "no such unit"（加载器不从字符串里造单元）。`tools/mutate-pull-in.py` 四条：`pull-in-never-reads`、`pull-in-ignores-the-mask`、`pull-in-one-round-only`、`start-does-not-pull-in`，四条全部被抓；`ci.yml` 的变异作业里同一步跑它们。`tests/integration/template-deps.sh` 三格管模板：依赖在扫描后才落盘，闭包必须按名字把它读起来；一个连接之后 database 先于实例运行；两个 `started` 各一次。`tests/integration/template-storm.sh` 两格量的是同一件事在并发下的形状——八个连接同时要同一个还没加载的依赖，它只被读一次、只被 `started` 一次、且排在任何实例之前；第二个连接要一个永远不会出现的依赖时，每个实例各得一条 `requires X, which is not defined`，监听器和管理器都活着。`tools/mutate-round7.py` 的 `template-refs-not-walked` 打的就是这个洞，判据是两个脚本的**与**（`template-deps.sh+template-storm.sh`）：只跑前者时变异体在它那一格就已经红，风暴那格单独也红（把模板表那行改成 `grew += 0` 后八条日志各说一次 `db.service` 没定义）。
 
 ---

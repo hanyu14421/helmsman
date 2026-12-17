@@ -372,6 +372,9 @@ int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
             (void)snprintf(err, cap, "cannot scan unit directories");
         return -EINVAL;
     }
+    /* Same rule as a first scan: the table is being rewritten entry by entry,
+     * so the link pass waits until the whole scan has had its say. */
+    sup->loading = true;
     for (i = 0; i < names.len; i++) {
         const char *name = names.items[i];
         struct hs_diag_list diags;
@@ -425,6 +428,7 @@ int hs_supervisor_reload_dirs(struct hs_supervisor *sup,
     drop_vanished_templates(sup, dirs);
     (void)hs_supervisor_pull_in_refs(sup, dirs);
     apply_wants_links(sup, dirs);
+    sup->loading = false;
     (void)hs_supervisor_link_deps(sup);
     hs_deps_notify(sup);
     hs_strvec_clear(&names);
@@ -465,6 +469,8 @@ int hs_supervisor_load_dirs(struct hs_supervisor *sup,
             (void)snprintf(err, cap, "cannot scan unit directories");
         return -EINVAL;
     }
+    /* From here to the link pass the table is being filled: see `loading`. */
+    sup->loading = true;
     for (i = 0; i < names.len; i++) {
         char path[512];
         char why[192];
@@ -498,6 +504,7 @@ int hs_supervisor_load_dirs(struct hs_supervisor *sup,
 
     (void)hs_supervisor_pull_in_refs(sup, dirs);
     apply_wants_links(sup, dirs);
+    sup->loading = false;
     (void)hs_supervisor_link_deps(sup);
     hs_deps_notify(sup);
 

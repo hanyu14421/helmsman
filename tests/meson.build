@@ -58,6 +58,7 @@ test_sources = files(
   'integration/gate-stress.sh',
   'integration/mask-lifecycle.sh',
   'integration/ordering.sh',
+  'integration/deps-stress.sh',
   'integration/slots.sh',
   'integration/env-file.sh',
   'integration/run-as-console.sh',
@@ -389,6 +390,12 @@ test('ordering',
   find_program('integration/ordering.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 120,
+  suite: 'integration')
+
+test('deps-stress',
+  find_program('integration/deps-stress.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 180,
   suite: 'integration')
 
 test('pull-in',

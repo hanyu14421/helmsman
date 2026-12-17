@@ -235,10 +235,15 @@ int hs_supervisor_load_text(struct hs_supervisor *sup, const char *name,
     }
     svc->cfg = cfg; /* ownership moves into the service */
     /* Names may now resolve differently for everyone: a late unit can be the
-     * missing requirement of one loaded earlier. */
-    (void)hs_supervisor_link_deps(sup);
-    /* A start that was parked behind this very unit may now be able to go. */
-    hs_deps_notify(sup);
+     * missing requirement of one loaded earlier. Not in the middle of a scan
+     * though -- there the table is half read by construction, and each of
+     * these passes would report every neighbour that is still on the list as
+     * "not defined". The scan links once, at the end (hs_supervisor_load_dirs). */
+    if (!sup->loading) {
+        (void)hs_supervisor_link_deps(sup);
+        /* A start that was parked behind this very unit may now be able to go. */
+        hs_deps_notify(sup);
+    }
     return 0;
 }
 

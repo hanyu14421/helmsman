@@ -134,6 +134,13 @@ struct hs_supervisor {
     /* Monotonic milliseconds at construction: the reference for OnBootSec=. */
     uint64_t boot_ms;
     bool shutting_down;
+    /* A scan is reading the directory: files are being loaded one at a time,
+     * so any link pass now would judge a half-built table. "x requires y",
+     * with y still on the list to read, is not a missing requirement -- it is
+     * a load that has not finished, and it is exactly the shape a boot has.
+     * Loading is not linking: while this is set the loader loads, and the one
+     * link pass at the end sees every name at once. */
+    bool loading;
     /* The cycle in the start gates has already been reported once: re-linking
      * the same broken graph on every reload must not repeat the paragraph. */
     bool cycle_reported;
