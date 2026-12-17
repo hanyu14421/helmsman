@@ -185,8 +185,17 @@ wait "$two_stop" || rc_stop=$?
 # protocol error or half a line is as unanswered as one that got nothing, and
 # "non-empty" said yes to all three. `ok` is what the immediate path answers
 # for the same request, so the two waiters are owed exactly that.
-[ "$(cat "$wrk/two-start.out")" = ok ] ||
-    fail "the start client was answered '$(cat "$wrk/two-start.out")', not ok"
+# Nothing is mounted: the mount(2) in the helper was refused, and the stop
+# behind the request was satisfied by that refusal. So the start is not a
+# success and must not be answered `ok` -- the unit is not *failed* either,
+# because the refusal is what the stop wanted, and "not failed" is exactly the
+# shape that used to make this client read `ok` a moment after nothing mounted.
+case $(cat "$wrk/two-start.out") in
+*"cancelled by a stop"*) ;;
+*)
+    fail "the start client was answered '$(cat "$wrk/two-start.out")', not a cancellation"
+    ;;
+esac
 [ "$(cat "$wrk/two-stop.out")" = ok ] ||
     fail "the stop client was answered '$(cat "$wrk/two-stop.out")', not ok"
 # The stop was satisfied by the refusal, so the unit has to say so, and nothing

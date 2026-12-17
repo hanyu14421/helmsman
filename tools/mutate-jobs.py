@@ -104,6 +104,19 @@ MUTATIONS = [
     (void)hs_supervisor_stop(svc->sup, svc);""",
         "mount-async.sh",
     ),
+    (
+        # Only a *queued* start reads as cancelled, not one whose attempt was
+        # already in the helper: the mount is refused, nothing is mounted, the
+        # stop is satisfied by the refusal, the unit is not failed -- and the
+        # client that asked for it is told `ok`.
+        "attempted-start-reads-as-ok",
+        "src/control/waits.c",
+        """        if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
+            !hs_state_is_failed(&svc->rt)) {""",
+        """        if (w->queued && svc->rt.state == HS_SVC_STOPPED &&
+            svc->stop_requested && !hs_state_is_failed(&svc->rt)) {""",
+        "mount-async.sh",
+    ),
 ]
 
 

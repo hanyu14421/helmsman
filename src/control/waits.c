@@ -264,8 +264,15 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
         if (svc->start_pending || svc->rt.state == HS_SVC_STARTING ||
             svc->rt.state == HS_SVC_STOPPING)
             continue;
-        if (w->queued && svc->rt.state == HS_SVC_STOPPED &&
-            svc->stop_requested && !hs_state_is_failed(&svc->rt)) {
+        /* Asked to start, and the unit went down instead. `queued` is not the
+         * test: an attempt that was already in flight when the stop arrived
+         * ends the same way, and answering it `ok` because the unit is not
+         * *failed* is the same lie in a different place -- the mount was
+         * refused, nothing is mounted, and the client was told it started. The
+         * unit's own failure is a different answer and is checked first, by
+         * `hs_ctl_start_ok()`. */
+        if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
+            !hs_state_is_failed(&svc->rt)) {
             wait_answer(ctl, w, false, "the start was cancelled by a stop");
             continue;
         }
