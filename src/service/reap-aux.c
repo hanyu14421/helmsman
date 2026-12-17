@@ -32,9 +32,8 @@ static void on_stop_command_done(struct hs_service *svc, int status)
     if (svc->rt.state != HS_SVC_STOPPING) {
         /* The stop already finished while the command ran; a restart that was
          * waiting for it can go now. */
-        if (svc->rt.state == HS_SVC_STOPPED && svc->start_pending &&
+        if (svc->rt.state == HS_SVC_STOPPED && hs_service_unpark(svc) &&
             !svc->sup->shutting_down) {
-            svc->start_pending = false;
             (void)hs_supervisor_start_with_deps(svc->sup, svc);
         }
         return;

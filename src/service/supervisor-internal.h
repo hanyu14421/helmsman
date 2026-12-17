@@ -137,6 +137,10 @@ struct hs_supervisor {
     int signal_fd;
     /* Monotonic milliseconds at construction: the reference for OnBootSec=. */
     uint64_t boot_ms;
+    /* The next park number (src/service/park.c). A label for `list-jobs` and
+     * the log, never something a client holds -- request numbers are, and
+     * those are spent rather than wrapped. */
+    unsigned long next_park;
     bool shutting_down;
     /* A scan is reading the directory: files are being loaded one at a time,
      * so any link pass now would judge a half-built table. "x requires y",

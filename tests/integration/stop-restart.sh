@@ -185,6 +185,8 @@ grep -q 'why="waiting for a stop to finish"' "$wrk/jobs" ||
     fail "a queued job did not say why: $(cat "$wrk/jobs")"
 grep -q "age=[0-9]*ms" "$wrk/jobs" ||
     fail "a job did not say how long it has been waiting: $(cat "$wrk/jobs")"
+grep -q "phase=queued park=[1-9][0-9]* " "$wrk/jobs" ||
+    fail "a queued start did not name the park it is waiting on: $(cat "$wrk/jobs")"
 "$ctl" --socket="$ctl_sock" stop patient.service >/dev/null 2>&1 || true
 if wait "$queued"; then
     fail "a queued start cancelled by a stop was answered ok: $(cat "$wrk/queued")"
@@ -220,6 +222,14 @@ job=$(sed -n 's/^JOB id=\([0-9]*\) verb=start unit=patient.service phase=queued.
 [ -n "$job" ] || fail "no queued job to cancel: $(cat "$wrk/jobs")"
 [ "$(grep -c 'unit=patient.service phase=queued' "$wrk/jobs")" -eq 2 ] ||
     fail "two clients on one park are not two jobs: $(cat "$wrk/jobs")"
+# Two requests, one park: that is what makes cancelling one of them a decision
+# about the other, and it is visible from outside instead of being a property
+# of the code. A park number per row would be two intents, and the stop would
+# owe two starts.
+parks=$(sed -n 's/.*unit=patient.service phase=queued park=\([0-9]*\) .*/\1/p' \
+    "$wrk/jobs" | sort -u)
+[ "$(printf '%s\n' "$parks" | wc -l)" -eq 1 ] ||
+    fail "two clients on one park named $(printf '%s ' $parks)parks: $(cat "$wrk/jobs")"
 "$ctl" --socket="$ctl_sock" cancel "$job" >"$wrk/cancel" 2>&1 ||
     fail "cancel failed: $(cat "$wrk/cancel")"
 grep -q "job $job cancelled" "$wrk/cancel" ||

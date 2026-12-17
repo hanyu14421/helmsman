@@ -200,7 +200,7 @@ void hs_service_after_stop(struct hs_service *svc)
          * now would put two generations of the service in one stop command's
          * hands; wait for it to be reaped. */
         svc->rt.restarts++;
-        svc->start_pending = true;
+        (void)hs_service_park(svc);
         return;
     }
     if (action == HS_RESTART_GIVE_UP)
@@ -211,8 +211,7 @@ void hs_service_after_stop(struct hs_service *svc)
      * policy would have brought the service back anyway, but a caller asked and
      * is waiting for it. The flag is cleared here because nothing else will:
      * it is set by start-while-stopping and read exactly once. */
-    if (svc->start_pending) {
-        svc->start_pending = false;
+    if (hs_service_unpark(svc)) {
         (void)hs_supervisor_start_with_deps(sup, svc);
         return;
     }

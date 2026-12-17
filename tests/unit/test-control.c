@@ -92,7 +92,7 @@ static void test_unit_line(void)
      * the one the operator can only wait out. */
     svc.waiting_deps = false;
     svc.waiting_conflicts = true;
-    svc.start_pending = true;
+    svc.park.used = true;
     hs_ctl_unit_line(&svc, "enabled", line, sizeof(line));
     HS_EQ_STR(line, "app.service stopped normal pid=0 restarts=0 install=enabled "
                     "wait=\"waiting for a stop to finish\"");
@@ -122,7 +122,7 @@ static void test_wait_words(void)
 
     /* A start queued behind a stop outranks both: the stop has to finish
      * before either of the other two can even be asked. */
-    svc.start_pending = true;
+    svc.park.used = true;
     HS_EQ_I64(hs_service_wait(&svc), HS_WAIT_STOP);
     HS_EQ_STR(hs_service_wait_word(HS_WAIT_STOP),
               "waiting for a stop to finish");

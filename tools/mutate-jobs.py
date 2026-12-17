@@ -132,6 +132,16 @@ MUTATIONS = [
     svc->waiting_deps = false;""",
         "stop-restart.sh",
     ),
+    (
+        # The park is the unit's, but the row names the request: two clients
+        # waiting on one stop print two numbers, and the row stops being a
+        # pointer to the thing being waited on.
+        "park-number-per-request",
+        "src/control/waits.c",
+        """                         w->job, job_verb(w->verb), w->unit, svc->park.id,""",
+        """                         w->job, job_verb(w->verb), w->unit, w->job,""",
+        "stop-restart.sh",
+    ),
 ]
 
 

@@ -100,7 +100,7 @@ static bool ordering_hold(const struct hs_service *dep)
         return true;
     if (dep->rt.state != HS_SVC_STOPPED)
         return false;
-    return dep->waiting_deps || dep->start_pending || dep->order_pending;
+    return dep->waiting_deps || dep->park.used || dep->order_pending;
 }
 
 static int gate_body(struct hs_supervisor *sup, struct hs_service *svc)
@@ -207,7 +207,7 @@ enum hs_wait hs_service_wait(const struct hs_service *svc)
 {
     if (!svc)
         return HS_WAIT_NONE;
-    if (svc->start_pending)
+    if (svc->park.used)
         return HS_WAIT_STOP;
     if (svc->waiting_conflicts)
         return HS_WAIT_CONFLICT;
@@ -245,7 +245,7 @@ int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
         return 0;
     if (svc->rt.state == HS_SVC_STOPPING) {
         /* Will be re-evaluated when the stop completes. */
-        svc->start_pending = true;
+        (void)hs_service_park(svc);
         return -EBUSY;
     }
     /* Conflicts= is read before the gates: "these two are never both up" is a

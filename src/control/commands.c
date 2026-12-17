@@ -181,7 +181,7 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
      * `start` mean "it is up" instead of "somebody wrote it down": the reply
      * arrives from hs_ctl_on_state_word() when the queued start lands, fails,
      * or is cancelled by a stop that came after it. */
-    if (rc == -EBUSY && svc->start_pending)
+    if (rc == -EBUSY && svc->park.used)
         return -EINPROGRESS;
     if (!hs_ctl_start_ok(svc, rc, why, whycap))
         return rc < 0 ? rc : -EPERM;
@@ -322,7 +322,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             struct hs_service *held = hs_supervisor_find(ctl->sup, req.arg);
 
             if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg, HS_CTL_WAIT_START,
-                                  held && held->start_pending))
+                                  held && held->park.used))
                 n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                         "no room for another job");
             break;
@@ -370,7 +370,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             if (drc == -EINPROGRESS) {
                 if (!hs_ctl_wait_hold(ctl, c, req.id, req.arg,
                                       HS_CTL_WAIT_START,
-                                      svc->start_pending))
+                                      svc->park.used))
                     n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                             "no room for another job");
                 break;

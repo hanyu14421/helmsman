@@ -114,7 +114,7 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
         last = w->job;
         age = (unsigned long)(now - w->held_ms);
         svc = hs_supervisor_find(ctl->sup, w->unit);
-        if (w->queued && svc && svc->start_pending) {
+        if (w->queued && svc && svc->park.used) {
             enum hs_wait wait = hs_service_wait(svc);
 
             /* A queued start is behind a stop by construction; an empty word
@@ -122,10 +122,13 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
              * then is the stop's word rather than a blank field. */
             if (wait == HS_WAIT_NONE)
                 wait = HS_WAIT_STOP;
+            /* `park=` is why two such rows can be recognised as one thing:
+             * the stop owes one start, the unit is where that is recorded, and
+             * the number is the same for every client waiting on it. */
             n = snprintf(line, sizeof(line),
-                         "JOB id=%lu verb=%s unit=%s phase=queued why=\"%s\" "
-                         "age=%lums\n",
-                         w->job, job_verb(w->verb), w->unit,
+                         "JOB id=%lu verb=%s unit=%s phase=queued park=%lu "
+                         "why=\"%s\" age=%lums\n",
+                         w->job, job_verb(w->verb), w->unit, svc->park.id,
                          hs_service_wait_word(wait), age);
         } else {
             n = snprintf(line, sizeof(line),
@@ -189,7 +192,7 @@ bool hs_ctl_start_ok(const struct hs_service *svc, int rc, char *why,
      * was already given. The word says what is happening; the exit status says
      * the request is not done. Holding the reply until the queued start lands
      * is the job layer's second half, not this function's. */
-    if (rc == -EBUSY && svc->start_pending) {
+    if (rc == -EBUSY && svc->park.used) {
         (void)snprintf(why, whycap, "%s", hs_service_wait_word(HS_WAIT_STOP));
         return false;
     }
@@ -265,7 +268,7 @@ void hs_ctl_on_state_word(struct hs_supervisor *sup, struct hs_service *svc,
             wait_answer(ctl, w, false, "the request was cancelled");
             continue;
         }
-        if (svc->start_pending || svc->rt.state == HS_SVC_STARTING ||
+        if (svc->park.used || svc->rt.state == HS_SVC_STARTING ||
             svc->rt.state == HS_SVC_STOPPING)
             continue;
         /* Asked to start, and the unit went down instead. `queued` is not the
@@ -390,7 +393,7 @@ int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
         (void)snprintf(why, cap, "no such unit");
         return -ENOENT;
     }
-    if (w->want == HS_CTL_WAIT_START && w->queued && svc->start_pending) {
+    if (w->want == HS_CTL_WAIT_START && w->queued && svc->park.used) {
         char unit[HS_SERVICE_NAME_MAX];
 
         (void)snprintf(unit, sizeof(unit), "%s", w->unit);

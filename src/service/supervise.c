@@ -404,7 +404,7 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
     }
     if (rc == -EBUSY) {
         /* Stopping: queue the start for when the stop settles. */
-        svc->start_pending = true;
+        (void)hs_service_park(svc);
         return -EBUSY;
     }
     if (rc != 0) {
@@ -529,7 +529,7 @@ int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
      * `after_stop()` runs the parked start and the stop starts the unit. That
      * is the same lie as answering `ok` for a request that never ran, one
      * layer lower. */
-    svc->start_pending = false;
+    (void)hs_service_unpark(svc);
     svc->waiting_deps = false;
     svc->waiting_conflicts = false;
     /* A generation that was asked to come up by a trigger and never got to

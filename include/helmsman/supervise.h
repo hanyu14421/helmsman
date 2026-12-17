@@ -51,6 +51,33 @@
 struct hs_supervisor;
 struct hs_event;
 
+/* One stop buys one start.
+ *
+ * A start that arrives while the unit is still going down cannot be attempted
+ * yet and cannot be dropped -- the caller is waiting. It is kept here, on the
+ * unit, because that is what it is: one intent, not one per client. Two
+ * clients asking for the same start share this one, and a stop that arrives
+ * later takes it away from both, which is why cancelling it answers every
+ * waiter.
+ *
+ * The number exists for the same reason the request number does: a row in
+ * `list-jobs` and a line in the log have to point at the same thing. It is
+ * handed out once, when the intent is recorded; it is a label, not something a
+ * client holds (clients hold request numbers, and those are never reused).
+ */
+struct hs_park {
+    bool used;
+    unsigned long id;
+    uint64_t since_ms;
+};
+
+/* Record a start that cannot be attempted yet; returns its number. A park that
+ * is already standing keeps its number -- the second caller joins it. */
+unsigned long hs_service_park(struct hs_service *svc);
+/* Take the park away. True when there was one, so the caller does not have to
+ * ask twice before running the start it just withdrew. */
+bool hs_service_unpark(struct hs_service *svc);
+
 /* One address a socket unit listens on, and the loop watch that turns a
  * connection into a service start. */
 #define HS_LISTEN_MAX 8
@@ -189,7 +216,9 @@ struct hs_service {
      * answers, and the monotonic millisecond of its last WATCHDOG=1. */
     struct hs_loop_timer *watchdog;
     uint64_t watchdog_last_ms;
-    bool start_pending; /* start requested while stopping */
+    /* A start requested while stopping: the park above, which is the same
+     * fact with a name and a number. */
+    struct hs_park park;
     /* Held back because a unit this one conflicts with is still up, or still
      * on its way down. Conflicts= promises the two are never both up, and a
      * unit in `stopping` is still a process: this flag is what turns the

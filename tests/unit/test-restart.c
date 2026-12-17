@@ -179,14 +179,14 @@ static void test_start_while_stopping_queues(void)
     HS_EQ_ERR(hs_supervisor_stop(f.sup, svc), 0);
     HS_EQ_I64(svc->rt.state, HS_SVC_STOPPING);
     HS_EQ_ERR(hs_supervisor_start(f.sup, svc), EBUSY);
-    HS_CHECK(svc->start_pending);
+    HS_CHECK(svc->park.used);
     /* Still stopping: the request did not cut the stop short. */
     HS_EQ_I64(svc->rt.state, HS_SVC_STOPPING);
     HS_EQ_I64((int)svc->pid, (int)first);
 
     run_ms(&f, 500); /* the stop command finishes, the parked start runs */
     HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
-    HS_CHECK(!svc->start_pending);
+    HS_CHECK(!svc->park.used);
     HS_CHECK(svc->pid > 0);
     HS_CHECK(svc->pid != first);
 
@@ -235,11 +235,11 @@ static void test_start_twice_while_stopping_starts_once(void)
     HS_EQ_ERR(hs_supervisor_start(f.sup, svc), EBUSY);
     HS_EQ_ERR(hs_supervisor_start(f.sup, svc), EBUSY);
     HS_EQ_ERR(hs_supervisor_start(f.sup, svc), EBUSY);
-    HS_CHECK(svc->start_pending);
+    HS_CHECK(svc->park.used);
 
     run_ms(&f, 600);
     HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
-    HS_CHECK(!svc->start_pending);
+    HS_CHECK(!svc->park.used);
     HS_EQ_I64(count_lines(log), 2); /* the first generation and one successor */
 
     /* And once it is finally stopped, the supervisor is settled: no parked
@@ -247,7 +247,7 @@ static void test_start_twice_while_stopping_starts_once(void)
     HS_EQ_ERR(hs_supervisor_stop(f.sup, svc), 0);
     run_ms(&f, 600);
     HS_EQ_I64(svc->rt.state, HS_SVC_STOPPED);
-    HS_CHECK(!svc->start_pending);
+    HS_CHECK(!svc->park.used);
     HS_CHECK(hs_supervisor_settled(f.sup));
     fixture_close(&f);
     (void)unlink(log);
@@ -324,7 +324,7 @@ static void test_pending_start_beats_restart_delay(void)
 
     run_ms(&f, 600); /* 400 ms is less than RestartSec: the start was not delayed */
     HS_EQ_I64(svc->rt.state, HS_SVC_STARTED);
-    HS_CHECK(!svc->start_pending);
+    HS_CHECK(!svc->park.used);
     HS_CHECK(svc->restart_timer == NULL);
     HS_EQ_I64(count_lines(path), 2);
     /* A manual start is not a restart attempt. */
