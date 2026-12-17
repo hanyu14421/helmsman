@@ -105,16 +105,16 @@ MUTATIONS = [
         "mount-async.sh",
     ),
     (
-        # Only a *queued* start reads as cancelled, not one whose attempt was
-        # already in the helper: the mount is refused, nothing is mounted, the
-        # stop is satisfied by the refusal, the unit is not failed -- and the
-        # client that asked for it is told `ok`.
+        # The stop that ended the attempt is not named: the mount is refused,
+        # nothing is mounted, the stop is satisfied by the refusal, the unit is
+        # not failed -- so the start reads as `ok` to the client that asked for
+        # it, and to the activation line that took its word from the same
+        # function. One branch, two readers, both lied to.
         "attempted-start-reads-as-ok",
-        "src/control/waits.c",
-        """        if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
-            !hs_state_is_failed(&svc->rt)) {""",
-        """        if (j->queued && svc->rt.state == HS_SVC_STOPPED &&
-            svc->stop_requested && !hs_state_is_failed(&svc->rt)) {""",
+        "src/service/outcome.c",
+        """    if (svc->rt.state == HS_SVC_STOPPED && svc->stop_requested &&
+        !hs_state_is_failed(&svc->rt)) {""",
+        """    if (false) {""",
         "mount-async.sh",
     ),
     (
