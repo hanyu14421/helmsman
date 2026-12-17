@@ -325,7 +325,7 @@ static inline bool is_failure(stopped_reason_t r) {
 - **`%%`**：systemd 里它是"一个百分号"，这里没有任何展开，于是程序收到两个。**WARN**，提示写单个 `%`。`%%%` 只报一次：那对 `%%` 才是错，第二个 `%` 是同一个错再看一遍。降成警告是因为 `${dir%%:*}`——shell 去掉后缀的写法——是 `%%` 最常见的合法出身：把它当错误拒掉，就是拒掉一份正确的单元。
 - **单个 `%x` 与 `$x`**：**WARN**，不是 ERROR。`date +%Y`、`printf %s`、`awk '{print $1}'` 里这些都是普通参数，按错误拒掉会拒掉一批本来正确的单元。警告说的是实话：systemd 会展开，这里原样传给程序。`$` 只在后面跟着 `{`、`_`、`$` 或字母时才算（`$1`、行尾的 `$` 是文本），`awk` 的字段引用因此会被提醒一次——这是"愿意提醒"的代价，写在提示里，不靠读者猜。
 
-`%%` 之后的 `%x` 与 `$x` 同理：**WARN**。：`hs_unit_check_dialect()` 管一行，`hs_unit_check_lines()` 管一列。severity 的取舍写在文件头，因为它是这条规则唯一难的部分。
+规则都住在 `src/unit/dialect.c`，两个出口是 `hs_unit_check_dialect()`（管一行）与 `hs_unit_check_lines()`（管一列）；severity 的取舍写在文件头，因为它是这条规则唯一难的部分。
 
 **"说了要有人听见"是同一件事的另一半。** 在这个批量之前，WARN 只在 `helmsman-check` 里可见：`ctl load` 只回 `loaded x`，开机扫描只在拒绝时打 `first_error()`。于是"键重复，后者生效"这条警告在任何运行时路径上都等于不存在。现在三条路径都出声：
 
@@ -337,7 +337,7 @@ static inline bool is_failure(stopped_reason_t r) {
 
 跨键判决（"Restart=always on Type=oneshot"）是在文件读完以后下的，没有哪一行属于它。所以回复与日志都**不打印 `line 0:`**：假装它有行号，比不打印更坏。错误回复同时带上 hint——hint 才是"那改用什么"的地方，让操作员为此再去跑第二个工具是没必要的。
 
-这一节的每一条都有两层测试：`tests/unit/test-dialect.c` 钉住矩阵本身（`%%%`、行尾 `%`、`$1`、`${A}`、`-` 在中间、NULL 行、空列表），`tests/integration/semantics.sh` 钉住它对操作员的样子（被拒的单元不留在表里、拒绝文案点名键与拼法、按 hint 改完真的能载入、`%Y` 与 `$HOME` 原样到程序手里、重复键"后者生效"由重启计数证明）。哪条规则被删掉，`scratch/mutate_semantics.py` 里对应的一次变异会让**指名的那一格**先失败；变异不编译不算抓住。
+这一节的每一条都有两层测试：`tests/unit/test-dialect.c` 钉住矩阵本身（`%%%`、行尾 `%`、`$1`、`${A}`、`-` 在中间、NULL 行、空列表），`tests/integration/semantics.sh` 钉住它对操作员的样子（被拒的单元不留在表里、拒绝文案点名键与拼法、按 hint 改完真的能载入、`%Y` 与 `$HOME` 原样到程序手里、重复键"后者生效"由重启计数证明）。哪条规则被删掉，`tools/mutate-semantics.py` 里对应的一次变异会让**指名的那一格**先失败——CI 也跑它，因为变异存活意味着存在一条没人会读到的警告；变异不编译不算抓住。
 
 ---
 
