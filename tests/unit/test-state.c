@@ -160,6 +160,12 @@ static const struct cell matrix[] = {
       HS_STOP_UNKNOWN, NULL, 0, 0 },
     { HS_SVC_STOPPING, HS_EV_STOP_TIMEOUT, 0, HS_SVC_STOPPING,
       HS_STOP_UNKNOWN, NULL, 0, F_ESCALATED | F_OVERDUE },
+    /* The SIGKILL that carries out a watchdog stop is the means, not a second
+     * cause: the unit still died of not answering, and `status` has to say so
+     * after the deadline passed. This cell is why the escalation keeps the
+     * watchdog cause instead of overwriting it. */
+    { HS_SVC_STOPPING, HS_EV_STOP_TIMEOUT, 0, HS_SVC_STOPPING,
+      HS_STOP_UNKNOWN, NULL, F_WATCHDOG, F_WATCHDOG },
     { HS_SVC_STOPPING, HS_EV_DEP_FAILED, -EPERM, HS_SVC_STOPPING,
       HS_STOP_UNKNOWN, NULL, 0, 0 },
     { HS_SVC_STOPPING, HS_EV_WATCHDOG, -EPERM, HS_SVC_STOPPING,

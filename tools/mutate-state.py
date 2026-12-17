@@ -77,16 +77,19 @@ MUTATIONS = [
     ),
     (
         "overdue-stop-recorded-as-requested",
-        """            enter_stopped(rt, rt->watchdog_fired ? HS_STOP_WATCHDOG
-                          : rt->stop_overdue     ? HS_STOP_TIMEDOUT
-                                                 : HS_STOP_TERMREQUEST,
+        """            enter_stopped(rt, rt->stop_cause == HS_STOP_CAUSE_WATCHDOG
+                                  ? HS_STOP_WATCHDOG
+                              : rt->stop_cause == HS_STOP_CAUSE_ESCALATED
+                                  ? HS_STOP_TIMEDOUT
+                                  : HS_STOP_TERMREQUEST,
                           status);""",
         "            enter_stopped(rt, HS_STOP_TERMREQUEST, status);",
     ),
     (
         "watchdog-exit-recorded-as-signal",
-        """            enter_stopped(rt, rt->watchdog_fired ? HS_STOP_WATCHDOG
-                                                 : reason_from_status(status),
+        """            enter_stopped(rt, rt->stop_cause == HS_STOP_CAUSE_WATCHDOG
+                                  ? HS_STOP_WATCHDOG
+                                  : reason_from_status(status),
                           status);""",
         "            enter_stopped(rt, reason_from_status(status), status);",
     ),
@@ -97,8 +100,9 @@ MUTATIONS = [
     ),
     (
         "escalation-does-not-mark-overdue",
-        "            rt->stop_escalated = true;\n            rt->stop_overdue = true;",
-        "            rt->stop_escalated = true;",
+        "            if (rt->stop_cause != HS_STOP_CAUSE_WATCHDOG)\n"
+        "                rt->stop_cause = HS_STOP_CAUSE_ESCALATED;",
+        "            rt->stop_cause = HS_STOP_CAUSE_ESCALATED;",
     ),
     (
         "stop-request-still-restarts",
@@ -107,7 +111,9 @@ MUTATIONS = [
     ),
     (
         "watchdog-flag-not-set",
-        "            rt->watchdog_fired = true;\n            rt->state = HS_SVC_STOPPING;",
+        "            rt->stop_cause = HS_STOP_CAUSE_WATCHDOG;\n"
+        "            rt->state = HS_SVC_STOPPING;",
+        "            rt->stop_cause = HS_STOP_CAUSE_REQUEST;\n"
         "            rt->state = HS_SVC_STOPPING;",
     ),
 ]
