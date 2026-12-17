@@ -53,6 +53,8 @@ test_sources = files(
   'integration/accept-yes.sh',
   'integration/pull-in.sh',
   'integration/closure.sh',
+  'integration/template-deps.sh',
+  'integration/gate-stress.sh',
   'integration/mask-lifecycle.sh',
   'integration/ordering.sh',
   'integration/slots.sh',
@@ -255,6 +257,18 @@ test('fstab-units',
   find_program('integration/fstab-units.sh'),
   args: [helmsman.full_path(), helmsman_ctl.full_path()],
   timeout: 60,
+  suite: 'integration')
+
+test('template-deps',
+  find_program('integration/template-deps.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 60,
+  suite: 'integration')
+
+test('gate-stress',
+  find_program('integration/gate-stress.sh'),
+  args: [helmsman.full_path(), helmsman_ctl.full_path()],
+  timeout: 120,
   suite: 'integration')
 
 test('chain',

@@ -46,24 +46,33 @@ trap cleanup EXIT
 
 mkdir -p "$units" || fail "cannot create $units"
 
-# /dev/shm is a mount point on every Linux this runs on, needs no privileges to
-# look at, and is not one of the four the boot owns. It is the cheapest possible
-# "already mounted" for cell 1.
-# Every line names a mount point that already exists, on purpose: this test
-# must never mount anything. A unit whose mount point is occupied adopts it and
-# calls nothing, so the suite stays runnable as root inside a container -- and
-# the "no second mount(2)" cell stays meaningful.
+# This test must never mount anything, and it has to run as root inside a
+# container, where /dev/shm is not always a mount point. So "already there" is
+# the first mount point this machine actually has: not /, not one of the four
+# the boot owns, and without a space in the path (the unit name would be
+# %-escaped, and the shell does not re-implement that). What= and Type= come
+# from mountinfo, so the unit describes the mount it finds and adoption is the
+# only thing that can happen -- no privileges, no kernel call, no second layer.
+pick=$(awk '$5 ~ /^\// && $5 != "/" && $5 !~ /^\/(proc|sys|dev|run)(\/|$)/ && $5 !~ / / { print $1, $5, $9, $10; exit }' /proc/self/mountinfo)
+[ -n "$pick" ] || fail "no mount point to adopt on this host"
+mid=$(printf '%s' "$pick" | cut -d' ' -f1)
+mp=$(printf '%s' "$pick" | cut -d' ' -f2)
+fstype=$(printf '%s' "$pick" | cut -d' ' -f3)
+what=$(printf '%s' "$pick" | cut -d' ' -f4)
+[ -n "$what" ] || what=none
+mpname=$(printf '%s' "$mp" | sed 's|^/||; s|/|-|g')
+
 cat >"$fstab" <<FSTAB
-tmpfs /dev/shm tmpfs defaults 0 0
+$what $mp $fstype defaults 0 0
 tmpfs /dev/pts tmpfs defaults,noauto 0 0
 proc /proc proc defaults 0 0
 /dev/hs-no-such-device /mnt/hs-missing ext4 defaults 0 0
 tmpfs /mnt/hs-missing/child tmpfs defaults 0 0
 FSTAB
 
-cat >"$units/needs-shm.service" <<UNIT
+cat >"$units/needs-mount.service" <<UNIT
 [Unit]
-RequiresMountsFor=/dev/shm
+RequiresMountsFor=$mp
 
 [Service]
 Type=simple
@@ -71,13 +80,12 @@ AutoStart=true
 ExecStart=/bin/sh -c 'sleep 300'
 UNIT
 
-# The mount id of /dev/shm, read from mountinfo. A second mount(2) over the
-# same point gets a new id, so comparing the two is a fact about the machine
-# rather than about which of the two "already there" messages the host's
-# mountinfo source name produced.
-shm_id() { awk '$5 == "/dev/shm" { print $1; exit }' /proc/self/mountinfo; }
-before=$(shm_id)
-[ -n "$before" ] || fail "/dev/shm is not a mount point on this host"
+# The mount id of that mount point, read from mountinfo. A second mount(2) over
+# the same point gets a new id, so comparing the two is a fact about the kernel
+# rather than about which "already there" wording the host produced.
+mount_id() { awk -v p="$mp" '$5 == p { print $1; exit }' /proc/self/mountinfo; }
+before=$(mount_id)
+[ "$before" = "$mid" ] || fail "the mount point moved between reads"
 
 sock=$wrk/control
 "$bin" --allow-non-pid1 --fstab="$fstab" --unit-dir="$units" \
@@ -93,22 +101,22 @@ while [ ! -S "$sock" ]; do
 done
 
 # 1. The line became a unit, named after Where, and nothing was mounted twice.
-grep -q "fstab: /dev/shm -> dev-shm.mount" "$log" ||
-    fail "the fstab line did not become a unit"
-"$ctl" --socket="$sock" status dev-shm.mount >"$wrk/shm" 2>&1 ||
-    fail "dev-shm.mount is not a unit: $(cat "$wrk/shm")"
-grep -q '^dev-shm.mount mounted' "$wrk/shm" ||
-    fail "the generated mount unit is not mounted: $(cat "$wrk/shm")"
-after=$(shm_id)
+grep -q "fstab: $mp -> $mpname.mount" "$log" ||
+    fail "the fstab line did not become a unit: $(cat "$log")"
+"$ctl" --socket="$sock" status "$mpname.mount" >"$wrk/mnt" 2>&1 ||
+    fail "$mpname.mount is not a unit: $(cat "$wrk/mnt")"
+grep -q "^$mpname.mount mounted" "$wrk/mnt" ||
+    fail "the generated mount unit is not mounted: $(cat "$wrk/mnt")"
+after=$(mount_id)
 [ "$before" = "$after" ] ||
-    fail "the unit mounted a second layer over /dev/shm ($before -> $after)"
-grep -q "service dev-shm.mount: mounted (already)\|not remounting" "$log" ||
+    fail "the unit mounted a second layer over $mp ($before -> $after)"
+grep -q "service $mpname.mount: mounted (already)\|not remounting" "$log" ||
     fail "the unit did not adopt the mount that was already there"
 
 # 2. A service that needs the path resolves to the generated unit.
 i=0
 while :; do
-    "$ctl" --socket="$sock" status needs-shm.service >"$wrk/svc" 2>&1
+    "$ctl" --socket="$sock" status needs-mount.service >"$wrk/svc" 2>&1
     grep -q ' started\| mounted' "$wrk/svc" && break
     i=$((i + 1))
     [ "$i" -gt 100 ] &&
@@ -144,13 +152,13 @@ grep -q "fstab: /mnt/hs-missing/child -> mnt-hs-missing-child.mount" "$log" ||
     fail "the child was not generated"
 i=0
 while :; do
-    "$ctl" --socket="$sock" status hs-missing-child.mount >"$wrk/child" 2>&1
+    "$ctl" --socket="$sock" status mnt-hs-missing-child.mount >"$wrk/child" 2>&1
     grep -q 'started\|mounted' "$wrk/child" && break
     i=$((i + 1))
     [ "$i" -gt 40 ] && break
     sleep 0.05
 done
-grep -q '^hs-missing-child.mount started\|^hs-missing-child.mount mounted' \
+grep -q '^mnt-hs-missing-child.mount started\|^mnt-hs-missing-child.mount mounted' \
     "$wrk/child" &&
     fail "a child of a failed mount was started: $(cat "$wrk/child")"
 grep -q "service hs-missing-child.mount: mounted" "$log" &&

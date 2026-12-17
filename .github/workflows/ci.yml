@@ -315,6 +315,13 @@ jobs:
         # and three unit tests that own those rules.
         run: python3 tools/mutate-round6.py
 
+      - name: Require every round-7 mutation to be caught
+        shell: bash
+        # Three mutations of the waiting rules: a template's Requires= walked,
+        # a failed requirement failing its waiters, and After= actually holding
+        # a unit back. Two judges: template-deps.sh and gate-stress.sh.
+        run: python3 tools/mutate-round7.py
+
       - name: Require every fstab mutation to be caught
         shell: bash
         # The generator is the newest code in the tree and the easiest to

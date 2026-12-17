@@ -118,6 +118,56 @@ static size_t pull_in_vec(struct hs_supervisor *sup,
     return hs_supervisor_service_count(sup) - before;
 }
 
+/* Every reference one configuration names, read into the table. Returns the
+ * number of units this call added.
+ *
+ * It takes a configuration, not a service, because a template has one too:
+ * `worker@.service` with `Requires=database.service` is a statement about
+ * every instance that will ever exist, and the instance is cloned at accept
+ * time -- long after this walk ran. Following only the service table left the
+ * template's dependency unloaded, so the first connection instantiated a unit
+ * whose requirement was sitting on disk and was reported missing. */
+static size_t pull_in_cfg(struct hs_supervisor *sup,
+                          const struct hs_unit_dirs *dirs,
+                          const struct hs_service_config *cfg)
+{
+    size_t before = hs_supervisor_service_count(sup);
+    size_t k;
+
+    pull_in_vec(sup, dirs, &cfg->requires);
+    pull_in_vec(sup, dirs, &cfg->binds_to);
+    pull_in_vec(sup, dirs, &cfg->part_of);
+    pull_in_vec(sup, dirs, &cfg->wants);
+    pull_in_vec(sup, dirs, &cfg->conflicts);
+    pull_in_vec(sup, dirs, &cfg->on_failure);
+    pull_in_vec(sup, dirs, &cfg->on_success);
+    pull_in_vec(sup, dirs, &cfg->after);
+    pull_in_vec(sup, dirs, &cfg->before);
+    /* The milestone edge is a gate like Requires=, and it was the one kind of
+     * gate this walk did not read: a Depends-ms= target that is on disk but
+     * unloaded made the dependent fail for a missing requirement that was
+     * sitting right there. */
+    pull_in_vec(sup, dirs, &cfg->depends_ms);
+    /* Three references that are spelled as a field rather than a list, and
+     * each one is the only reason its target would ever be needed: a chain's
+     * successor, the service a socket activates, the unit a timer fires. */
+    if (cfg->chain_to)
+        (void)hs_supervisor_pull_in(sup, dirs, cfg->chain_to);
+    if (cfg->service)
+        (void)hs_supervisor_pull_in(sup, dirs, cfg->service);
+    if (cfg->unit)
+        (void)hs_supervisor_pull_in(sup, dirs, cfg->unit);
+    /* Paths last: needed only when a mount unit was written by hand for a path
+     * some service names, which is exactly the case this walk is for. */
+    for (k = 0; k < cfg->requires_mounts_for.len; k++)
+        pull_in_path(sup, dirs, cfg->requires_mounts_for.items[k]);
+    /* Counted by the table, not by pull_in()'s return value: pull_in() answers
+     * with the unit whether it read it or found it, and a "growth" that is
+     * really "already here" would keep the loop running to its ceiling and then
+     * report a closure that never converged. */
+    return hs_supervisor_service_count(sup) - before;
+}
+
 size_t hs_supervisor_pull_in_refs(struct hs_supervisor *sup,
                                   const struct hs_unit_dirs *dirs)
 {
@@ -128,6 +178,7 @@ size_t hs_supervisor_pull_in_refs(struct hs_supervisor *sup,
         return 0;
     for (round = 0; round < HS_PULL_IN_ROUNDS; round++) {
         size_t seen = hs_supervisor_service_count(sup);
+        size_t ntmpl = sup->ntemplates;
         size_t i;
         size_t grew = 0;
 
@@ -139,51 +190,14 @@ size_t hs_supervisor_pull_in_refs(struct hs_supervisor *sup,
 
             if (!svc)
                 continue;
-            grew += pull_in_vec(sup, dirs, &svc->cfg.requires);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.binds_to);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.part_of);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.wants);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.conflicts);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.on_failure);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.on_success);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.after);
-            grew += pull_in_vec(sup, dirs, &svc->cfg.before);
-            /* The milestone edge is a gate like Requires=, and it was the one
-             * kind of gate this walk did not read: a Depends-ms= target that is
-             * on disk but unloaded made the dependent fail for a missing
-             * requirement that was sitting right there. */
-            grew += pull_in_vec(sup, dirs, &svc->cfg.depends_ms);
-            /* Three references that were spelled out as a field rather than a
-             * list, and each one is the only reason its target would ever be
-             * needed: a chain's successor, the service a socket activates, the
-             * unit a timer fires. */
-            /* Counted by the table, not by the return value: pull_in() answers
-             * with the unit whether it read it or found it, and a "growth" that
-             * is really "already here" would keep the loop running to its
-             * ceiling and report a closure that never converged. */
-            {
-                size_t before = hs_supervisor_service_count(sup);
-
-                if (svc->cfg.chain_to)
-                    (void)hs_supervisor_pull_in(sup, dirs, svc->cfg.chain_to);
-                if (svc->cfg.service)
-                    (void)hs_supervisor_pull_in(sup, dirs, svc->cfg.service);
-                if (svc->cfg.unit)
-                    (void)hs_supervisor_pull_in(sup, dirs, svc->cfg.unit);
-                grew += hs_supervisor_service_count(sup) - before;
-            }
-            /* Paths last: needed only when a mount unit was written by hand for
-             * a path some service names, which is exactly the case this walk is
-             * for. */
-            {
-                size_t before = hs_supervisor_service_count(sup);
-                size_t k;
-
-                for (k = 0; k < svc->cfg.requires_mounts_for.len; k++)
-                    pull_in_path(sup, dirs, svc->cfg.requires_mounts_for.items[k]);
-                grew += hs_supervisor_service_count(sup) - before;
-            }
+            grew += pull_in_cfg(sup, dirs, &svc->cfg);
         }
+        /* Templates are in the walk now, and at the same level as services:
+         * an instance does not exist yet when the socket is started, so this
+         * walk is the last moment at which the template's references can still
+         * be read without a connection arriving to cause it. */
+        for (i = 0; i < ntmpl && i < HS_SUPERVISOR_MAX_TEMPLATES; i++)
+            grew += pull_in_cfg(sup, dirs, &sup->templates[i].cfg);
         added += grew;
         if (grew == 0)
             break;
