@@ -256,7 +256,9 @@ while [ "$n" -lt 120 ]; do
 done
 newest=$(says | grep -oE '^job [0-9]+' | tail -1 | sed 's/^job //')
 out=$(ask list-done) || fail "list-done was refused at the end"
-rows=$(printf '%s\n' "$out" | sed '/^outcomes listed$/d' | wc -l)
+# Counted without `wc -l`: on musl's BusyBox it pads the number with spaces,
+# and a padded 16 compared to 16 is a test that fails on the right answer.
+rows=$(printf '%s\n' "$out" | sed '/^outcomes listed$/d' | awk 'END { print NR }')
 [ "$rows" = 16 ] || fail "the view kept $rows rows, not 16:
 $out"
 ids=$(printf '%s\n' "$out" | sed -n 's/^JOB id=\([0-9]*\) .*/\1/p')
