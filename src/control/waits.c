@@ -7,6 +7,18 @@
  * waits -- separate from commands.c because "what a command means" and "who is
  * still owed an answer" are two responsibilities, and the second one has a
  * lifetime: a connection can go away while its command keeps running.
+ *
+ * This file is also where the job's own account of itself will live. Two
+ * authorities, neither overruling the other (DESIGN 9.1.2): the four-state
+ * machine says what the service is, this table says how far the operation
+ * got, and a service word is an *input* here -- never the verdict. So the
+ * rules to keep in mind before editing below:
+ *
+ *   - a job never writes svc->rt.state; the command's own action does that;
+ *   - a service word never finishes a job by itself; the verb's completion
+ *     condition does, and that judgement belongs in this file;
+ *   - a finished job leaves the table for good: the number is spent, and the
+ *     ending lives on only in the outcome ring.
  */
 #include "helmsman/compat.h"
 #include "helmsman/clock.h"
