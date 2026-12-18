@@ -165,8 +165,11 @@ void hs_service_activation_report(struct hs_service *svc, int rc)
 void hs_supervisor_say_outcome(struct hs_supervisor *sup,
                                const struct hs_outcome *o)
 {
-    if (!sup || !o)
+    if (!o)
         return;
+    /* Said first, filed second: the line is the record, and a manager whose
+     * ring is not there (a control plane opened without a supervisor) must
+     * still say what happened rather than lose it in silence. */
     if (o->kind == HS_OUTCOME_JOB) {
         if (o->ok)
             hs_log(HS_LOG_NOTICE, "job %lu %s %s result=ok age=%lums", o->job,
@@ -185,6 +188,8 @@ void hs_supervisor_say_outcome(struct hs_supervisor *sup,
                    "age=%lums",
                    o->unit, o->cause, o->why, o->age_ms);
     }
+    if (!sup)
+        return;
     /* The ring: a window, oldest overwritten first. Copying the record rather
      * than its text keeps the fields the reader will print. */
     sup->done[sup->done_head] = *o;

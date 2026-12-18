@@ -159,14 +159,19 @@ MUTATIONS = [
         # The outcome line is what a job has instead of a reply when nobody is
         # listening; without it the only trace is the unit's own state.
         "outcome-line-left-out",
-        "src/control/waits.c",
-        """    if (ok)
-        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=ok age=%lums", j->id,
-               job_verb(j->verb), j->unit, age);
-    else
-        hs_log(HS_LOG_NOTICE, "job %lu %s %s result=failed reason=\\"%s\\" "
-               "age=%lums", j->id, job_verb(j->verb), j->unit, text, age);""",
-        """    (void)age;""",
+        "src/service/outcome.c",
+        """    if (o->kind == HS_OUTCOME_JOB) {
+        if (o->ok)
+            hs_log(HS_LOG_NOTICE, "job %lu %s %s result=ok age=%lums", o->job,
+                   o->verb, o->unit, o->age_ms);
+        else
+            hs_log(HS_LOG_NOTICE,
+                   "job %lu %s %s result=failed reason=\\"%s\\" age=%lums",
+                   o->job, o->verb, o->unit, o->why, o->age_ms);
+    } else {""",
+        """    if (o->kind == HS_OUTCOME_JOB) {
+        /* filed, not said: the view keeps it, the log never had it */
+    } else {""",
         "mount-async.sh",
     ),
     (
