@@ -150,8 +150,11 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
         last = j->id;
         age = (unsigned long)(now - j->held_ms);
         svc = hs_supervisor_find(ctl->sup, j->unit);
-        if (hs_ctl_job_queued(ctl, j) && svc && svc->park.used) {
-            enum hs_wait wait = hs_service_wait(svc);
+        /* Queued is the comparison and nothing else (DESIGN 9.1.3): a second
+         * gate here ("and the park is in use") would let the row disagree with
+         * the rule, and the rule is what `cancel` and the answer both use. */
+        if (hs_ctl_job_queued(ctl, j)) {
+            enum hs_wait wait = svc ? hs_service_wait(svc) : HS_WAIT_NONE;
 
             /* A queued start is behind a stop by construction; an empty word
              * would mean the table and the unit disagree, and the honest answer
@@ -164,7 +167,8 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
             n = snprintf(line, sizeof(line),
                          "JOB id=%lu verb=%s unit=%s phase=queued park=%lu "
                          "why=\"%s\" age=%lums%s\n",
-                         j->id, job_verb(j->verb), j->unit, svc->park.id,
+                         j->id, job_verb(j->verb), j->unit,
+                         svc ? svc->park.id : 0UL,
                          hs_service_wait_word(wait), age,
                          j->listener ? "" : " unattended");
         } else {
@@ -544,8 +548,7 @@ int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
         (void)snprintf(why, cap, "no such unit");
         return -ENOENT;
     }
-    if (j->want == HS_JOB_START && svc->park.used &&
-        hs_ctl_job_queued(ctl, j)) {
+    if (j->want == HS_JOB_START && hs_ctl_job_queued(ctl, j)) {
         char unit[HS_SERVICE_NAME_MAX];
 
         (void)snprintf(unit, sizeof(unit), "%s", j->unit);

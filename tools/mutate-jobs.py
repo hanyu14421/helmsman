@@ -68,6 +68,16 @@ MUTATIONS = [
         "mount-async.sh",
     ),
     (
+        # The flip point writes nothing: `begun_gen` stays where it was, so a
+        # start the machine is already doing still reads `queued` -- the row
+        # claims nobody has looked at a mount(2) that is in flight.
+        "begun-gen-never-bumps",
+        "src/service/supervise.c",
+        "    svc->begun_gen = svc->intent_gen;",
+        "    svc->begun_gen = 0;",
+        "mount-async.sh",
+    ),
+    (
         # The empty answer borrows `list`'s word: `no jobs` and `none` are the
         # same three letters to a reader skimming, and they are different facts.
         "empty-job-table-says-none",
