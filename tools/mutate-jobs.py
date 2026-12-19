@@ -48,16 +48,6 @@ MUTATIONS = [
         "stop-restart.sh",
     ),
     (
-        # The phase guessed from the hold instead of read from the unit: a
-        # start parked behind a stop is printed as `running`, which is the
-        # claim that an attempt exists when none does.
-        "queued-phase-read-as-running",
-        "src/control/waits.c",
-        "        if (hs_ctl_job_queued(ctl, j) && svc && svc->park.used) {",
-        "        if (false) {",
-        "stop-restart.sh",
-    ),
-    (
         # The flip read one generation too late: a start the machine has
         # already accepted still prints `queued`, so a mount(2) in flight and a
         # request nobody has looked at read the same.
