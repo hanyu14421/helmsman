@@ -288,6 +288,14 @@ struct hs_service {
     /* A start requested while stopping: the park above, which is the same
      * fact with a name and a number. */
     struct hs_park park;
+    /* The intent table (DESIGN 9.1.3): what the manager means to do, as
+     * opposed to what the unit is -- one target, last voice wins. */
+    enum hs_intent intent;
+    /* Bumped when the intent really changes: one intent, one generation. */
+    unsigned long intent_gen;
+    /* The generation whose start was accepted: a job is queued exactly while
+     * `begun_gen < job->gen` -- one flip point, not a guess from the park. */
+    unsigned long begun_gen;
     /* Held back because a unit this one conflicts with is still up, or still
      * on its way down. Conflicts= promises the two are never both up, and a
      * unit in `stopping` is still a process: this flag is what turns the
@@ -444,6 +452,14 @@ int hs_supervisor_activate(struct hs_supervisor *sup,
  * activation line, a `cancel` reply).
  */
 bool hs_service_outcome(const struct hs_service *svc, char *why, size_t cap);
+
+/* The intent table (DESIGN 9.1.3): record a target, want one, take a step,
+ * spend a target that has been reached. */
+void hs_coord_record(struct hs_service *svc, enum hs_intent target);
+void hs_coord_want(struct hs_supervisor *sup, struct hs_service *svc,
+                   enum hs_intent target);
+int hs_coord_step(struct hs_supervisor *sup, struct hs_service *svc);
+void hs_coord_spend(struct hs_service *svc);
 
 /* The service a socket unit starts: `Service=` if it was written, otherwise
  * the service of the same name. Public because `list-sockets` prints it. */

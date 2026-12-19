@@ -30,6 +30,7 @@ core_sources = files(
   'log/log.c',
   'service/chain.c',
   'service/deps.c',
+  'service/coord.c',
   'service/gate.c',
   'service/conflicts.c',
   'service/loading.c',

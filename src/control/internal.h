@@ -75,12 +75,13 @@ struct hs_job {
      * inside the call that started it, and a job answered by the sink and then
      * again by the command would tell the client two different endings. */
     bool handed;
-    /* This start was queued behind a stop when it was held: nothing had been
-     * attempted yet, so the word that ends the hold is not the answer to an
-     * attempt -- and a stop that arrives after it cancels the request rather
-     * than being part of it. A start that was already inside its mount(2) has
-     * this false: its answer is whatever the attempt ended with. */
-    bool queued;
+    /* The intent generation this request is waiting on (DESIGN 9.1.3). A job
+     * is `queued` exactly while the manager has not yet accepted a start for
+     * this generation and later ones; the answer is a comparison, not a stored
+     * flag, so nothing has to remember to keep it true. Zero means the job was
+     * never tied to a unit's intent -- a stop, or a request for a unit that
+     * does not exist -- and such a job is never queued. */
+    unsigned long gen;
 };
 
 struct hs_control {
@@ -131,8 +132,13 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
 /* Defined in waits.c: hold this command until the unit settles. False when the
  * table is full, which is a refusal, not a silence. */
 struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
-                                     unsigned long id, const char *unit,
-                                     enum hs_job_want want, bool queued);
+                               unsigned long id, const char *unit,
+                               enum hs_job_want want);
+
+/* Is this request still waiting for the manager to do anything at all? Only a
+ * start can wait: a stop that has not begun is a stop nobody attempted, and it
+ * is answered by the same settle as an attempted one. */
+bool hs_ctl_job_queued(struct hs_control *ctl, const struct hs_job *j);
 
 /* Defined in waits.c: the supervisor's settled sink, registered while the
  * control plane is open. */

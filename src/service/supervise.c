@@ -415,6 +415,11 @@ int hs_supervisor_start(struct hs_supervisor *sup, struct hs_service *svc)
                hs_state_name(svc->rt.state));
         return rc;
     }
+    /* The machine accepted this generation's start: this is the one and only
+     * moment a request stops being queued (DESIGN 9.1.3). Every later pass
+     * through here bumps the generation first, so the flip point stays single
+     * however many doors lead to a start. */
+    svc->begun_gen = svc->intent_gen;
     hs_supervisor_disarm_restart(svc);
     svc->stop_requested = false;
     /* Every start walks the preparation list from the top: the previous
@@ -520,6 +525,10 @@ static void begin_stop(struct hs_service *svc)
 
 int hs_supervisor_stop(struct hs_supervisor *sup, struct hs_service *svc)
 {
+    /* A stop is a target too, and it is stated before the work: a start that
+     * arrives behind it shares the queue it created. */
+    hs_coord_record(svc, HS_INTENT_DOWN);
+
     bool was_started;
 
     if (!sup || !svc)

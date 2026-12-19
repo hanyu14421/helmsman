@@ -237,6 +237,11 @@ const char *hs_service_wait_word(enum hs_wait wait)
 int hs_supervisor_start_with_deps(struct hs_supervisor *sup,
                                   struct hs_service *svc)
 {
+    /* State the target before doing anything about it: every door to a start
+     * ends here, so this is where "the manager means it up" becomes true and
+     * where the generation a request belongs to is minted (DESIGN 9.1.3). */
+    hs_coord_record(svc, HS_INTENT_UP);
+
     int rc;
 
     if (!sup || !svc)

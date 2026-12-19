@@ -90,6 +90,17 @@ enum hs_stop_cause {
 };
 
 /* Mutable part of a service; the config is separate and never changes. */
+/*
+ * The intent table (DESIGN 9.1.3): a target, not a state. `NONE` means nobody
+ * has asked for anything about this unit yet, which is a different fact from
+ * "asked for it to be down".
+ */
+enum hs_intent {
+    HS_INTENT_NONE = 0,
+    HS_INTENT_UP,
+    HS_INTENT_DOWN,
+};
+
 struct hs_svc_runtime {
     enum hs_svc_state state;
     enum hs_stop_reason reason;

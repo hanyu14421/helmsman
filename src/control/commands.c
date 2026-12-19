@@ -172,7 +172,11 @@ int hs_ctl_do_start(struct hs_control *ctl, const char *name, char *why,
         (void)snprintf(why, whycap, "no such unit");
         return -ENOENT;
     }
-    rc = hs_supervisor_start_with_deps(ctl->sup, svc);
+    /* The control plane states a target and takes one step; what that step is
+     * -- start, park behind a stop, or nothing because it is already up -- is
+     * the coordinator's decision (DESIGN 9.1.3), not this command's. */
+    hs_coord_want(ctl->sup, svc, HS_INTENT_UP);
+    rc = hs_coord_step(ctl->sup, svc);
     if (rc == -EINPROGRESS)
         return -EINPROGRESS;
     /* Queued behind a stop. The request exists and will run by itself when the
@@ -315,7 +319,6 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
         break;
     }
     case HS_CTL_START: {
-        struct hs_service *held = hs_supervisor_find(ctl->sup, req.arg);
         struct hs_job *job;
         int src;
 
@@ -323,8 +326,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
          * has to refuse the request, and a refusal that leaves the start
          * running is not a refusal: it is a lie with a mount(2) behind it, and
          * the operation it lied about is the one nobody can see. */
-        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
-                              held && held->park.used);
+        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START);
         if (!job) {
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                     "no room for another job");
@@ -336,8 +338,12 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
              * the settle callback -- or the request was parked behind a stop
              * that was not in front of it a moment ago. Both are recorded now:
              * by the time the answer exists, start_pending is gone either way. */
-            held = hs_supervisor_find(ctl->sup, req.arg);
-            job->queued = held && held->park.used;
+            struct hs_service *svc = hs_supervisor_find(ctl->sup, req.arg);
+
+            /* The generation this request joined, recorded after the attempt
+             * ran, so a start that found the unit already queued shares the
+             * number the queue already had (DESIGN 9.1.3). */
+            job->gen = svc ? svc->intent_gen : 0;
             job->handed = true;
             break;
         }
@@ -368,7 +374,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id, "no such unit");
             break;
         }
-        job = hs_ctl_job_open(ctl, c, req.id, req.arg, asked, false);
+        job = hs_ctl_job_open(ctl, c, req.id, req.arg, asked);
         if (!job) {
             n = hs_ctl_reply_failed(reply, sizeof(reply), req.id,
                                     "no room for another job");
@@ -387,7 +393,7 @@ void hs_ctl_handle(struct hs_control *ctl, struct conn *c, const char *line,
                  * client asked, and the row keeps saying `restart`. */
                 job->want = HS_JOB_START;
                 svc = hs_supervisor_find(ctl->sup, req.arg);
-                job->queued = svc && svc->park.used;
+                job->gen = svc ? svc->intent_gen : 0;
                 job->handed = true;
                 break;
             }

@@ -38,7 +38,7 @@
 
 struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
                                unsigned long id, const char *unit,
-                               enum hs_job_want want, bool queued)
+                               enum hs_job_want want)
 {
     size_t i;
 
@@ -61,7 +61,7 @@ struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
         ctl->jobs[i].held_ms = hs_clock_monotonic_msec();
         ctl->jobs[i].want = want;
         ctl->jobs[i].verb = want;
-        ctl->jobs[i].queued = queued;
+        ctl->jobs[i].gen = 0;
         ctl->jobs[i].handed = false;
         ctl->jobs[i].cancelled = false;
         (void)snprintf(ctl->jobs[i].unit, sizeof(ctl->jobs[i].unit), "%s",
@@ -71,6 +71,26 @@ struct hs_job *hs_ctl_job_open(struct hs_control *ctl, struct conn *c,
     return NULL;
 }
 
+
+/*
+ * Queued, read rather than stored (DESIGN 9.1.3): a start is still waiting
+ * exactly while the manager has not accepted a start for its generation or a
+ * later one. `gen` is the generation the request joined, so two clients behind
+ * the same stop both read `queued` and both stop reading it in the same
+ * instant -- which is what "one request" has to mean if `list-jobs` is to be
+ * believed.
+ */
+bool hs_ctl_job_queued(struct hs_control *ctl, const struct hs_job *j)
+{
+    const struct hs_service *svc;
+
+    if (!ctl || !j || j->gen == 0 || j->want != HS_JOB_START)
+        return false;
+    svc = hs_supervisor_find(ctl->sup, j->unit);
+    if (!svc)
+        return false;
+    return svc->begun_gen < j->gen;
+}
 
 /* The verb a row says. `want` is not it: a restart turns into a start when its
  * unmount hands over, and the request is still a restart. */
@@ -130,7 +150,7 @@ size_t hs_ctl_send_jobs(struct hs_control *ctl, struct conn *c, unsigned long id
         last = j->id;
         age = (unsigned long)(now - j->held_ms);
         svc = hs_supervisor_find(ctl->sup, j->unit);
-        if (j->queued && svc && svc->park.used) {
+        if (hs_ctl_job_queued(ctl, j) && svc && svc->park.used) {
             enum hs_wait wait = hs_service_wait(svc);
 
             /* A queued start is behind a stop by construction; an empty word
@@ -524,7 +544,8 @@ int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
         (void)snprintf(why, cap, "no such unit");
         return -ENOENT;
     }
-    if (j->want == HS_JOB_START && j->queued && svc->park.used) {
+    if (j->want == HS_JOB_START && svc->park.used &&
+        hs_ctl_job_queued(ctl, j)) {
         char unit[HS_SERVICE_NAME_MAX];
 
         (void)snprintf(unit, sizeof(unit), "%s", j->unit);
@@ -532,8 +553,8 @@ int hs_ctl_cancel_job(struct hs_control *ctl, unsigned long job, char *why,
         for (k = 0; k < HS_CTL_MAX_JOBS; k++) {
             struct hs_job *o = &ctl->jobs[k];
 
-            if (!o->used || o->want != HS_JOB_START || !o->queued ||
-                strcmp(o->unit, unit) != 0)
+            if (!o->used || o->want != HS_JOB_START ||
+                !hs_ctl_job_queued(ctl, o) || strcmp(o->unit, unit) != 0)
                 continue;
             hs_ctl_job_end(ctl, o, false, "the request was cancelled");
         }

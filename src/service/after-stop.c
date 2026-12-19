@@ -238,6 +238,12 @@ void hs_service_after_stop(struct hs_service *svc)
         (void)hs_supervisor_activate(sup, svc, HS_ACT_RESTART);
         return;
     }
+    /* It did what it was asked and is not coming back by itself: the target
+     * has been reached and the wish is spent (DESIGN 9.1.3). Without this a
+     * `Ready=exit` unit that ended well is a difference between "wanted up"
+     * and "currently stopped" that someone would eventually try to close. */
+    if (!svc->stop_requested && !hs_state_is_failed(&svc->rt))
+        hs_coord_spend(svc);
     /* The unit is not coming back, so its runtime directories are owed a
      * removal -- but after RunStopPost= has had its look at them, because a
      * cleanup script that wants to remove its own socket file needs the

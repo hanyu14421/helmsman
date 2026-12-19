@@ -53,9 +53,19 @@ MUTATIONS = [
         # claim that an attempt exists when none does.
         "queued-phase-read-as-running",
         "src/control/waits.c",
-        "        if (j->queued && svc && svc->park.used) {",
+        "        if (hs_ctl_job_queued(ctl, j) && svc && svc->park.used) {",
         "        if (false) {",
         "stop-restart.sh",
+    ),
+    (
+        # The flip read one generation too late: a start the machine has
+        # already accepted still prints `queued`, so a mount(2) in flight and a
+        # request nobody has looked at read the same.
+        "queued-off-by-one-at-the-flip",
+        "src/control/waits.c",
+        "    return svc->begun_gen < j->gen;",
+        "    return svc->begun_gen <= j->gen;",
+        "mount-async.sh",
     ),
     (
         # The empty answer borrows `list`'s word: `no jobs` and `none` are the
@@ -85,10 +95,10 @@ MUTATIONS = [
         # nothing in the manager will ever speak to them again.
         "cancel-answers-one-waiter",
         "src/control/waits.c",
-        """            if (!o->used || o->want != HS_JOB_START || !o->queued ||
-                strcmp(o->unit, unit) != 0)""",
-        """            if (!o->used || o->want != HS_JOB_START || !o->queued ||
-                o->id != job)""",
+        """            if (!o->used || o->want != HS_JOB_START ||
+                !hs_ctl_job_queued(ctl, o) || strcmp(o->unit, unit) != 0)""",
+        """            if (!o->used || o->want != HS_JOB_START ||
+                !hs_ctl_job_queued(ctl, o) || o->id != job)""",
         "stop-restart.sh",
     ),
     (
