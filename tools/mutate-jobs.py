@@ -148,8 +148,8 @@ MUTATIONS = [
         # pointer to the thing being waited on.
         "park-number-per-request",
         "src/control/waits.c",
-        """                         j->id, job_verb(j->verb), j->unit, svc->park.id,""",
-        """                         j->id, job_verb(j->verb), j->unit, j->id,""",
+        """                         svc ? svc->park.id : 0UL,""",
+        """                         j->id,""",
         "stop-restart.sh",
     ),
     (
@@ -224,11 +224,9 @@ MUTATIONS = [
         # slot after acting instead of before.
         "refusal-leaves-the-start-running",
         "src/control/commands.c",
-        """        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
-                              held && held->park.used);
+        """        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START);
         if (!job) {""",
-        """        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START,
-                              held && held->park.used);
+        """        job = hs_ctl_job_open(ctl, c, req.id, req.arg, HS_JOB_START);
         if (!job) {
             (void)hs_ctl_do_start(ctl, req.arg, payload, sizeof(payload));""",
         "job-capacity.sh",
